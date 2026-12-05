@@ -213,7 +213,32 @@
      "high"
     ],
     "effortMode": "suffix",
-    "defaultModel": "anthropic/claude-opus-5-5"
+    "defaultModel": "anthropic/claude-opus-5-5",
+    "effortsByModel": {
+     "anthropic/claude-opus-5-5": [
+      "low",
+      "medium",
+      "high"
+     ],
+     "anthropic/claude-sonnet-5": [
+      "low",
+      "medium",
+      "high"
+     ],
+     "openai-codex/gpt-5.5": [
+      "low",
+      "medium",
+      "high"
+     ],
+     "google-antigravity/gemini-3-pro": [
+      "low",
+      "medium",
+      "high"
+     ]
+    },
+    "defaultEffort": "medium",
+    "defaultSource": "harness",
+    "adashDefault": null
    },
    {
     "id": "claude",
@@ -229,7 +254,25 @@
      "high"
     ],
     "effortMode": "flag",
-    "defaultModel": "sonnet"
+    "defaultModel": "sonnet",
+    "effortsByModel": {
+     "opus": [
+      "low",
+      "medium",
+      "high"
+     ],
+     "sonnet": [
+      "low",
+      "medium",
+      "high"
+     ]
+    },
+    "defaultEffort": "high",
+    "defaultSource": "adash",
+    "adashDefault": {
+     "model": "sonnet",
+     "effort": "high"
+    }
    },
    {
     "id": "codex",
@@ -245,7 +288,22 @@
      "high"
     ],
     "effortMode": "flag",
-    "defaultModel": "gpt-5.5"
+    "defaultModel": "gpt-5.5",
+    "effortsByModel": {
+     "gpt-5.5": [
+      "low",
+      "medium",
+      "high"
+     ],
+     "gpt-5.5-mini": [
+      "low",
+      "medium",
+      "high"
+     ]
+    },
+    "defaultEffort": null,
+    "defaultSource": "harness",
+    "adashDefault": null
    },
    {
     "id": "antigravity",
@@ -256,7 +314,13 @@
     ],
     "efforts": [],
     "effortMode": "none",
-    "defaultModel": "gemini-3-pro"
+    "defaultModel": "gemini-3-pro",
+    "effortsByModel": {
+     "gemini-3-pro": []
+    },
+    "defaultEffort": null,
+    "defaultSource": "list",
+    "adashDefault": null
    }
   ]
  },

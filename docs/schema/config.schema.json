@@ -25,6 +25,24 @@
       "properties": {
         "autoTrust": {
           "type": "boolean"
+        },
+        "defaults": {
+          "additionalProperties": {
+            "additionalProperties": false,
+            "properties": {
+              "effort": {
+                "description": "effort level",
+                "type": "string"
+              },
+              "model": {
+                "description": "model id from the launch catalog",
+                "type": "string"
+              }
+            },
+            "type": "object"
+          },
+          "description": "model and effort the launch dialogs start with, per harness (omp, claude, codex, antigravity)",
+          "type": "object"
         }
       },
       "type": "object"

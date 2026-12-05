@@ -162,11 +162,23 @@ pub struct Launch {
     /// Agents the dashboard starts accept their harness's "trust this folder?" screen (you chose
     /// the folder); per launch it can be turned off.
     pub auto_trust: bool,
+    /// Per-harness model and effort the launch dialogs start with (`omp = { model = "…", effort = "…" }`);
+    /// a harness not named here uses its own default.
+    pub defaults: BTreeMap<String, LaunchDefault>,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
+#[serde(default)]
+pub struct LaunchDefault {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub effort: Option<String>,
 }
 
 impl Default for Launch {
     fn default() -> Self {
-        Launch { auto_trust: true }
+        Launch { auto_trust: true, defaults: BTreeMap::new() }
     }
 }
 
@@ -367,6 +379,18 @@ static CONFIG: LazyLock<Config> = LazyLock::new(|| {
 });
 
 /// The configuration, read once per process.
+/// `[launch.defaults]` read from the file now (the dashboard edits it while running).
+pub fn launch_defaults() -> BTreeMap<String, LaunchDefault> {
+    if cfg!(test) {
+        return BTreeMap::new();
+    }
+    std::fs::read_to_string(path())
+        .ok()
+        .and_then(|t| toml::from_str::<Config>(&t).ok())
+        .map(|c| c.launch.defaults)
+        .unwrap_or_else(|| get().launch.defaults.clone())
+}
+
 pub fn get() -> &'static Config {
     &CONFIG
 }
@@ -441,6 +465,10 @@ pub fn config_text(c: &Config) -> String {
          [launch]\n\
          # agents started from the dashboard accept the harness's \"trust this folder?\" screen\n\
          autoTrust = {autotrust}\n\
+         \n\
+         [launch.defaults]\n\
+         # model and effort the launch dialogs start with, per harness (unset: the harness's own default)\n\
+         # omp = {{ model = \"anthropic/claude-opus-5-5\", effort = \"medium\" }}\n\
          \n\
          [restart]\n\
          # restart idle agents (same session) as soon as their harness was updated\n\
@@ -531,6 +559,65 @@ pub fn set_theme_default(dark: bool, name: &str) -> Result<std::path::PathBuf, S
     set_theme_default_in(&path(), dark, name)
 }
 
+/// `section` / `key` set to `line` (None removes it) in `config.toml` text, every other line kept.
+fn set_line(text: &str, section: &str, key: &str, line: Option<String>) -> String {
+    let mut lines: Vec<String> = text.lines().map(String::from).collect();
+    let head = format!("[{section}]");
+    match lines.iter().position(|l| l.trim() == head) {
+        Some(i) => {
+            let end = lines.iter().skip(i + 1).position(|l| l.trim_start().starts_with('[')).map_or(lines.len(), |n| i + 1 + n);
+            let live = |j: usize| {
+                let t = lines[j].trim_start();
+                t.starts_with(key) && t[key.len()..].trim_start().starts_with('=')
+            };
+            match ((i + 1..end).find(|&j| live(j)), line) {
+                (Some(j), Some(l)) => lines[j] = l,
+                (Some(j), None) => {
+                    lines.remove(j);
+                }
+                (None, Some(l)) => lines.insert(i + 1, l),
+                (None, None) => {}
+            }
+        }
+        None => {
+            if let Some(l) = line {
+                lines.push(String::new());
+                lines.push(head);
+                lines.push(l);
+            }
+        }
+    }
+    lines.join("\n") + "\n"
+}
+
+/// Set (or with neither model nor effort, remove) `[launch.defaults] <harness>` in `config.toml`.
+pub fn set_launch_default(harness: &str, d: &LaunchDefault) -> Result<std::path::PathBuf, String> {
+    set_launch_default_in(&path(), harness, d)
+}
+
+fn set_launch_default_in(p: &std::path::Path, harness: &str, d: &LaunchDefault) -> Result<std::path::PathBuf, String> {
+    if !matches!(harness, "omp" | "claude" | "codex" | "antigravity") {
+        return Err(format!("unknown harness {harness}"));
+    }
+    let text = std::fs::read_to_string(p).unwrap_or_else(|_| default_text());
+    let before: Config = toml::from_str(&text).map_err(|e| format!("{}: {e}", p.display()))?;
+    let parts: Vec<String> = [("model", &d.model), ("effort", &d.effort)].iter().filter_map(|(k, v)| v.as_ref().map(|v| format!("{k} = {}", q(v)))).collect();
+    let line = (!parts.is_empty()).then(|| format!("{harness} = {{ {} }}", parts.join(", ")));
+    let out = set_line(&text, "launch.defaults", harness, line);
+    let after: Config = toml::from_str(&out).map_err(|e| format!("edited config does not parse ({e}); left unchanged"))?;
+    let mut expect = before.clone();
+    if d.model.is_some() || d.effort.is_some() {
+        expect.launch.defaults.insert(harness.to_string(), d.clone());
+    } else {
+        expect.launch.defaults.remove(harness);
+    }
+    if !same(&expect, &after) {
+        return Err("editing config.toml would change other settings; left unchanged".into());
+    }
+    crate::util::atomic_write(p, out.as_bytes()).map_err(|e| e.to_string())?;
+    Ok(p.to_path_buf())
+}
+
 fn set_theme_default_in(p: &std::path::Path, dark: bool, name: &str) -> Result<std::path::PathBuf, String> {
     let p = p.to_path_buf();
     let text = match std::fs::read_to_string(&p) {
@@ -599,7 +686,7 @@ pub fn schema() -> serde_json::Value {
             "magi": {"type": "object", "additionalProperties": false, "properties": {"skill": s("SKILL.md of a multi-agent review skill; unset = magi off")}},
             "network": {"type": "object", "additionalProperties": false, "properties": {"enabled": {"type": "boolean"}, "probes": {"type": "object", "additionalProperties": {"type": "string", "format": "uri"}}}},
             "mobile": {"type": "object", "additionalProperties": false, "properties": {"tailscale": {"type": "boolean"}}},
-            "launch": {"type": "object", "additionalProperties": false, "properties": {"autoTrust": {"type": "boolean"}}},
+            "launch": {"type": "object", "additionalProperties": false, "properties": {"autoTrust": {"type": "boolean"}, "defaults": {"type": "object", "description": "model and effort the launch dialogs start with, per harness (omp, claude, codex, antigravity)", "additionalProperties": {"type": "object", "additionalProperties": false, "properties": {"model": s("model id from the launch catalog"), "effort": s("effort level")}}}}},
             "restart": {"type": "object", "additionalProperties": false, "properties": {"autoOutdated": {"type": "boolean"}}},
             "retry": {"type": "object", "additionalProperties": false, "properties": {"message": s("message that retries harnesses without a retry key; unset = \"continue\" (English UI) / \"계속 진행해\" (Korean UI)")}},
             "sleep": {"type": "object", "additionalProperties": false, "properties": {"enabled": {"type": "boolean"}, "afterHours": {"type": "integer", "minimum": 1}, "perRound": {"type": "integer", "minimum": 0}}},

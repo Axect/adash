@@ -42,6 +42,7 @@
       <button data-open-tab="tasks"><b>내 할 일</b><span>나만 할 수 있는 일 (전화, 서류 제출 등) · 에이전트 작업 아님</span></button>
       <button data-open-tab="meta"><b>프로젝트 설정</b><span>프로젝트별 목표·마감·우선순위 점수 (impact·leverage·cost)</span></button>
       <button id="open-reports"><b>보고서</b><span>주간·월간 사용 보고서 보기·만들기</span></button>
+      <button id="launch-defaults"><b>하네스 기본 모델</b><span>새 세션·에이전트 붙이기 창이 처음 고를 모델과 effort</span></button>
       <button id="ask-names"><b>이름 묻기</b><span>이름이 모호한 에이전트들에게 이름을 물어봄</span></button>
       <button class="font-btn"><b>표시 설정</b><span>글꼴·글자 크기·곧 식음 기준</span></button>
       <div id="status" class="pop-foot muted small"></div>
@@ -84,7 +85,7 @@
     </section>
     <div class="ld-sep"></div>
     <label class="ld-row"><span>에이전트</span><select id="ld-agent"></select></label>
-    <div class="ld-row"><span>모델</span><div class="ld-combo"><input id="ld-model" autocomplete="off" spellcheck="false" role="combobox" aria-expanded="false" aria-controls="ld-model-list" placeholder="(기본)"><div id="ld-model-list" class="ld-combo-list" role="listbox" hidden></div></div></div>
+    <div class="ld-row"><span>모델</span><div class="ld-combo"><input id="ld-model" autocomplete="off" spellcheck="false" role="combobox" aria-expanded="false" aria-controls="ld-model-list" placeholder="(기본)"><div id="ld-model-list" class="ld-combo-list" role="listbox" hidden></div><div id="ld-model-def" class="ld-path-st muted small"></div></div></div>
     <label class="ld-row" id="ld-effort-row"><span>effort</span><select id="ld-effort"></select></label>
     <div class="ld-two"><label class="ld-row"><span>이름</span><input id="ld-name" placeholder="(선택)"></label><label class="ld-row"><span>역할</span><input id="ld-role" placeholder="(선택)"></label></div>
     <label class="ld-row ld-prompt"><span>첫 지시</span><textarea id="ld-prompt" rows="5" placeholder="(선택) 여러 줄 가능"></textarea></label>

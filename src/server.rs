@@ -3426,6 +3426,18 @@ fn api(sh: &Shared, method: &Method, segs: &[&str], body: &str, query: &str) -> 
             let s = snap();
             sh.workspaces.plock().get(Duration::from_secs(10), || crate::launch::workspaces(&s)).map(|v| (200, v)).map_err(|e| (502, e))
         }
+        // PUT /api/launch/defaults {harness, model?, effort?}: `[launch.defaults]` in config.toml (neither: the harness's own)
+        (Method::Put, ["api", "launch", "defaults"]) => {
+            let s = |k: &str| j[k].as_str().map(str::trim).filter(|v| !v.is_empty()).map(String::from);
+            let harness = s("harness").ok_or((400, "harness required".to_string()))?;
+            let d = crate::config::LaunchDefault { model: s("model"), effort: s("effort") };
+            if d.model.is_some() {
+                crate::launch::task_choice(&json!({"harness": harness, "model": d.model, "effort": d.effort}))?;
+            }
+            let p = crate::config::set_launch_default(&harness, &d).map_err(|e| (400, e))?;
+            *sh.catalog.plock() = crate::launch::Cached::default();
+            Ok((200, json!({"ok": true, "config": p})))
+        }
         (Method::Get, ["api", "launch", "catalog"]) => {
             sh.catalog.plock().get(Duration::from_secs(600), || Ok(crate::launch::catalog())).map(|v| (200, v)).map_err(|e| (500, e))
         }

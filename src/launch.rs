@@ -139,24 +139,83 @@ fn live_models(kind: &str) -> Vec<String> {
     v
 }
 
-fn toml_model(path: &Path) -> Option<String> {
-    std::fs::read_to_string(path).ok()?.lines().find_map(|l| {
-        let (k, v) = l.split_once('=')?;
-        (k.trim() == "model").then(|| v.trim().trim_matches('"').to_string())
-    })
+/// A harness's own default model and effort (its settings file), not the models its running
+/// agents were started with.
+#[derive(Debug, Default, PartialEq)]
+struct OwnDefault {
+    model: Option<String>,
+    effort: Option<String>,
 }
 
-/// Claude Code's default model (`model` in its settings.json).
-fn claude_default() -> Option<String> {
-    let v: Value = serde_json::from_str(&std::fs::read_to_string(home().join(".claude/settings.json")).ok()?).ok()?;
-    v["model"].as_str().map(String::from)
+/// omp `config.yml` `modelRoles.default` (`provider/model:level`; the level is the effort).
+fn omp_own(yaml: &str) -> OwnDefault {
+    let v: serde_yaml::Value = serde_yaml::from_str(yaml).unwrap_or_default();
+    let Some(d) = v["modelRoles"]["default"].as_str().map(str::trim).filter(|d| !d.is_empty()) else { return OwnDefault::default() };
+    match d.split_once(':') {
+        Some((m, e)) => OwnDefault { model: Some(m.into()), effort: Some(e.into()).filter(|e: &String| !e.is_empty()) },
+        None => OwnDefault { model: Some(d.into()), effort: None },
+    }
 }
 
-/// The new-session dialog's per-harness models, efforts per model and default model. The lists
+/// Claude Code `settings.json`: `model` and `effortLevel` at the top level.
+fn claude_own(json: &str) -> OwnDefault {
+    let v: Value = serde_json::from_str(json).unwrap_or_default();
+    OwnDefault { model: v["model"].as_str().map(String::from), effort: v["effortLevel"].as_str().map(String::from) }
+}
+
+/// Codex `config.toml`: top-level `model` and `model_reasoning_effort`.
+fn codex_own(text: &str) -> OwnDefault {
+    let v: toml::Value = toml::from_str(text).unwrap_or(toml::Value::Table(Default::default()));
+    let s = |k: &str| v.get(k).and_then(|x| x.as_str()).map(String::from);
+    OwnDefault { model: s("model"), effort: s("model_reasoning_effort") }
+}
+
+/// Antigravity `settings.json` `model` names the label and level (`Gemini 4 Hydrogen (Medium)`):
+/// the catalog model with that label, the level as effort.
+fn agy_own(json: &str, models: &[crate::model_switch::ModelOpt]) -> OwnDefault {
+    let v: Value = serde_json::from_str(json).unwrap_or_default();
+    let Some(name) = v["model"].as_str().map(str::trim) else { return OwnDefault::default() };
+    let (label, level) = match name.rsplit_once(" (") {
+        Some((l, r)) => (l.trim(), r.trim_end_matches(')').trim().to_lowercase()),
+        None => (name, String::new()),
+    };
+    let Some(m) = models.iter().find(|m| m.label.eq_ignore_ascii_case(label) || m.id.eq_ignore_ascii_case(name)) else { return OwnDefault::default() };
+    OwnDefault { model: Some(m.id.clone()), effort: Some(level).filter(|l| !l.is_empty()) }
+}
+
+fn own_default(id: &str, models: &[crate::model_switch::ModelOpt]) -> OwnDefault {
+    let read = |p: PathBuf| std::fs::read_to_string(p).unwrap_or_default();
+    match id {
+        "omp" => omp_own(&read(home().join(".omp/agent/config.yml"))),
+        "claude" => claude_own(&read(home().join(".claude/settings.json"))),
+        "codex" => codex_own(&read(home().join(".codex/config.toml"))),
+        "antigravity" => agy_own(&read(home().join(".gemini/antigravity-cli/settings.json")), models),
+        _ => OwnDefault::default(),
+    }
+}
+
+/// Default model, effort and where they come from: `[launch.defaults]` ("adash") over the harness's
+/// own settings ("harness") over the first listed model ("list").
+fn pick_default(adash: Option<&crate::config::LaunchDefault>, own: OwnDefault, first: Option<&str>) -> (Option<String>, Option<String>, &'static str) {
+    if let Some(d) = adash.filter(|d| d.model.is_some()) {
+        return (d.model.clone(), d.effort.clone(), "adash");
+    }
+    if own.model.is_some() {
+        return (own.model, adash.and_then(|d| d.effort.clone()).or(own.effort), "harness");
+    }
+    match first {
+        Some(m) => (Some(m.to_string()), adash.and_then(|d| d.effort.clone()), "list"),
+        None => (None, None, "none"),
+    }
+}
+
+/// The new-session dialog's per-harness models, efforts per model, default model and effort with
+/// their source (`defaultSource`: adash | harness | list | none). The lists
 /// are the ones the model switch uses (harness binaries, cached an hour); a harness whose list
 /// cannot be read falls back to the `--model` values of its running agents.
 pub fn catalog() -> Value {
-    let entry = |id: &str, label: &str, bin: &str, mode: &str, default: Option<String>| {
+    let adash = crate::config::launch_defaults();
+    let entry = |id: &str, label: &str, bin: &str, mode: &str| {
         let mut list = crate::model_switch::models_of(id);
         if list.is_empty() {
             list = live_models(id).into_iter().map(|m| crate::model_switch::ModelOpt { label: m.clone(), id: m, efforts: vec![] }).collect();
@@ -175,22 +234,22 @@ pub fn catalog() -> Value {
                 efforts.push(e.clone());
             }
         }
-        let default = default.or_else(|| list.first().map(|m| m.id.clone()));
+        let (default, default_effort, source) = pick_default(adash.get(id), own_default(id, &list), list.first().map(|m| m.id.as_str()));
         json!({
             "id": id, "label": label, "installed": find_bin(bin).is_some(),
             "models": list.iter().map(|m| m.id.clone()).collect::<Vec<_>>(),
             "labels": list.iter().map(|m| (m.id.clone(), json!(m.label))).collect::<serde_json::Map<_, _>>(),
             "efforts": efforts, "effortMode": mode,
             "effortsByModel": list.iter().map(|m| (m.id.clone(), json!(m.efforts))).collect::<serde_json::Map<_, _>>(),
-            "defaultModel": default,
+            "defaultModel": default, "defaultEffort": default_effort, "defaultSource": source,
+            "adashDefault": adash.get(id),
         })
     };
-    let omp_default = live_models("omp").into_iter().next().map(|m| m.split(':').next().unwrap_or(&m).to_string());
     json!({"agents": [
-        entry("omp", "omp", "omp", "suffix", omp_default),
-        entry("claude", "Claude Code", "claude", "flag", claude_default()),
-        entry("codex", "Codex", "codex", "flag", toml_model(&home().join(".codex/config.toml"))),
-        entry("antigravity", "Antigravity", "agy", "dash-suffix", None),
+        entry("omp", "omp", "omp", "suffix"),
+        entry("claude", "Claude Code", "claude", "flag"),
+        entry("codex", "Codex", "codex", "flag"),
+        entry("antigravity", "Antigravity", "agy", "dash-suffix"),
     ]})
 }
 
@@ -901,5 +960,44 @@ mod task_session_tests {
         assert_eq!(super::check_model(&e, Some("p/a:max"), None).unwrap_err().0, 400);
         // a harness whose list could not be read takes any model
         assert!(super::check_model(&json!({"id": "codex", "models": []}), Some("anything"), None).is_ok());
+    }
+}
+
+#[cfg(test)]
+mod default_tests {
+    use super::*;
+    use crate::config::LaunchDefault;
+
+    #[test]
+    fn harness_settings_give_model_and_effort() {
+        let y = "setupVersion: 3\nmodelRoles:\n  advisor: x/a:low\n  default: anthropic/claude-opus-5-5:medium\n";
+        assert_eq!(omp_own(y), OwnDefault { model: Some("anthropic/claude-opus-5-5".into()), effort: Some("medium".into()) });
+        assert_eq!(omp_own("modelRoles:\n  default: p/m\n"), OwnDefault { model: Some("p/m".into()), effort: None });
+        assert_eq!(omp_own("other: 1\n"), OwnDefault::default());
+        let c = claude_own(r#"{"model":"opus","effortLevel":"medium","x":{"effortLevel":"high"}}"#);
+        assert_eq!(c, OwnDefault { model: Some("opus".into()), effort: Some("medium".into()) });
+        assert_eq!(
+            codex_own("model = \"gpt-x\"\nmodel_reasoning_effort = \"xhigh\"\n[profiles.a]\nmodel = \"y\"\n"),
+            OwnDefault { model: Some("gpt-x".into()), effort: Some("xhigh".into()) }
+        );
+        let ms = vec![crate::model_switch::ModelOpt { id: "gemini-4-hydrogen".into(), label: "Gemini 4 Hydrogen".into(), efforts: vec![] }];
+        assert_eq!(
+            agy_own(r#"{"model":"Gemini 4 Hydrogen (Medium)"}"#, &ms),
+            OwnDefault { model: Some("gemini-4-hydrogen".into()), effort: Some("medium".into()) }
+        );
+        assert_eq!(agy_own("{}", &ms), OwnDefault::default());
+    }
+
+    #[test]
+    fn adash_setting_beats_harness_beats_list() {
+        let own = || OwnDefault { model: Some("h".into()), effort: Some("low".into()) };
+        let a = LaunchDefault { model: Some("a".into()), effort: Some("high".into()) };
+        assert_eq!(pick_default(Some(&a), own(), Some("f")), (Some("a".into()), Some("high".into()), "adash"));
+        assert_eq!(pick_default(None, own(), Some("f")), (Some("h".into()), Some("low".into()), "harness"));
+        assert_eq!(pick_default(None, OwnDefault::default(), Some("f")), (Some("f".into()), None, "list"));
+        assert_eq!(pick_default(None, OwnDefault::default(), None), (None, None, "none"));
+        // an effort-only adash setting keeps the harness model
+        let e = LaunchDefault { model: None, effort: Some("max".into()) };
+        assert_eq!(pick_default(Some(&e), own(), None), (Some("h".into()), Some("max".into()), "harness"));
     }
 }

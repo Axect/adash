@@ -416,6 +416,11 @@
     }
     if (method === "GET" && path === "/api/workspaces") return structuredClone(fixtureLaunch.workspaces);
     if (method === "GET" && path === "/api/launch/catalog") return structuredClone(fixtureLaunch.catalog);
+    if (method === "PUT" && path === "/api/launch/defaults") {
+      const a = fixtureLaunch.catalog.agents.find((x) => x.id === body.harness);
+      if (a) Object.assign(a, body.model ? { defaultModel: body.model, defaultEffort: body.effort || null, defaultSource: "adash", adashDefault: { model: body.model, effort: body.effort } } : { adashDefault: null, defaultSource: "list" });
+      return { ok: true };
+    }
     if (method === "POST" && /^\/api\/sleep\/(pin|unpin)$/.test(path)) {
       const a = fixtureData.agents.find((x) => x.name === body?.name), k = a?.identity || a?.paneKey;
       const p = new Set(fixtureData.sleep.pinned); if (k) (path.endsWith("/pin") ? p.add(k) : p.delete(k)); fixtureData.sleep.pinned = [...p];
@@ -1937,12 +1942,39 @@
       return `<div class="ld-repo"><div class="ld-rname">${title} <span class="muted">${r.parent ? esc(r.subPath || "") : ldIsGit(r) ? "git" : "폴더"}</span></div>${wts.map((w) => `<button type="button" class="ld-wt${ld.target === w.path ? " on" : ""}" data-ld-wt="${esc(w.path)}" title="${esc(w.path)}"><span>${esc(w.isMain ? r.name : ldBase(w.path))}</span><span class="muted">${w.branch ? esc(w.branch) : ""}${w.liveAgents ? ` · 에이전트 ${w.liveAgents}` : ""}</span></button>`).join("")}</div>`;
     }).join("") || `<p class="muted">일치하는 프로젝트 없음</p>`;
   }
+  // ---------- harness default models (PUT /api/launch/defaults → config.toml [launch.defaults]) ----------
+  async function openLaunchDefaults() {
+    let cat;
+    try { cat = await api("GET", "/api/launch/catalog"); } catch { return; }
+    const agents = cat.agents.filter((a) => a.installed);
+    const own = (a) => a.defaultSource === "harness" || a.defaultSource === "list" ? `${a.defaultModel || "?"}${a.defaultEffort ? ` · ${a.defaultEffort}` : ""}` : "";
+    const effOpts = (a, m, cur) => `<option value="">${esc(L2("(기본)", "(default)"))}</option>` + ((m ? a.effortsByModel?.[m] : a.efforts) || []).map((e) => `<option${e === cur ? " selected" : ""}>${esc(e)}</option>`).join("");
+    dialog(`<h3>${esc(L2("하네스 기본 모델", "Harness default models"))}</h3><p class="muted small">${esc(L2("새 세션·에이전트 붙이기 창이 처음 보여 줄 모델과 effort입니다. config.toml [launch.defaults]에 저장됩니다.", "The model and effort the new-session and attach dialogs start with; saved to config.toml [launch.defaults]."))}</p>
+      <div class="ta-form">${agents.map((a) => { const d = a.adashDefault || {}; return `<div class="ld-row" data-hd="${esc(a.id)}"><span>${esc(a.label || a.id)}</span><div class="row"><select name="m-${esc(a.id)}"><option value="">${esc(L2("하네스 기본값 따름", "Harness default"))}${own(a) ? ` (${esc(own(a))})` : ""}</option>${(a.models || []).map((m) => `<option value="${esc(m)}"${m === d.model ? " selected" : ""}>${esc(m)}</option>`).join("")}</select><select name="e-${esc(a.id)}">${effOpts(a, d.model, d.effort)}</select></div></div>`; }).join("")}</div>`,
+      L2("저장", "Save"), async (fd) => {
+        for (const a of agents) {
+          const model = String(fd.get(`m-${a.id}`) || ""), effort = String(fd.get(`e-${a.id}`) || "");
+          const d = a.adashDefault || {};
+          if ((d.model || "") === model && (d.effort || "") === effort) continue;
+          try { await api("PUT", "/api/launch/defaults", { harness: a.id, ...(model ? { model } : {}), ...(model && effort ? { effort } : {}) }); } catch { return; }
+        }
+        toast(L2("기본 모델을 저장했습니다", "Default models saved"), 2500);
+      });
+    for (const a of agents) {
+      const m = $(`#dlg-form select[name="m-${CSS.escape(a.id)}"]`), e = $(`#dlg-form select[name="e-${CSS.escape(a.id)}"]`);
+      const sync = () => { e.innerHTML = effOpts(a, m.value, e.value); e.disabled = !m.value; };
+      m.addEventListener("change", sync); sync();
+    }
+  }
+
   // ---------- shared pickers: folder (completion) and harness → model → effort ----------
   // One implementation for every dialog that starts an agent (new session, attach to a task): each binds its
   // own elements. The last harness / model / effort started is remembered and preselected.
   const LAST_LAUNCH = "adash.launch.last";
   const lastLaunch = () => { try { return JSON.parse(localStorage.getItem(LAST_LAUNCH) || "{}"); } catch { return {}; } };
-  const rememberLaunch = (v) => localStorage.setItem(LAST_LAUNCH, JSON.stringify({ agent: v.agent, model: v.model || "", effort: v.effort || "" }));
+  // {agent, per: {harness: {model, effort}}}: the harness last started, and per harness the model last chosen
+  const rememberLaunch = (v) => { const l = lastLaunch(); localStorage.setItem(LAST_LAUNCH, JSON.stringify({ agent: v.agent, per: { ...(l.per || {}), [v.agent]: { model: v.model || "", effort: v.effort || "" } } })); };
+  const DEFAULT_SRC = { adash: () => L2("adash 설정", "adash settings"), harness: (a) => L2(`${a.label || a.id} 설정`, `${a.label || a.id} settings`), list: () => L2("목록 첫 모델", "first listed") };
   // a popup list inside a dialog opens toward the side with room (the dialog clips what overflows it)
   function placeCombo(box, inp) {
     const r = inp.getBoundingClientRect(), d = (inp.closest("dialog") || document.body).getBoundingClientRect();
@@ -1972,11 +2004,28 @@
     box.addEventListener("mousedown", (e) => { const o = e.target.closest(".ld-combo-o"); if (!o) return; e.preventDefault(); pick(o); });
     inp.addEventListener("blur", () => setTimeout(close, 120));
   }
-  // Harness, model (searchable list grouped by provider) and effort. `el` = {agent, model, list, effort, effortRow}.
+  // Harness, model (searchable list grouped by provider) and effort. `el` = {agent, model, list, effort, effortRow, hint}.
+  // A dialog opens on the harness's default (adash setting > harness setting > first listed); the model last
+  // chosen for a harness comes back when that harness is picked again. `hint` shows the default and a revert.
   function agentPicker(el) {
     let cat = null;
     const cur = () => cat?.agents.find((x) => x.id === el.agent.value);
     const close = () => { el.list.hidden = true; el.model.setAttribute("aria-expanded", "false"); };
+    function hint() {
+      const a = cur(); if (!el.hint) return;
+      const src = a && DEFAULT_SRC[a.defaultSource];
+      if (!a || !a.defaultModel || !src) { el.hint.innerHTML = ""; return; }
+      const d = `${a.defaultModel}${a.defaultEffort ? ` · ${a.defaultEffort}` : ""}`;
+      const off = el.model.value.trim() !== a.defaultModel || (!el.effortRow.hidden && (el.effort.value || "") !== (a.defaultEffort || ""));
+      el.hint.innerHTML = `${esc(L2("기본값", "Default"))}: <b>${esc(d)}</b> (${esc(src(a))})${off ? ` <button type="button" class="linkish" data-pick-default>${esc(L2("되돌리기", "revert"))}</button>` : ""}`;
+    }
+    function setChoice(model, effort) {
+      el.model.value = model || ""; close(); el.effort.value = "";
+      efforts();
+      if (effort && [...el.effort.options].some((o) => o.value === effort)) el.effort.value = effort;
+      hint();
+    }
+    const toDefault = () => { const a = cur(); if (a) setChoice(a.defaultModel, a.defaultEffort); };
     function efforts() {
       const a = cur(); if (!a) return;
       const m = el.model.value.trim().split(":")[0];
@@ -1999,20 +2048,19 @@
       placeCombo(el.list, el.model);
       el.list.querySelector(".on")?.scrollIntoView({ block: "nearest" });
     }
-    // a harness picked: its remembered model/effort if it was the last one used, else the catalog default
+    // a harness picked again: the model last chosen for it, else its default
     function changed() {
       const a = cur(); if (!a) return;
-      const last = lastLaunch();
-      el.model.value = last.agent === a.id && last.model ? last.model : a.defaultModel || "";
-      close(); el.effort.value = "";
-      efforts();
-      if (last.agent === a.id && last.effort) { el.effort.value = last.effort; }
+      const p = lastLaunch().per?.[a.id];
+      if (p?.model) setChoice(p.model, p.effort); else toDefault();
     }
     el.agent.addEventListener("change", changed);
+    el.effort.addEventListener("change", hint);
+    el.hint?.addEventListener("click", (e) => { if (e.target.closest("[data-pick-default]")) toDefault(); });
     el.model.addEventListener("focus", () => list(""));
     el.model.addEventListener("click", () => { if (el.list.hidden) list(""); });
-    el.model.addEventListener("input", (e) => { list(e.target.value); efforts(); });
-    comboKeys(el.model, el.list, () => list(""), (o) => { el.model.value = o.dataset.ldModel; close(); efforts(); }, close, false);
+    el.model.addEventListener("input", (e) => { list(e.target.value); efforts(); hint(); });
+    comboKeys(el.model, el.list, () => list(""), (o) => { el.model.value = o.dataset.ldModel; close(); efforts(); hint(); }, close, false);
     return {
       // fill the harness list from the launch catalog; `preset` {agent, model} wins over the remembered choice
       load(c, preset = {}) {
@@ -2020,8 +2068,8 @@
         el.agent.innerHTML = cat.agents.filter((a) => a.installed).map((a) => `<option value="${esc(a.id)}">${esc(a.label || a.id)}</option>`).join("");
         const want = preset.agent || lastLaunch().agent;
         if (want && cat.agents.some((x) => x.id === want && x.installed)) el.agent.value = want;
-        changed();
-        if (preset.model) { el.model.value = preset.model; efforts(); }
+        toDefault();
+        if (preset.model) setChoice(preset.model);
       },
       values() {
         const v = { agent: el.agent.value.trim() };
@@ -2074,7 +2122,7 @@
       .map((p) => ({ name: p.split("/").pop(), path: p, exists: true, isGit: /paper|grant|adash|climate/.test(p) }));
     return { query: q, exists: FIX_DIRS.includes(q.replace(/\/+$/, "")), items };
   }
-  const ldPick = agentPicker({ agent: $("#ld-agent"), model: $("#ld-model"), list: $("#ld-model-list"), effort: $("#ld-effort"), effortRow: $("#ld-effort-row") });
+  const ldPick = agentPicker({ agent: $("#ld-agent"), model: $("#ld-model"), list: $("#ld-model-list"), effort: $("#ld-effort"), effortRow: $("#ld-effort-row"), hint: $("#ld-model-def") });
   folderPicker({ input: $("#ld-path"), list: $("#ld-path-list"), status: $("#ld-path-st") }, () => ({ exists: L2("기존 폴더 · 그 폴더에서 엽니다", "existing folder · opens there"), missing: L2("새 폴더", "new folder") }));
   async function openLaunch(presetProject, preset = {}) {
     const dlg = $("#launch-dlg");
@@ -2652,6 +2700,7 @@
       bulk.size && { label: L2(`메시지 보내기 · ${bulk.size}개`, `Send message · ${bulk.size} agents`), run: () => bulkAction("msg") },
       { label: L2("보고서 열기", "Open reports"), run: () => (typeof openReports === "function" ? openReports() : toast(L2("보고서는 아직 없습니다", "No reports yet"))) },
       { label: L2("알림·기기 설정", "Notifications and devices"), run: () => openPushSettings() },
+      { label: L2("하네스 기본 모델", "Harness default models"), run: () => openLaunchDefaults() },
       ...(cur ? SNZ_MIN.map((m) => ({ label: `${L2("미루기", "Snooze")} ${snzLabel(m)} · ${cur}`, run: () => act("POST", `/api/agents/${enc(cur)}/snooze`, { minutes: m }, L2(`${snzLabel(m)} 미룸`, `snoozed ${snzLabel(m)}`)) })) : []),
       cur && { label: `${L2("미루기 직접 입력…", "Snooze custom…")} · ${cur}`, run: () => snoozeCustomDlg(cur) },
       { label: L2("확인함 모두", "Mark all read"), hint: L2("미확인 전부", "every unread"), run: async () => { const ns = model.agents.filter((a) => a.unread).map((a) => a.name); for (const n of ns) await api("POST", `/api/agents/${enc(n)}/ack`).catch(() => null); toast(L2(`${ns.length}개 확인함`, `${ns.length} marked read`)); if (!FIXTURE) refresh(); } },
@@ -4821,7 +4870,7 @@ html = `<dl class="kv"><dt>제목</dt><dd>${esc(a.title || "-")}</dd>
       <div class="ta-form">
         <div class="ld-row"><span>${esc(L2("작업 폴더", "Folder"))}</span><div class="ld-combo"><input id="ta-cwd" autocomplete="off" spellcheck="false" autocapitalize="off" role="combobox" aria-expanded="false" aria-controls="ta-cwd-list" value="${esc(guess)}" placeholder="~/project"><div id="ta-cwd-list" class="ld-combo-list" role="listbox" hidden></div><div id="ta-cwd-st" class="ld-path-st muted small"></div></div></div>
         <label class="ld-row"><span>${esc(L2("하네스", "Harness"))}</span><select id="ta-agent"></select></label>
-        <div class="ld-row"><span>${esc(L2("모델", "Model"))}</span><div class="ld-combo"><input id="ta-model" autocomplete="off" spellcheck="false" role="combobox" aria-expanded="false" aria-controls="ta-model-list" placeholder="${esc(L2("(기본)", "(default)"))}"><div id="ta-model-list" class="ld-combo-list" role="listbox" hidden></div></div></div>
+        <div class="ld-row"><span>${esc(L2("모델", "Model"))}</span><div class="ld-combo"><input id="ta-model" autocomplete="off" spellcheck="false" role="combobox" aria-expanded="false" aria-controls="ta-model-list" placeholder="${esc(L2("(기본)", "(default)"))}"><div id="ta-model-list" class="ld-combo-list" role="listbox" hidden></div><div id="ta-model-def" class="ld-path-st muted small"></div></div></div>
         <label class="ld-row" id="ta-effort-row"><span>effort</span><select id="ta-effort"></select></label>
         <label class="ld-row"><span>${esc(L2("추가 지시", "Extra instructions"))}</span><textarea name="extra" rows="3" placeholder="${esc(L2("할 일 제목과 설명 뒤에 덧붙여 보냅니다", "Sent after the task title and description"))}"></textarea></label></div>`,
       L2("시작", "Start"), async (fd) => {
@@ -4836,7 +4885,7 @@ html = `<dl class="kv"><dt>제목</dt><dd>${esc(a.title || "-")}</dd>
         refresh();
       });
     folderPicker({ input: $("#ta-cwd"), list: $("#ta-cwd-list"), status: $("#ta-cwd-st") }, () => ({ exists: L2("기존 폴더", "existing folder"), missing: L2("없는 폴더", "no such folder") }));
-    const pick = agentPicker({ agent: $("#ta-agent"), model: $("#ta-model"), list: $("#ta-model-list"), effort: $("#ta-effort"), effortRow: $("#ta-effort-row") });
+    const pick = agentPicker({ agent: $("#ta-agent"), model: $("#ta-model"), list: $("#ta-model-list"), effort: $("#ta-effort"), effortRow: $("#ta-effort-row"), hint: $("#ta-model-def") });
     pick.load(cat || { agents: [{ id: "omp", label: "omp", installed: true, models: [] }] });
   }
 
@@ -5581,6 +5630,7 @@ html = `<dl class="kv"><dt>제목</dt><dd>${esc(a.title || "-")}</dd>
     } catch { done(); }
   }
   $("#open-reports").addEventListener("click", openReports);
+  $("#launch-defaults").addEventListener("click", () => { $("#more-pop").hidden = true; openLaunchDefaults(); });
   $("#rp-close").addEventListener("click", () => closeReports());
   $("#rp-make").addEventListener("click", () => makeReport());
   $("#rp-period").addEventListener("change", (e) => { const c = e.target.value === "custom"; $("#rp-from").hidden = !c; $("#rp-to").hidden = !c; });

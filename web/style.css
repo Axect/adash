@@ -1186,3 +1186,4 @@ body.mobile .ask-card.ask-dock .ask-text { min-height: 44px; font-size: 16px; }
 .od-list { max-height: 50vh; overflow: auto; margin-top: 8px; }
 .od-list td { padding: 3px 8px 3px 0; font-size: .9em; white-space: nowrap; }
 .od-act-now { color: var(--fg); } .od-act-later { color: var(--info-cache); } [class^="od-act-skip"] { color: var(--muted); }
+.ld-path-st .linkish { height: auto; padding: 0; border: none; background: none; color: var(--accent); text-decoration: underline; font-size: inherit; cursor: pointer; }
