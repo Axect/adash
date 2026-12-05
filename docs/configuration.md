@@ -28,13 +28,23 @@ Machine settings, written with comments by `adash config init` (JSON Schema: [sc
 | `network.enabled`, `network.probes` | on, one URL per provider | provider reachability probes (HEAD/GET to the provider API hosts, no credentials) |
 | `mobile.tailscale` | `true` | accept phones through `tailscale serve` |
 | `theme.dark`, `theme.light` | `dark`, `catppuccin-latte` | themes a device uses until it picks its own ([themes.md](themes.md)) |
+| `tasks.backend` | `morgen` when the credentials file exists, else `local` | where **My tasks** live: `clickup` or `morgen` (your tasks there, the same on every host) or `local` (`meta.yaml`). See [projects.md](projects.md#tasks-in-clickup) |
+| `tasks.hostLabel` | short hostname | this host in the agent links recorded on tasks (`adash: host=<label> handle=… at=…`); give each machine its own label (`laptop`, `server`) |
+| `tasks.refreshSecs` | `300` | seconds between list calls per host (Morgen minimum 60; ClickUp minimum 30, 60 suggested); the refresh button lists sooner, at most every 15 s |
+| `tasks.credentials` | `~/.config/morgen-skill/credentials.json` | Morgen API key file (`{"api_key": "…"}`) |
+| `tasks.timeZone` | unset | IANA time zone of due dates: sent with due dates written to Morgen (unset = floating); ClickUp due days are shown and written in it (unset = this machine's zone) |
+| `tasks.clickupLists` | `[]` | ClickUp lists whose open tasks are shown (subtasks included); new tasks go to the first |
+| `tasks.clickupUser` | none | ClickUp user id: only tasks assigned to it are shown, new tasks are assigned to it; unset shows every open task of the lists |
+| `tasks.clickupCredentials` | `~/.config/clickup-cli/config.toml` | ClickUp token file (TOML, `[auth] token`) |
+| `tasks.notifyCommand` | unset | argv run (30 s limit) with a JSON event on stdin when an agent attached to a ClickUp task on this host is attached, waits, fails or ends, e.g. `["ssh", "-o", "BatchMode=yes", "server", "~/.local/bin/notify-agent"]` ([projects.md](projects.md#tasks-in-clickup)) |
+| `tasks.agentStatuses` | `{ working = "에이전트 작업 중", waiting = "검토 대기" }` | ClickUp status names of the two agent stages, matched without case; a name missing on the list is skipped and named in the pane's warning line. Example: `{ working = "in progress", waiting = "검토 대기" }` |
 
 ## meta.yaml
 
 Edited from the dashboard:
 
 - projects: goal, impact, leverage, cost, deadline, note, hidden / archived ([projects.md](projects.md));
-- your own tasks;
+- your own tasks (with `tasks.backend = "local"`; the Morgen and ClickUp backends leave them on disk unshown);
 - prompt-cache TTLs per harness, provider or model (`cacheTtl`): the countdown on each agent is the last activity plus this value, an estimate, not a time the provider reports. Defaults: omp and Claude Code with Anthropic 60 min, OpenAI 40 min (measured; OpenAI states no fixed TTL), z.ai 5 min, Antigravity 5 min (no measurement);
 - `autoRetryOnNetworkRecovery` (default on): retry agents stopped by a network error once their provider is reachable again;
 - the tailnet logins allowed on phones.

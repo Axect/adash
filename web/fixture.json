@@ -1479,26 +1479,59 @@
  "humanTasks": [
   {
    "id": "h1",
-   "title": "Email the three referees",
+   "title": "[grant-app] Email the three referees",
    "project": "grant-app",
    "due": "2026-10-30",
-   "done": false
+   "dueTime": null,
+   "done": false,
+   "source": "morgen",
+   "agents": [
+    {
+     "host": "laptop",
+     "handle": "term_a1",
+     "at": "2026-10-28T08:40:00+00:00",
+     "live": true,
+     "name": "BACKEND",
+     "state": "working"
+    },
+    {
+     "host": "server",
+     "handle": "t_5e1f00aa",
+     "at": "2026-10-27T18:40:00+00:00",
+     "remote": true
+    }
+   ]
   },
   {
    "id": "h2",
-   "title": "Settle the paper-draft author order",
+   "title": "[paper-draft] Settle the author order",
    "project": "paper-draft",
    "due": "2026-11-05",
-   "done": false
+   "dueTime": "17:00",
+   "done": false,
+   "source": "morgen",
+   "agents": []
   },
   {
    "id": "h3",
-   "title": "Check the systemd unit install",
+   "title": "[adash-dev] Check the systemd unit install",
    "project": "adash-dev",
    "due": null,
-   "done": true
+   "dueTime": null,
+   "done": true,
+   "source": "morgen",
+   "agents": []
   }
  ],
+ "humanTasksStatus": {
+  "backend": "morgen",
+  "hostLabel": "laptop",
+  "fetchedAt": 1793152680000,
+  "error": null,
+  "errorKind": null,
+  "retryAt": null,
+  "refreshSecs": 300
+ },
  "meta": {
   "cacheThresholdsMin": [
    5,

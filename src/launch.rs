@@ -217,6 +217,44 @@ pub fn model_args(agent: &str, model: Option<&str>, effort: Option<&str>) -> Res
     Ok(a)
 }
 
+/// The harness, model and effort of an attach request (`harness`, `model`, `effort`), checked
+/// before anything is fetched or started: an enabled harness, and a model and effort the launch
+/// catalog offers (a harness whose model list cannot be read takes any model).
+pub fn task_choice(j: &Value) -> Result<(String, Option<String>, Option<String>), ApiErr> {
+    let s = |k: &str| j[k].as_str().map(str::trim).filter(|v| !v.is_empty()).map(String::from);
+    let harness = s("harness").unwrap_or_else(|| "omp".into());
+    agent_ok(&harness)?;
+    if !crate::config::get().harness_enabled(&harness) {
+        return Err((400, format!("harness {harness} is disabled")));
+    }
+    let (model, effort) = (s("model"), s("effort"));
+    let cat = catalog();
+    let entry = cat["agents"].as_array().and_then(|a| a.iter().find(|e| e["id"] == harness.as_str())).cloned().unwrap_or_default();
+    check_model(&entry, model.as_deref(), effort.as_deref())?;
+    model_args(&harness, model.as_deref(), effort.as_deref())?;
+    Ok((harness, model, effort))
+}
+
+/// `model` (an omp `id:level` suffix counts as the effort) and `effort` against one catalog entry.
+fn check_model(entry: &Value, model: Option<&str>, effort: Option<&str>) -> Result<(), ApiErr> {
+    let Some(m) = model else { return Ok(()) };
+    let (base, suffix) = match m.split_once(':') {
+        Some((b, e)) => (b, Some(e)),
+        None => (m, None),
+    };
+    let models: Vec<&str> = entry["models"].as_array().map(|a| a.iter().filter_map(Value::as_str).collect()).unwrap_or_default();
+    if !models.is_empty() && !models.contains(&base) {
+        return Err((400, format!("model {base} is not offered by {}", entry["id"].as_str().unwrap_or("this harness"))));
+    }
+    let levels: Vec<&str> = entry["effortsByModel"][base].as_array().map(|a| a.iter().filter_map(Value::as_str).collect()).unwrap_or_default();
+    for e in [effort, suffix].into_iter().flatten() {
+        if !levels.is_empty() && !levels.contains(&e) {
+            return Err((400, format!("effort {e} is not offered for {base}")));
+        }
+    }
+    Ok(())
+}
+
 fn agent_ok(agent: &str) -> Result<(), ApiErr> {
     if matches!(agent, "omp" | "claude" | "codex" | "antigravity") {
         Ok(())
@@ -307,6 +345,28 @@ pub fn new_session(j: &Value) -> Result<Launched, ApiErr> {
         return Err((404, format!("not a directory: {}", dir.display())));
     }
     start(&dir, &project_for(&dir), title_for(j, agent), &cmd, j, None)
+}
+
+/// An agent for one of your tasks (`POST /api/human-tasks/{id}/attach`): `agent` in `dir` with
+/// `prompt` as its first message, in a terminal titled after the task.
+pub fn task_session(
+    dir: &str,
+    agent: &str,
+    model: Option<&str>,
+    effort: Option<&str>,
+    project: Option<&str>,
+    title: &str,
+    prompt: &str,
+    focus: bool,
+) -> Result<Launched, ApiErr> {
+    let cmd = agent_command(agent, model, effort, Some(prompt))?;
+    let dir = user_path(dir.trim())?;
+    if !dir.is_dir() {
+        return Err((404, format!("not a directory: {}", dir.display())));
+    }
+    let project = project.map(str::trim).filter(|p| !p.is_empty()).map(String::from).unwrap_or_else(|| project_for(&dir));
+    let title = crate::util::truncate(title.trim(), 40);
+    start(&dir, &project, &title, &cmd, &json!({"prompt": prompt, "focus": focus}), None)
 }
 
 /// `POST /api/worktrees {project | path, name, baseBranch?, agent?, model?, effort?, prompt?, focus?}`:
@@ -811,5 +871,35 @@ mod agy_usage_tests {
         assert_eq!(l[1]["windowLabel"], "7d");
         assert_eq!(c["stale"], false);
         assert_eq!(super::codex_usage_shape(&rl, 0).unwrap()["stale"], true);
+    }
+}
+
+#[cfg(test)]
+mod task_session_tests {
+    use serde_json::json;
+
+    // the command task_session starts carries the chosen model and effort, per harness convention
+    #[test]
+    fn task_command_carries_model_and_effort() {
+        let c = super::agent_command("claude", Some("opus"), Some("high"), Some("do it")).unwrap();
+        assert!(c.contains("--model") && c.contains("opus") && c.contains("--effort") && c.contains("high"), "{c}");
+        let o = super::agent_command("omp", Some("p/m-1"), Some("low"), Some("x")).unwrap();
+        assert!(o.contains("p/m-1:low"), "{o}");
+        let a = super::agent_command("antigravity", Some("gemini-x"), Some("medium"), Some("x")).unwrap();
+        assert!(a.contains("gemini-x-medium") && a.contains("-i"), "{a}");
+        assert!(super::agent_command("omp", None, Some("low"), Some("x")).is_err());
+    }
+
+    #[test]
+    fn models_outside_the_catalog_are_refused() {
+        let e = json!({"id": "omp", "models": ["p/a", "p/b"], "effortsByModel": {"p/a": ["low", "high"], "p/b": []}});
+        assert!(super::check_model(&e, None, None).is_ok());
+        assert!(super::check_model(&e, Some("p/a"), Some("high")).is_ok());
+        assert!(super::check_model(&e, Some("p/a:low"), None).is_ok());
+        assert_eq!(super::check_model(&e, Some("p/z"), None).unwrap_err().0, 400);
+        assert_eq!(super::check_model(&e, Some("p/a"), Some("max")).unwrap_err().0, 400);
+        assert_eq!(super::check_model(&e, Some("p/a:max"), None).unwrap_err().0, 400);
+        // a harness whose list could not be read takes any model
+        assert!(super::check_model(&json!({"id": "codex", "models": []}), Some("anything"), None).is_ok());
     }
 }

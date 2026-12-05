@@ -36,6 +36,7 @@ mod sleep;
 mod state;
 mod stats;
 mod subagents;
+mod tasks;
 mod term;
 mod theme;
 mod theme_import;
@@ -80,6 +81,8 @@ const USAGE: &str = "adash — agent dashboard (tmux backend)
   adash analytics backfill           ingest all session files/history into the analytics store
   adash stats [--from YYYY-MM-DD] [--to …] [--by agent|project|model|type|day|hour|weekday|pair] [--agent-to-agent] [--top N] [--json]
   adash term new --cwd DIR [--project NAME] [--title T] [--command CMD]   open a terminal → {handle}
+  adash task list [--json] [--refresh]   your tasks (ClickUp, Morgen or meta.yaml; --refresh lists ClickUp/Morgen again)
+  adash task attach <ID> --cwd DIR [--harness omp] [--project P] [--extra TEXT]   start an agent on a ClickUp or Morgen task and link it
   adash term list | whoami | close HANDLE | focus HANDLE
   adash term send HANDLE --text T [--enter]    literal input (--enter: Enter after it)
   adash term paste HANDLE --text T             bracketed paste + Enter
@@ -210,16 +213,72 @@ fn pad(s: &str, w: usize) -> String {
     format!("{t}{}", " ".repeat(w.saturating_sub(n)))
 }
 
+fn cmd_task(a: &Args) -> Res<()> {
+    match a.pos.first().map(String::as_str) {
+        Some("list") | None => {
+            let v = tasks::view(&Meta::load(), a.has("refresh"));
+            if a.has("json") {
+                println!("{}", serde_json::to_string_pretty(&json!({"humanTasks": v.items, "status": v.status})).unwrap());
+                return Ok(());
+            }
+            if let Some(e) = v.status["error"].as_str() {
+                eprintln!("adash: {e}");
+            }
+            if let Some(w) = v.status["warning"].as_str() {
+                eprintln!("adash: {w}");
+            }
+            for t in &v.items {
+                let links = t["agents"]
+                    .as_array()
+                    .map(|l| {
+                        l.iter().map(|x| format!("{}·{}", x["host"].as_str().unwrap_or(""), x["handle"].as_str().unwrap_or(""))).collect::<Vec<_>>().join(" ")
+                    })
+                    .unwrap_or_default();
+                println!(
+                    "{} {}  {}{}{}{}",
+                    if t["done"] == true { "✓" } else { "·" },
+                    t["id"].as_str().unwrap_or(""),
+                    t["title"].as_str().unwrap_or(""),
+                    t["status"].as_str().map(|s| format!("  [{s}]")).unwrap_or_default(),
+                    t["due"].as_str().map(|d| format!("  (due {d})")).unwrap_or_default(),
+                    if links.is_empty() { String::new() } else { format!("  ↳ {links}") }
+                );
+            }
+            Ok(())
+        }
+        Some("attach") => {
+            let id = a.pos.get(1).ok_or("usage: adash task attach <ID> --cwd DIR [--harness omp] [--project P] [--extra TEXT]")?;
+            let dir = a.get("cwd").ok_or("--cwd required")?;
+            let cwd = std::fs::canonicalize(&dir).map_err(|e| format!("{dir}: {e}"))?;
+            let body = json!({"cwd": cwd, "harness": a.get("harness").unwrap_or_else(|| "omp".into()), "project": a.get("project"), "extra": a.get("extra")});
+            // through the server when it runs, so its task cache shows the link at once
+            let v = if server_up() {
+                let (code, v) = http("POST", &format!("/api/human-tasks/{id}/attach"), Some(&body))?;
+                if code >= 400 {
+                    return Err(v["error"].as_str().unwrap_or("attach failed").to_string());
+                }
+                v
+            } else {
+                tasks::attach(id, &body).map_err(|e| e.1)?.body
+            };
+            println!("{v}");
+            Ok(())
+        }
+        Some(o) => Err(format!("unknown task command {o} (list|attach)")),
+    }
+}
+
 fn cmd_ls(a: &Args) -> Res<()> {
     let (_, snap) = collect_now()?;
     let meta = Meta::load();
     let threads = threads::load_all();
-    let st = state::build(&snap, &meta, &threads);
+    let tasks = tasks::view(&meta, false);
+    let st = state::build(&snap, &meta, &threads, &tasks);
     if a.has("json") {
         let v = if a.has("all") {
             st
         } else {
-            json!({"generatedAt": st["generatedAt"], "priorityFormula": st["priorityFormula"], "queue": st["queue"], "agents": snap.agents.iter().filter(|x| x.needs_human).collect::<Vec<_>>()})
+            json!({"generatedAt": st["generatedAt"], "priorityFormula": st["priorityFormula"], "queue": st["queue"], "agents": snap.agents.iter().filter(|x| x.needs_human).collect::<Vec<_>>(), "humanTasks": st["humanTasks"], "humanTasksStatus": st["humanTasksStatus"]})
         };
         println!("{}", serde_json::to_string_pretty(&v).unwrap());
         return Ok(());
@@ -592,6 +651,8 @@ fn run() -> Res<()> {
             "timeout-ms",
             "limit",
             "name",
+            "harness",
+            "extra",
         ],
     );
     match cmd.as_str() {
@@ -924,6 +985,7 @@ fn run() -> Res<()> {
         },
         "demo" => demo::serve(a.get("port").and_then(|p| p.parse().ok()).unwrap_or(7879)),
         "term" => cmd_term(&a),
+        "task" => cmd_task(&a),
         "analytics" => match a.pos.first().map(String::as_str) {
             Some("backfill") => {
                 let db = analytics::open()?;

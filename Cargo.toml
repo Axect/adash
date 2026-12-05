@@ -25,6 +25,7 @@ rusqlite = { version = "0.32", features = ["bundled", "backup", "functions"] }
 include_dir = "0.7"
 libc = "0.2"
 toml = "0.8"
+chrono-tz = { version = "0.10", default-features = false, features = ["std"] }
 
 [profile.release]
 opt-level = 3

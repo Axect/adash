@@ -702,6 +702,19 @@ th { color: var(--muted); font-weight: 500; }
 .tasks { list-style: none; padding: 0; margin: 8px 0; }
 .tasks li { padding: 6px 0; border-bottom: 1px solid var(--border); }
 .tasks li.done span { text-decoration: line-through; color: var(--muted); }
+.ta-row { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 4px; align-items: center; }
+.ta-link { font-size: var(--fs-xs); border: 1px solid var(--border); border-radius: 4px; padding: 1px 6px; color: var(--muted); }
+.tasks li.done .ta-link { text-decoration: none; }
+button.ta-link.live { color: var(--ui-link); background: none; cursor: pointer; }
+.ta-link.remote { border-style: dashed; }
+.ta-attach { font-size: var(--fs-xs); padding: 1px 6px; }
+.tasks li .ta-status { font-size: var(--fs-xs); border: 1px solid var(--border); border-radius: 4px; padding: 0 5px; color: var(--muted); text-decoration: none; }
+.ta-open { font-size: var(--fs-xs); color: var(--ui-link); text-decoration: none; }
+#ht-status .ts-warn { margin: 2px 0 4px; }
+#ht-status .ts-line { display: flex; align-items: center; gap: 6px; margin: 4px 0; }
+#ht-status .ts-err { color: var(--signal-error-text); background: var(--err-bg); border: 1px solid color-mix(in srgb, var(--cold) 45%, var(--border)); border-radius: 6px; padding: 6px 8px; margin: 4px 0; }
+.ta-form label { display: grid; gap: 2px; margin: 8px 0; }
+.ta-form input, .ta-form select, .ta-form textarea { width: 100%; box-sizing: border-box; }
 .meta-proj { display: grid; grid-template-columns: 70px 1fr; gap: 4px 8px; align-items: center; padding: 12px 0; border-bottom: 1px solid var(--border); }
 .meta-proj h4 { grid-column: 1 / -1; margin: 0; font-size: var(--fs-m); }
 

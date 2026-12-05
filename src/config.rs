@@ -3,7 +3,7 @@
 //! unless `XDG_CONFIG_HOME` is set). Every key is optional. `adash config init` writes a
 //! commented default; `adash config path` prints where it is read from.
 //!
-//! Project data (projects, human tasks, cache TTL table, phone logins) stays in
+//! Project data (projects, local tasks, cache TTL table, phone logins) stays in
 //! `meta.yaml`, which the dashboard edits.
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -29,6 +29,100 @@ pub struct Config {
     pub retry: RetryCfg,
     pub sleep: Sleep,
     pub theme: ThemeDefaults,
+    pub tasks: Tasks,
+}
+
+/// Your tasks ("내 할 일"): local (`meta.yaml`), Morgen or ClickUp (one list for every host).
+#[derive(Serialize, Deserialize, Clone, Debug)]
+#[serde(default, rename_all = "camelCase")]
+pub struct Tasks {
+    /// `clickup` | `morgen` | `local`; unset: morgen when its credentials file exists, else local
+    pub backend: Option<String>,
+    /// this host in the task link lines (`adash: host=<label> …`); unset: the short hostname
+    #[serde(alias = "host_label")]
+    pub host_label: Option<String>,
+    /// seconds between list calls (minimum 60 for Morgen, 30 for ClickUp); the refresh button lists sooner
+    #[serde(alias = "refresh_secs")]
+    pub refresh_secs: u64,
+    /// Morgen credentials (`{"api_key": "…"}`); unset: ~/.config/morgen-skill/credentials.json
+    pub credentials: Option<String>,
+    /// IANA time zone of due dates written from adash (and of ClickUp due days); unset: floating
+    /// for Morgen, this machine's zone for ClickUp
+    #[serde(alias = "time_zone")]
+    pub time_zone: Option<String>,
+    /// ClickUp lists whose open tasks are listed (new tasks go to the first)
+    #[serde(alias = "clickup_lists", deserialize_with = "ids")]
+    pub clickup_lists: Vec<String>,
+    /// ClickUp user the listed tasks are assigned to (and new tasks get)
+    #[serde(alias = "clickup_user", deserialize_with = "id")]
+    pub clickup_user: String,
+    /// ClickUp token file (TOML, `[auth] token`); unset: ~/.config/clickup-cli/config.toml
+    #[serde(alias = "clickup_credentials")]
+    pub clickup_credentials: Option<String>,
+    /// program run with a JSON event on stdin when an attached agent waits, fails, ends or is attached
+    #[serde(alias = "notify_command")]
+    pub notify_command: Vec<String>,
+    /// ClickUp status names of the two agent stages (matched without case)
+    #[serde(alias = "agent_statuses")]
+    pub agent_statuses: AgentStatuses,
+}
+
+/// `[tasks] agentStatuses = { working = "…", waiting = "…" }`
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+#[serde(default)]
+pub struct AgentStatuses {
+    /// the status of a task while its agent works
+    pub working: String,
+    /// the status of a task whose agent ended its turn, waits for you or stopped on an error
+    pub waiting: String,
+}
+
+impl Default for AgentStatuses {
+    fn default() -> Self {
+        AgentStatuses { working: "에이전트 작업 중".into(), waiting: "검토 대기".into() }
+    }
+}
+
+impl Default for Tasks {
+    fn default() -> Self {
+        Tasks {
+            backend: None,
+            host_label: None,
+            refresh_secs: 300,
+            credentials: None,
+            time_zone: None,
+            clickup_lists: vec![],
+            clickup_user: String::new(),
+            clickup_credentials: None,
+            notify_command: Vec::new(),
+            agent_statuses: AgentStatuses::default(),
+        }
+    }
+}
+
+/// A ClickUp id written as a string or a number.
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum Id {
+    S(String),
+    N(u64),
+}
+
+impl Id {
+    fn text(self) -> String {
+        match self {
+            Id::S(s) => s.trim().to_string(),
+            Id::N(n) => n.to_string(),
+        }
+    }
+}
+
+fn id<'de, D: serde::Deserializer<'de>>(d: D) -> Result<String, D::Error> {
+    Ok(Id::deserialize(d)?.text())
+}
+
+fn ids<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Vec<String>, D::Error> {
+    Ok(Vec::<Id>::deserialize(d)?.into_iter().map(Id::text).filter(|s| !s.is_empty()).collect())
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, Default)]
@@ -179,6 +273,7 @@ impl Default for Config {
             retry: RetryCfg::default(),
             sleep: Sleep::default(),
             theme: ThemeDefaults::default(),
+            tasks: Tasks::default(),
         }
     }
 }
@@ -366,7 +461,31 @@ pub fn config_text(c: &Config) -> String {
          [theme]\n\
          # themes a device uses until it picks its own (`adash theme list`)\n\
          {tdark}\
-         {tlight}",
+         {tlight}\
+         \n\
+         [tasks]\n\
+         # your tasks: \"clickup\" or \"morgen\" (one list for every host, read and written through their API)\n\
+         # or \"local\" (meta.yaml); unset = morgen when its credentials file exists, else local\n\
+         {tbackend}\
+         # this host in the agent links recorded on a task (adash: host=<label> handle=… at=…); unset = hostname\n\
+         {thost}\
+         # seconds between list calls (the refresh button lists sooner). Morgen: min 60 (100 points per\n\
+         # 15 min, a list costs 10); ClickUp: min 30, 60 suggested (100 requests per minute per token)\n\
+         refreshSecs = {trefresh}\n\
+         # Morgen API key file ({{\"api_key\": \"…\"}}); unset = ~/.config/morgen-skill/credentials.json\n\
+         {tcreds}\
+         # IANA time zone of due dates; unset = floating (Morgen) / this machine's zone (ClickUp)\n\
+         {ttz}\
+         # ClickUp: lists to show (new tasks go to the first), the user they are assigned to, token file\n\
+         clickupLists = [{tlists}]\n\
+         clickupUser = {tuser}\n\
+         {tccreds}\
+         # ClickUp statuses of a task while its agent works and once it waits for you (matched without\n\
+         # case; a status missing on the list is skipped), e.g. {{ working = \"in progress\", waiting = \"검토 대기\" }}\n\
+         agentStatuses = {{ working = {twork}, waiting = {twait} }}\n\
+         # run with a JSON event on stdin when an agent attached to a ClickUp task waits, fails, ends or\n\
+         # is attached: {{\"event\", \"taskId\", \"taskTitle\", \"taskUrl\", \"host\", \"handle\", \"agentName\", \"snippet\"}}\n\
+         {tnotify}",
         port = c.port,
         emu = q(&c.terminal.emulator),
         tmux = q(&c.terminal.tmux),
@@ -387,6 +506,21 @@ pub fn config_text(c: &Config) -> String {
         sleepn = c.sleep.per_round,
         tdark = opt("dark", &c.theme.dark, "dark"),
         tlight = opt("light", &c.theme.light, "catppuccin-latte"),
+        tbackend = opt("backend", &c.tasks.backend, "morgen"),
+        thost = opt("hostLabel", &c.tasks.host_label, "laptop"),
+        trefresh = c.tasks.refresh_secs,
+        tcreds = opt("credentials", &c.tasks.credentials, "~/.config/morgen-skill/credentials.json"),
+        ttz = opt("timeZone", &c.tasks.time_zone, "Asia/Shanghai"),
+        tlists = c.tasks.clickup_lists.iter().map(|l| q(l)).collect::<Vec<_>>().join(", "),
+        tuser = q(&c.tasks.clickup_user),
+        tccreds = opt("clickupCredentials", &c.tasks.clickup_credentials, "~/.config/clickup-cli/config.toml"),
+        tnotify = if c.tasks.notify_command.is_empty() {
+            "# notifyCommand = [\"ssh\", \"-o\", \"BatchMode=yes\", \"server\", \"~/.local/bin/notify-agent\"]\n".to_string()
+        } else {
+            format!("notifyCommand = [{}]\n", c.tasks.notify_command.iter().map(|a| q(a)).collect::<Vec<_>>().join(", "))
+        },
+        twork = q(&c.tasks.agent_statuses.working),
+        twait = q(&c.tasks.agent_statuses.waiting),
     )
 }
 
@@ -469,7 +603,22 @@ pub fn schema() -> serde_json::Value {
             "restart": {"type": "object", "additionalProperties": false, "properties": {"autoOutdated": {"type": "boolean"}}},
             "retry": {"type": "object", "additionalProperties": false, "properties": {"message": s("message that retries harnesses without a retry key; unset = \"continue\" (English UI) / \"계속 진행해\" (Korean UI)")}},
             "sleep": {"type": "object", "additionalProperties": false, "properties": {"enabled": {"type": "boolean"}, "afterHours": {"type": "integer", "minimum": 1}, "perRound": {"type": "integer", "minimum": 0}}},
-            "theme": {"type": "object", "additionalProperties": false, "properties": {"dark": s("theme for dark mode (default dark, adash dark)"), "light": s("theme for light mode (default catppuccin-latte)")}}
+            "theme": {"type": "object", "additionalProperties": false, "properties": {"dark": s("theme for dark mode (default dark, adash dark)"), "light": s("theme for light mode (default catppuccin-latte)")}},
+            "tasks": {"type": "object", "additionalProperties": false, "properties": {
+                "backend": {"enum": ["clickup", "morgen", "local"], "description": "your tasks: clickup or morgen (one list for every host) or local (meta.yaml); unset = morgen when its credentials file exists"},
+                "hostLabel": s("this host in the agent links recorded on tasks; unset = short hostname"),
+                "refreshSecs": {"type": "integer", "minimum": 30, "description": "seconds between list calls (default 300; Morgen min 60, ClickUp min 30, 60 suggested)"},
+                "credentials": s("Morgen credentials file {\"api_key\": …}; unset = ~/.config/morgen-skill/credentials.json"),
+                "timeZone": s("IANA time zone of due dates; unset = floating (Morgen) / this machine's zone (ClickUp)"),
+                "clickupLists": {"type": "array", "items": {"type": ["string", "integer"]}, "description": "ClickUp lists whose open tasks are shown; new tasks go to the first (default none)"},
+                "clickupUser": {"type": ["string", "integer"], "description": "ClickUp user id the listed tasks are assigned to (default none: every open task of the lists)"},
+                "clickupCredentials": s("ClickUp token file (TOML, [auth] token); unset = ~/.config/clickup-cli/config.toml"),
+                "notifyCommand": {"type": "array", "items": {"type": "string"}, "description": "argv run with a JSON event on stdin when an agent attached to a ClickUp task waits, fails, ends or is attached"},
+                "agentStatuses": {"type": "object", "additionalProperties": false, "description": "ClickUp status names of the agent stages, matched without case (default { working = \"에이전트 작업 중\", waiting = \"검토 대기\" }), e.g. { working = \"in progress\", waiting = \"검토 대기\" }", "properties": {
+                    "working": s("status while the agent works (default 에이전트 작업 중)"),
+                    "waiting": s("status once the agent ended its turn, waits for you or stopped on an error (default 검토 대기)")
+                }}
+            }}
         }
     })
 }

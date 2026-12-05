@@ -111,13 +111,14 @@ Your config (`~/.config/adash`) and data (`~/.local/share/adash`; on macOS both 
 | Agents stopped by a network error are retried once their provider is reachable again | on | `autoRetryOnNetworkRecovery` in `meta.yaml` |
 | Agents started from the dashboard (or by an agent in its own folder) accept the harness's "trust this folder?" prompt | on | `launch.autoTrust` |
 | Agents done or idle for 24 hours are closed and shown as asleep; a message reopens the same session | on | `sleep.enabled`, `sleep.afterHours` |
+| **My tasks** come from Morgen when `~/.config/morgen-skill/credentials.json` exists (listed at most every 5 minutes), or from ClickUp with `tasks.backend = "clickup"` | on with credentials | `tasks.backend`, `tasks.refreshSecs`, `tasks.clickupLists` |
 | adash sends the notifications; the agents' own desktop notifications are turned off in its terminals | on | `notifications.silenceHarness` |
 
 See [docs/configuration.md](docs/configuration.md) for every setting.
 
 ## Privacy
 
-adash binds to `127.0.0.1` and keeps its data on your machine. Its own network use is limited to provider reachability checks (HEAD/GET to provider API hosts, no credentials), usage queries run through your installed harnesses, and, if you set it up, phone access through `tailscale serve` with Web Push to approved phones. It types only into agents in its own tmux server: when you send something, when a thread between agents you started delivers, and through the defaults above. Your agents keep their own network behavior. See [docs/security.md](docs/security.md).
+adash binds to `127.0.0.1` and keeps its data on your machine. Its own network use is limited to provider reachability checks (HEAD/GET to provider API hosts, no credentials), usage queries run through your installed harnesses, the Morgen or ClickUp task API when **My tasks** uses one (your API key or token, sent only to `api.morgen.so` / `api.clickup.com`), and, if you set it up, phone access through `tailscale serve` with Web Push to approved phones. It types only into agents in its own tmux server: when you send something, when a thread between agents you started delivers, and through the defaults above. Your agents keep their own network behavior. See [docs/security.md](docs/security.md).
 
 ## More
 
@@ -128,6 +129,8 @@ adash binds to `127.0.0.1` and keeps its data on your machine. Its own network u
 - **Usage and analytics**: context, cost and tokens per session, a SQLite store of every session (`adash stats`, search), weekly and monthly HTML/PDF reports.
 - **Phone**: the dashboard through `tailscale serve`, with per-device approval.
 - **Projects and themes**: hide, close and archive projects ([docs/projects.md](docs/projects.md)); 42 themes or your terminal's colors ([docs/themes.md](docs/themes.md)); English and Korean UI.
+- **My tasks in Morgen**: with `[tasks] backend = "morgen"` the tasks pane shows your open Morgen tasks (the same list on every host running adash), ticks, adds and edits them in Morgen, and **Attach agent** starts an agent on a task in a folder you pick; the task's description records which host and terminal it runs in, so every host shows the link ([docs/projects.md](docs/projects.md#your-tasks)).
+- **My tasks in ClickUp**: with `[tasks] backend = "clickup"` the pane shows your open ClickUp tasks with their status and a link; an attached agent is recorded as a task comment and moves its task through two agent stages (`tasks.agentStatuses`, e.g. `{ working = "in progress", waiting = "검토 대기" }`) as it works and waits, commenting each change once, with an optional `tasks.notifyCommand` hook ([docs/projects.md](docs/projects.md#tasks-in-clickup)).
 
 ## Platforms
 

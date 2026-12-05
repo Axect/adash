@@ -209,7 +209,7 @@
   window.adashTranslate = translate;
 
   // Agent-authored content and proper names stay as they are.
-  const SKIP = ".md, .said, .mc-first, .em-body, .aa-q, .aa-pick, .aa-own, .sl-d, .nm, .gname, .mp-n, .mc-head > b, .who > b, .who > .muted, .mc-meta > .muted, #ov-title > span, .hb, code, pre, kbd, .m.assistant:not(.btw), .m.system, .m.user:not(.shell):not(.ask-ans):not(.btw), .ro-m, .pal-s, .pal-l > b, .sl-n, .ld-list, .ld-item, .mg-tg, .rp-t > b, .ask-q .md, .ask-opt > b, .dc-text, .ds-text, .ri.ai .said, iframe, .pcand, .skchip, .pathlink, .relay-preview, #meta-editor input, #meta-editor textarea, #meta-editor h4, .task-t, .meta-proj h4, #threads td:nth-child(3), #humanTasks li > span:not(.muted), .dc-item, .dc-opt, .trow, .btw-err, [data-no-i18n]";
+  const SKIP = ".md, .said, .mc-first, .em-body, .aa-q, .aa-pick, .aa-own, .sl-d, .nm, .gname, .mp-n, .mc-head > b, .who > b, .who > .muted, .mc-meta > .muted, #ov-title > span, .hb, code, pre, kbd, .m.assistant:not(.btw), .m.system, .m.user:not(.shell):not(.ask-ans):not(.btw), .ro-m, .pal-s, .pal-l > b, .sl-n, .ld-list, .ld-item, .mg-tg, .rp-t > b, .ask-q .md, .ask-opt > b, .dc-text, .ds-text, .ri.ai .said, iframe, .pcand, .skchip, .pathlink, .relay-preview, #meta-editor input, #meta-editor textarea, #meta-editor h4, .task-t, .meta-proj h4, #threads td:nth-child(3), #humanTasks li > span:not(.muted), .ta-link, .dc-item, .dc-opt, .trow, .btw-err, [data-no-i18n]";
   const ATTRS = ["title", "placeholder", "aria-label", "data-tip", "alt"];
   const skip = (el) => !!el?.closest?.(SKIP);
   function fixNode(n) {

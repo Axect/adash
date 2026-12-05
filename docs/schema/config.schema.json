@@ -155,6 +155,80 @@
       },
       "type": "object"
     },
+    "tasks": {
+      "additionalProperties": false,
+      "properties": {
+        "agentStatuses": {
+          "additionalProperties": false,
+          "description": "ClickUp status names of the agent stages, matched without case (default { working = \"에이전트 작업 중\", waiting = \"검토 대기\" }), e.g. { working = \"in progress\", waiting = \"검토 대기\" }",
+          "properties": {
+            "waiting": {
+              "description": "status once the agent ended its turn, waits for you or stopped on an error (default 검토 대기)",
+              "type": "string"
+            },
+            "working": {
+              "description": "status while the agent works (default 에이전트 작업 중)",
+              "type": "string"
+            }
+          },
+          "type": "object"
+        },
+        "backend": {
+          "description": "your tasks: clickup or morgen (one list for every host) or local (meta.yaml); unset = morgen when its credentials file exists",
+          "enum": [
+            "clickup",
+            "morgen",
+            "local"
+          ]
+        },
+        "clickupCredentials": {
+          "description": "ClickUp token file (TOML, [auth] token); unset = ~/.config/clickup-cli/config.toml",
+          "type": "string"
+        },
+        "clickupLists": {
+          "description": "ClickUp lists whose open tasks are shown; new tasks go to the first (default none)",
+          "items": {
+            "type": [
+              "string",
+              "integer"
+            ]
+          },
+          "type": "array"
+        },
+        "clickupUser": {
+          "description": "ClickUp user id the listed tasks are assigned to (default none: every open task of the lists)",
+          "type": [
+            "string",
+            "integer"
+          ]
+        },
+        "credentials": {
+          "description": "Morgen credentials file {\"api_key\": …}; unset = ~/.config/morgen-skill/credentials.json",
+          "type": "string"
+        },
+        "hostLabel": {
+          "description": "this host in the agent links recorded on tasks; unset = short hostname",
+          "type": "string"
+        },
+        "notifyCommand": {
+          "description": "argv run with a JSON event on stdin when an agent attached to a ClickUp task waits, fails, ends or is attached",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "refreshSecs": {
+          "description": "seconds between list calls (default 300; Morgen min 60, ClickUp min 30, 60 suggested)",
+          "minimum": 30,
+          "type": "integer"
+        },
+        "timeZone": {
+          "description": "IANA time zone of due dates; unset = floating (Morgen) / this machine's zone (ClickUp)",
+          "type": "string"
+        }
+      },
+      "type": "object"
+    },
     "terminal": {
       "additionalProperties": false,
       "properties": {

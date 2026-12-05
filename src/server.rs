@@ -1614,6 +1614,8 @@ fn tick(sh: &Shared, notifier: &mut Notifier) {
     let mut snap = snap;
     attach_drafts(sh, &mut snap);
     notifier.observe(&snap);
+    // agents attached to ClickUp tasks on this host move their tasks through the stages
+    crate::tasks::clickup::tick(&snap);
     sh.history.plock().observe(&snap);
     // concurrency snapshot every 5 minutes
     if snap.at / 300_000 != sh.last_snapshot.load(std::sync::atomic::Ordering::Relaxed) / 300_000 {
@@ -3555,7 +3557,7 @@ fn api(sh: &Shared, method: &Method, segs: &[&str], body: &str, query: &str) -> 
         (Method::Get, ["api", "state"]) => {
             let meta = Meta::load();
             let ts = threads::load_all();
-            let mut v = state::build(&snap(), &meta, &ts);
+            let mut v = state::build(&snap(), &meta, &ts, &crate::tasks::view(&meta, false));
             v["restoreHeld"] = json!(crate::restore::held());
             v["restartPending"] = json!(crate::outdated::WHEN_IDLE.plock().iter().cloned().collect::<Vec<_>>());
             v["sleep"] = crate::sleep::view();
@@ -4231,6 +4233,17 @@ fn api(sh: &Shared, method: &Method, segs: &[&str], body: &str, query: &str) -> 
             m.save().map_err(|e| (500, e))?;
             Ok((200, json!(m)))
         }
+        (Method::Post, ["api", "human-tasks", "refresh"]) => {
+            // the refresh button: list Morgen / ClickUp again now (unless a 429 wait or the 15 s gap holds it)
+            let v = crate::tasks::view(&Meta::load(), true);
+            Ok((200, json!({"humanTasks": v.items, "status": v.status})))
+        }
+        (Method::Post, ["api", "human-tasks", id, "attach"]) => {
+            let l = crate::tasks::attach(id, &j)?;
+            Ok((201, after_launch(sh, &l, &json!({}))))
+        }
+        (Method::Post, ["api", "human-tasks"]) if crate::tasks::backend() != crate::tasks::Backend::Local => crate::tasks::create(&j).map(|v| (201, v)),
+        (Method::Patch, ["api", "human-tasks", id]) if crate::tasks::backend() != crate::tasks::Backend::Local => crate::tasks::patch(id, &j).map(|v| (200, v)),
         (Method::Post, ["api", "human-tasks"]) => {
             let _w = sh.write.plock();
             let mut m = Meta::load();

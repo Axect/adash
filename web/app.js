@@ -425,6 +425,23 @@
       if (path.includes("refresh=1")) fixtureLaunch.capacity.fetchedAt = fixtureData.generatedAt;
       return structuredClone(fixtureLaunch.capacity);
     }
+    if (method === "POST" && path === "/api/human-tasks/refresh") {
+      const st = fixtureData.humanTasksStatus || { backend: "local" };
+      Object.assign(st, { fetchedAt: Date.now(), fetched: true, error: null, errorKind: null, retryAt: null });
+      setTimeout(refresh, 0);
+      return { humanTasks: fixtureData.humanTasks, status: st };
+    }
+    m = path.match(/^\/api\/human-tasks\/([^/]+)\/attach$/);
+    if (m && method === "POST") {
+      // Morgen stores the link line; the fixture keeps it on the task and starts a pretend agent.
+      const t = (fixtureData.humanTasks || []).find((x) => x.id === decodeURIComponent(m[1]));
+      if (!t) return null;
+      const name = `${(t.project || "TASK").toUpperCase().slice(0, 12)}-${String(body.harness || "omp").toUpperCase()}`;
+      const r = fixtureApi("POST", "/api/sessions", { agent: body.harness || "omp", path: body.cwd, prompt: t.title, name });
+      (t.agents ||= []).push({ host: fixtureData.humanTasksStatus?.hostLabel || "laptop", handle: r.handle, at: new Date().toISOString().replace(/\.\d+Z$/, "+00:00"), live: true, name, state: "working" });
+      setTimeout(refresh, 0);
+      return { handle: r.handle, taskId: t.id, link: `adash: host=laptop handle=${r.handle}` };
+    }
     if (method === "POST" && ["/api/sessions", "/api/worktrees", "/api/projects"].includes(path)) {
       // Simulate the new pane showing up in /api/state a moment later.
       const handle = `t_${Date.now().toString(16).slice(-8)}`;
@@ -594,6 +611,8 @@
           fixtureLaunch = await fxJson("fixture_launch.json");
           // ?tmux=down: the adash tmux server does not answer (banner).
           if (new URLSearchParams(location.search).get("tmux") === "down") fixtureData.backend = { kind: "tmux", available: false };
+          // ?tasks=error: Morgen rate-limited (error card over the last list received).
+          if (new URLSearchParams(location.search).get("tasks") === "error" && fixtureData.humanTasksStatus) Object.assign(fixtureData.humanTasksStatus, { error: "Morgen: rate limited; retry in 120 s", errorKind: "rateLimited", retryAt: Date.now() + 120000 });
           // ?net=partial|down: provider reachability (v26).
           const nq = new URLSearchParams(location.search).get("net"), t0 = Date.now();
           if (nq) fixtureData.network = { state: nq, since: t0 - 4 * 60000, providers: [
@@ -1918,44 +1937,145 @@
       return `<div class="ld-repo"><div class="ld-rname">${title} <span class="muted">${r.parent ? esc(r.subPath || "") : ldIsGit(r) ? "git" : "폴더"}</span></div>${wts.map((w) => `<button type="button" class="ld-wt${ld.target === w.path ? " on" : ""}" data-ld-wt="${esc(w.path)}" title="${esc(w.path)}"><span>${esc(w.isMain ? r.name : ldBase(w.path))}</span><span class="muted">${w.branch ? esc(w.branch) : ""}${w.liveAgents ? ` · 에이전트 ${w.liveAgents}` : ""}</span></button>`).join("")}</div>`;
     }).join("") || `<p class="muted">일치하는 프로젝트 없음</p>`;
   }
-  // Model field: a searchable list of every model the harness offers (a <datalist> would hide all but the entries
-  // matching the current value). The full list opens on focus; typing filters it; groups by provider.
-  const ldAgent = () => ld.cat?.agents.find((x) => x.id === $("#ld-agent").value);
-  function ldEfforts() {
-    const a = ldAgent(); if (!a) return;
-    const m = $("#ld-model").value.trim().split(":")[0];
-    const list = (a.effortsByModel && a.effortsByModel[m]) || (m ? [] : a.efforts) || [];
-    const keep = $("#ld-effort").value;
-    $("#ld-effort-row").hidden = a.effortMode === "none" || !list.length;
-    $("#ld-effort").innerHTML = `<option value="">${L2("(기본)", "(default)")}</option>` + list.map((e) => `<option${e === keep ? " selected" : ""}>${esc(e)}</option>`).join("");
-  }
-  function ldModelList(filter) {
-    const a = ldAgent(), box = $("#ld-model-list"); if (!a) return;
-    const q = (filter || "").trim().toLowerCase(), cur = $("#ld-model").value.trim();
-    const items = (a.models || []).filter((m) => !q || `${m} ${a.labels?.[m] || ""}`.toLowerCase().includes(q));
-    const groups = new Map();
-    for (const m of items) { const g = m.includes("/") ? m.split("/")[0] : a.label || a.id; if (!groups.has(g)) groups.set(g, []); groups.get(g).push(m); }
-    box.innerHTML = items.length ? [...groups].map(([g, ms]) => `<div class="ld-combo-g">${esc(g)}</div>` + ms.map((m) => {
-      const label = a.labels?.[m] && a.labels[m] !== m ? `<span class="muted">${esc(a.labels[m])}</span>` : "";
-      return `<div class="ld-combo-o${m === cur ? " on" : ""}" role="option" data-ld-model="${esc(m)}"><span>${esc(m.includes("/") ? m.split("/").slice(1).join("/") : m)}</span>${label}</div>`;
-    }).join("")).join("") : `<div class="ld-combo-empty muted">${L2("일치하는 모델 없음 · 입력한 값 그대로 사용", "no match · the typed value is used as is")}</div>`;
-    box.hidden = false; $("#ld-model").setAttribute("aria-expanded", "true");
-    // inside the dialog: open toward the side with room (the dialog clips what overflows it)
-    const inp = $("#ld-model").getBoundingClientRect(), dlg = $("#launch-dlg").getBoundingClientRect();
-    const below = dlg.bottom - inp.bottom - 10, above = inp.top - dlg.top - 10, up = below < 180 && above > below;
+  // ---------- shared pickers: folder (completion) and harness → model → effort ----------
+  // One implementation for every dialog that starts an agent (new session, attach to a task): each binds its
+  // own elements. The last harness / model / effort started is remembered and preselected.
+  const LAST_LAUNCH = "adash.launch.last";
+  const lastLaunch = () => { try { return JSON.parse(localStorage.getItem(LAST_LAUNCH) || "{}"); } catch { return {}; } };
+  const rememberLaunch = (v) => localStorage.setItem(LAST_LAUNCH, JSON.stringify({ agent: v.agent, model: v.model || "", effort: v.effort || "" }));
+  // a popup list inside a dialog opens toward the side with room (the dialog clips what overflows it)
+  function placeCombo(box, inp) {
+    const r = inp.getBoundingClientRect(), d = (inp.closest("dialog") || document.body).getBoundingClientRect();
+    const below = d.bottom - r.bottom - 10, above = r.top - d.top - 10, up = below < 180 && above > below;
     box.classList.toggle("up", up);
     box.style.maxHeight = `${Math.max(120, Math.min(320, up ? above : below))}px`;
-    box.querySelector(".on")?.scrollIntoView({ block: "nearest" });
   }
-  const ldModelClose = () => { $("#ld-model-list").hidden = true; $("#ld-model").setAttribute("aria-expanded", "false"); };
-  function ldAgentChanged() {
-    const a = ldAgent();
-    if (!a) return;
-    $("#ld-model").value = a.defaultModel || "";
-    ldModelClose();
-    $("#ld-effort").value = "";
-    ldEfforts();
+  // Arrow / Enter / Tab / Escape over a combo list; `pick(option)` takes a row
+  function comboKeys(inp, box, open, pick, close, tabTakesFirst) {
+    inp.addEventListener("keydown", (e) => {
+      if (e.isComposing) return;
+      const opts = [...box.querySelectorAll(".ld-combo-o")];
+      if (e.key === "Escape" && !box.hidden) { e.preventDefault(); e.stopPropagation(); close(); return; }
+      if (!["ArrowDown", "ArrowUp", "Enter", "Tab"].includes(e.key) || e.shiftKey || (e.key === "Tab" && !tabTakesFirst)) return;
+      if (box.hidden) { if (e.key.startsWith("Arrow")) { e.preventDefault(); open(); } return; }
+      const i = opts.findIndex((o) => o.classList.contains("hl"));
+      if (e.key === "Enter" || e.key === "Tab") {
+        const k = i >= 0 ? i : e.key === "Tab" ? 0 : -1;
+        if (k >= 0) { e.preventDefault(); pick(opts[k]); } else close();
+        return;
+      }
+      e.preventDefault();
+      const n = opts.length ? (i + (e.key === "ArrowDown" ? 1 : -1) + opts.length) % opts.length : -1;
+      opts.forEach((o, k) => o.classList.toggle("hl", k === n));
+      opts[n]?.scrollIntoView({ block: "nearest" });
+    });
+    box.addEventListener("mousedown", (e) => { const o = e.target.closest(".ld-combo-o"); if (!o) return; e.preventDefault(); pick(o); });
+    inp.addEventListener("blur", () => setTimeout(close, 120));
   }
+  // Harness, model (searchable list grouped by provider) and effort. `el` = {agent, model, list, effort, effortRow}.
+  function agentPicker(el) {
+    let cat = null;
+    const cur = () => cat?.agents.find((x) => x.id === el.agent.value);
+    const close = () => { el.list.hidden = true; el.model.setAttribute("aria-expanded", "false"); };
+    function efforts() {
+      const a = cur(); if (!a) return;
+      const m = el.model.value.trim().split(":")[0];
+      const list = (a.effortsByModel && a.effortsByModel[m]) || (m ? [] : a.efforts) || [];
+      const keep = el.effort.value;
+      el.effortRow.hidden = a.effortMode === "none" || !list.length;
+      el.effort.innerHTML = `<option value="">${L2("(기본)", "(default)")}</option>` + list.map((e) => `<option${e === keep ? " selected" : ""}>${esc(e)}</option>`).join("");
+    }
+    function list(filter) {
+      const a = cur(); if (!a) return;
+      const q = (filter || "").trim().toLowerCase(), now = el.model.value.trim();
+      const items = (a.models || []).filter((m) => !q || `${m} ${a.labels?.[m] || ""}`.toLowerCase().includes(q));
+      const groups = new Map();
+      for (const m of items) { const g = m.includes("/") ? m.split("/")[0] : a.label || a.id; if (!groups.has(g)) groups.set(g, []); groups.get(g).push(m); }
+      el.list.innerHTML = items.length ? [...groups].map(([g, ms]) => `<div class="ld-combo-g">${esc(g)}</div>` + ms.map((m) => {
+        const label = a.labels?.[m] && a.labels[m] !== m ? `<span class="muted">${esc(a.labels[m])}</span>` : "";
+        return `<div class="ld-combo-o${m === now ? " on" : ""}" role="option" data-ld-model="${esc(m)}"><span>${esc(m.includes("/") ? m.split("/").slice(1).join("/") : m)}</span>${label}</div>`;
+      }).join("")).join("") : `<div class="ld-combo-empty muted">${L2("일치하는 모델 없음 · 입력한 값 그대로 사용", "no match · the typed value is used as is")}</div>`;
+      el.list.hidden = false; el.model.setAttribute("aria-expanded", "true");
+      placeCombo(el.list, el.model);
+      el.list.querySelector(".on")?.scrollIntoView({ block: "nearest" });
+    }
+    // a harness picked: its remembered model/effort if it was the last one used, else the catalog default
+    function changed() {
+      const a = cur(); if (!a) return;
+      const last = lastLaunch();
+      el.model.value = last.agent === a.id && last.model ? last.model : a.defaultModel || "";
+      close(); el.effort.value = "";
+      efforts();
+      if (last.agent === a.id && last.effort) { el.effort.value = last.effort; }
+    }
+    el.agent.addEventListener("change", changed);
+    el.model.addEventListener("focus", () => list(""));
+    el.model.addEventListener("click", () => { if (el.list.hidden) list(""); });
+    el.model.addEventListener("input", (e) => { list(e.target.value); efforts(); });
+    comboKeys(el.model, el.list, () => list(""), (o) => { el.model.value = o.dataset.ldModel; close(); efforts(); }, close, false);
+    return {
+      // fill the harness list from the launch catalog; `preset` {agent, model} wins over the remembered choice
+      load(c, preset = {}) {
+        cat = c;
+        el.agent.innerHTML = cat.agents.filter((a) => a.installed).map((a) => `<option value="${esc(a.id)}">${esc(a.label || a.id)}</option>`).join("");
+        const want = preset.agent || lastLaunch().agent;
+        if (want && cat.agents.some((x) => x.id === want && x.installed)) el.agent.value = want;
+        changed();
+        if (preset.model) { el.model.value = preset.model; efforts(); }
+      },
+      values() {
+        const v = { agent: el.agent.value.trim() };
+        if (el.model.value.trim()) v.model = el.model.value.trim();
+        if (!el.effortRow.hidden && el.effort.value.trim()) v.effort = el.effort.value.trim();
+        return v;
+      },
+    };
+  }
+  // Folder field: subfolders as you type (`~` works), keyboard choice, and whether the path exists.
+  // `el` = {input, list, status}; `texts()` → {exists, missing} describe the typed path.
+  function folderPicker(el, texts) {
+    const st = { seq: 0, t: 0, items: [] };
+    const close = () => { el.list.hidden = true; el.input.setAttribute("aria-expanded", "false"); };
+    function status(r) {
+      const v = el.input.value.trim();
+      el.status.textContent = !v || !r ? "" : r.exists ? texts().exists : texts().missing;
+      el.status.classList.toggle("exists", !!(v && r?.exists));
+    }
+    async function list() {
+      const q = el.input.value, seq = ++st.seq;
+      let r;
+      try { r = await fsDirs(q); } catch { if (seq === st.seq) { close(); status(null); } return; }
+      if (seq !== st.seq || document.activeElement !== el.input) return;
+      status(r);
+      st.items = r?.items || [];
+      if (!st.items.length) { close(); return; }
+      el.list.innerHTML = (q ? "" : `<div class="ld-combo-g">${L2("자주 쓰는 폴더", "Common folders")}</div>`) + st.items.map((d, i) => `<div class="ld-combo-o" role="option" data-ld-dir="${i}"><span>${esc(d.name)}/</span>${d.isGit ? `<span class="muted">git</span>` : ""}<span class="ld-dir-p muted">${esc(d.path)}</span></div>`).join("");
+      el.list.hidden = false; el.input.setAttribute("aria-expanded", "true");
+      placeCombo(el.list, el.input);
+    }
+    const soon = () => { clearTimeout(st.t); st.t = setTimeout(list, 120); };
+    // enter a folder: path + "/" and list its children; the last (new) name stays free text
+    function enter(o) {
+      const d = st.items[+o.dataset.ldDir]; if (!d) return;
+      el.input.value = `${d.path}/`; el.input.focus(); el.input.setSelectionRange(el.input.value.length, el.input.value.length);
+      list();
+    }
+    el.input.addEventListener("focus", soon);
+    el.input.addEventListener("input", soon);
+    comboKeys(el.input, el.list, list, enter, close, true);
+    return { close, refresh: list };
+  }
+  // fixture demo: a few folders instead of GET /api/fs/dirs
+  const FIX_DIRS = ["~/work", "~/work/paper-draft", "~/work/grant-app", "~/work/adash-dev", "~/code", "~/code/notes", "~/projects", "~/projects/climate-model"];
+  async function fsDirs(q) {
+    if (!FIXTURE) return api("GET", `/api/fs/dirs?q=${enc(q)}`);
+    const cut = q.lastIndexOf("/"), par = q.slice(0, cut + 1), pre = q.slice(cut + 1).toLowerCase();
+    const items = (q ? FIX_DIRS.filter((p) => p.startsWith(par) && !p.slice(par.length).includes("/") && p.slice(par.length).toLowerCase().startsWith(pre)) : FIX_DIRS.filter((p) => p.split("/").length === 2))
+      .map((p) => ({ name: p.split("/").pop(), path: p, exists: true, isGit: /paper|grant|adash|climate/.test(p) }));
+    return { query: q, exists: FIX_DIRS.includes(q.replace(/\/+$/, "")), items };
+  }
+  const ldPick = agentPicker({ agent: $("#ld-agent"), model: $("#ld-model"), list: $("#ld-model-list"), effort: $("#ld-effort"), effortRow: $("#ld-effort-row") });
+  folderPicker({ input: $("#ld-path"), list: $("#ld-path-list"), status: $("#ld-path-st") }, () => ({ exists: L2("기존 폴더 · 그 폴더에서 엽니다", "existing folder · opens there"), missing: L2("새 폴더", "new folder") }));
   async function openLaunch(presetProject, preset = {}) {
     const dlg = $("#launch-dlg");
     $("#ld-result").textContent = ""; $("#ld-submit").disabled = false;
@@ -1972,10 +2092,7 @@
     const hit = (!presetProject && sel && all.find((x) => x.w.path === sel.worktreePath)) || all.find((x) => x.r.name === proj && x.w.isMain) || all.find((x) => x.r.name === proj);
     ld.target = hit?.w.path || null;
     $("#ld-repo").innerHTML = ld.ws.projects.filter(ldIsGit).map((r) => `<option value="${esc(r.name)}" ${hit?.r.name === r.name ? "selected" : ""}>${esc(r.name)}</option>`).join("");
-    $("#ld-agent").innerHTML = ld.cat.agents.filter((a) => a.installed).map((a) => `<option value="${esc(a.id)}">${esc(a.label || a.id)}</option>`).join("");
-    if (preset.agent && ld.cat.agents.some((x) => x.id === preset.agent && x.installed)) $("#ld-agent").value = preset.agent;
-    ldAgentChanged();
-    if (preset.model) { $("#ld-model").value = preset.model; ldEfforts(); }
+    ldPick.load(ld.cat, preset);
     if (preset.name) $("#ld-name").value = preset.name;
     if (preset.role) $("#ld-role").value = preset.role;
     renderLdList();
@@ -1984,9 +2101,7 @@
   }
   async function submitLaunch() {
     const v = (id) => $(id).value.trim();
-    const common = { agent: v("#ld-agent"), focus: $("#ld-focus").checked, autoTrust: $("#ld-trust").checked };
-    if (v("#ld-model")) common.model = v("#ld-model");
-    if (!$("#ld-effort-row").hidden && v("#ld-effort")) common.effort = v("#ld-effort");
+    const common = { ...ldPick.values(), focus: $("#ld-focus").checked, autoTrust: $("#ld-trust").checked };
     const prompt = $("#ld-prompt").value.replace(/\s+$/, "");
     if (prompt.trim()) common.prompt = prompt;
     let path, body;
@@ -2006,6 +2121,7 @@
     $("#ld-submit").disabled = true; $("#ld-result").textContent = "여는 중…";
     try {
       const r = await api("POST", path, body);
+      rememberLaunch(common);
       ld.pending = { handle: r?.handle || null, name: body.name || null, until: Date.now() + 90000 };
       $("#ld-result").textContent = `열림 ✓ ${r?.handle || ""}${r?.worktree?.branch ? ` · ${r.worktree.branch}` : ""}`;
       ["#ld-prompt", "#ld-name", "#ld-role", "#ld-wt-name", "#ld-wt-base", "#ld-path"].forEach((id) => ($(id).value = ""));
@@ -2033,91 +2149,8 @@
     const w = e.target.closest("[data-ld-wt]"); if (w) { ld.target = w.dataset.ldWt; renderLdList(); }
   });
   $("#ld-search").addEventListener("input", renderLdList);
-  $("#ld-agent").addEventListener("change", ldAgentChanged);
-  $("#ld-model").addEventListener("focus", () => ldModelList(""));
-  $("#ld-model").addEventListener("click", () => { if ($("#ld-model-list").hidden) ldModelList(""); });
-  $("#ld-model").addEventListener("input", (e) => { ldModelList(e.target.value); ldEfforts(); });
-  $("#ld-model").addEventListener("keydown", (e) => {
-    const box = $("#ld-model-list"), opts = [...box.querySelectorAll(".ld-combo-o")];
-    if (e.key === "Escape" && !box.hidden) { e.preventDefault(); e.stopPropagation(); ldModelClose(); return; }
-    if (e.key !== "ArrowDown" && e.key !== "ArrowUp" && e.key !== "Enter") return;
-    if (box.hidden) { if (e.key !== "Enter") { e.preventDefault(); ldModelList(""); } return; }
-    const i = opts.findIndex((o) => o.classList.contains("hl"));
-    if (e.key === "Enter") { if (i >= 0) { e.preventDefault(); opts[i].click(); } else ldModelClose(); return; }
-    e.preventDefault();
-    const n = opts.length ? (i + (e.key === "ArrowDown" ? 1 : -1) + opts.length) % opts.length : -1;
-    opts.forEach((o, k) => o.classList.toggle("hl", k === n));
-    opts[n]?.scrollIntoView({ block: "nearest" });
-  });
-  $("#ld-model-list").addEventListener("mousedown", (e) => {
-    const o = e.target.closest("[data-ld-model]"); if (!o) return;
-    e.preventDefault(); $("#ld-model").value = o.dataset.ldModel; ldModelClose(); ldEfforts();
-  });
-  $("#ld-model").addEventListener("blur", () => setTimeout(ldModelClose, 120));
   $("#ld-prompt").addEventListener("keydown", (e) => { if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) { e.preventDefault(); submitLaunch(); } });
 
-  // ---------- new project path: directory autocomplete (v46; GET /api/fs/dirs?q= → {query, exists, items:[{name, path, exists, isGit}]}) ----------
-  const ldp = { seq: 0, t: 0, items: [] };
-  const FIX_DIRS = ["~/work", "~/work/paper-draft", "~/work/grant-app", "~/work/adash-dev", "~/code", "~/code/notes", "~/projects", "~/projects/climate-model"];
-  async function fsDirs(q) {
-    if (!FIXTURE) return api("GET", `/api/fs/dirs?q=${enc(q)}`);
-    const cut = q.lastIndexOf("/"), par = q.slice(0, cut + 1), pre = q.slice(cut + 1).toLowerCase();
-    const items = (q ? FIX_DIRS.filter((p) => p.startsWith(par) && !p.slice(par.length).includes("/") && p.slice(par.length).toLowerCase().startsWith(pre)) : FIX_DIRS.filter((p) => p.split("/").length === 2))
-      .map((p) => ({ name: p.split("/").pop(), path: p, exists: true, isGit: /paper|grant|adash|climate/.test(p) }));
-    return { query: q, exists: FIX_DIRS.includes(q.replace(/\/+$/, "")), items };
-  }
-  const ldPathClose = () => { $("#ld-path-list").hidden = true; $("#ld-path").setAttribute("aria-expanded", "false"); };
-  function ldPathStatus(r) {
-    const v = $("#ld-path").value.trim(), st = $("#ld-path-st");
-    st.textContent = !v || !r ? "" : r.exists ? L2("기존 폴더 · 그 폴더에서 엽니다", "existing folder · opens there") : L2("새 폴더", "new folder");
-    st.classList.toggle("exists", !!(v && r?.exists));
-  }
-  async function ldPathList() {
-    const q = $("#ld-path").value, seq = ++ldp.seq;
-    let r;
-    try { r = await fsDirs(q); } catch { if (seq === ldp.seq) { ldPathClose(); ldPathStatus(null); } return; }
-    if (seq !== ldp.seq || document.activeElement !== $("#ld-path")) return;
-    ldPathStatus(r);
-    ldp.items = r?.items || [];
-    const box = $("#ld-path-list");
-    // An exact existing folder with nothing under it: no list, just the status line.
-    if (!ldp.items.length) { ldPathClose(); return; }
-    box.innerHTML = (q ? "" : `<div class="ld-combo-g">${L2("자주 쓰는 폴더", "Common folders")}</div>`) + ldp.items.map((d, i) => `<div class="ld-combo-o" role="option" data-ld-dir="${i}"><span>${esc(d.name)}/</span>${d.isGit ? `<span class="muted">git</span>` : ""}<span class="ld-dir-p muted">${esc(d.path)}</span></div>`).join("");
-    box.hidden = false; $("#ld-path").setAttribute("aria-expanded", "true");
-    const inp = $("#ld-path").getBoundingClientRect(), dlg = $("#launch-dlg").getBoundingClientRect();
-    const below = dlg.bottom - inp.bottom - 10, above = inp.top - dlg.top - 10, up = below < 180 && above > below;
-    box.classList.toggle("up", up);
-    box.style.maxHeight = `${Math.max(120, Math.min(320, up ? above : below))}px`;
-  }
-  const ldPathSoon = () => { clearTimeout(ldp.t); ldp.t = setTimeout(ldPathList, 120); };
-  // Enter a folder: path + "/" and list its children; the last (new) name stays free text.
-  function ldPathEnter(i) {
-    const d = ldp.items[i]; if (!d) return;
-    const inp = $("#ld-path"); inp.value = `${d.path}/`; inp.focus(); inp.setSelectionRange(inp.value.length, inp.value.length);
-    ldPathList();
-  }
-  $("#ld-path").addEventListener("focus", ldPathSoon);
-  $("#ld-path").addEventListener("input", ldPathSoon);
-  $("#ld-path").addEventListener("keydown", (e) => {
-    if (e.isComposing) return;
-    const box = $("#ld-path-list"), opts = [...box.querySelectorAll(".ld-combo-o")];
-    if (e.key === "Escape" && !box.hidden) { e.preventDefault(); e.stopPropagation(); ldPathClose(); return; }
-    if (!["ArrowDown", "ArrowUp", "Enter", "Tab"].includes(e.key) || e.shiftKey) return;
-    if (box.hidden) { if (e.key.startsWith("Arrow")) { e.preventDefault(); ldPathList(); } return; }
-    const i = opts.findIndex((o) => o.classList.contains("hl"));
-    if (e.key === "Enter" || e.key === "Tab") {
-      // Tab with nothing highlighted takes the first match (shell-style); Enter only acts on a highlighted row.
-      const k = i >= 0 ? i : e.key === "Tab" ? 0 : -1;
-      if (k >= 0) { e.preventDefault(); ldPathEnter(+opts[k].dataset.ldDir); } else ldPathClose();
-      return;
-    }
-    e.preventDefault();
-    const n = (i + (e.key === "ArrowDown" ? 1 : -1) + opts.length) % opts.length;
-    opts.forEach((o, k) => o.classList.toggle("hl", k === n));
-    opts[n]?.scrollIntoView({ block: "nearest" });
-  });
-  $("#ld-path-list").addEventListener("mousedown", (e) => { const o = e.target.closest("[data-ld-dir]"); if (!o) return; e.preventDefault(); ldPathEnter(+o.dataset.ldDir); });
-  $("#ld-path").addEventListener("blur", () => setTimeout(ldPathClose, 120));
 
   // ---------- magi review / propose (B1) ----------
   const MAGI_PRESET = { critic: (p) => ({ agent: "omp", model: "gpt-6-astra", name: `${p} Astra`, role: "적대적 검토자" }), proposer: (p) => ({ agent: "antigravity", model: "gemini-4-argon-medium", name: `${p} Argon`, role: "제안자" }) };
@@ -4740,13 +4773,71 @@ html = `<dl class="kv"><dt>제목</dt><dd>${esc(a.title || "-")}</dd>
       `</tbody></table>` : `<p class="muted">스레드 없음</p>`);
   }
 
+  // A task's linked agent: one on this host opens its chat (live name and state); a gone one shows its
+  // terminal handle; one on another host shows `host · handle`.
+  function taskAgentChip(l) {
+    if (l.remote) return `<span class="ta-link remote" title="${esc(L2("다른 호스트의 에이전트", "Agent on another host"))}${l.at ? ` · ${esc(l.at)}` : ""}">${esc(l.host)} · ${esc(l.handle)}</span>`;
+    if (l.live && l.name) return `<button type="button" class="ta-link live" data-agent-open="${esc(l.name)}" title="${esc(l.handle)}">${esc(l.name)}${l.state ? ` · ${esc(L2(stateKo(l.state), l.state))}` : ""}</button>`;
+    return `<span class="ta-link gone" title="${esc(l.at || "")}">${esc(l.handle)} · ${esc(L2("꺼짐", "not running"))}</span>`;
+  }
+  const TASK_SERVICES = { morgen: "Morgen", clickup: "ClickUp" };
+  function tasksStatusHtml() {
+    const st = state.humanTasksStatus || {};
+    const svc = TASK_SERVICES[st.backend];
+    if (!svc) return "";
+    const why = { rateLimited: L2(`${svc} 요청 한도에 걸렸습니다`, `${svc} rate limit reached`), auth: L2(`${svc}이 자격 증명을 거부했습니다`, `${svc} rejected the credentials`), config: L2(`${svc} 자격 증명 파일을 읽지 못했습니다`, `Could not read the ${svc} credentials`), unreachable: L2(`${svc}에 연결하지 못했습니다`, `Could not reach ${svc}`) }[st.errorKind] || L2(`${svc} 목록을 받지 못했습니다`, `Could not load the ${svc} list`);
+    const at = (x) => new Date(x).toLocaleTimeString("ko-KR", { hour: "2-digit", minute: "2-digit" });
+    const err = st.error ? `<div class="ts-err" role="alert"><b>${esc(why)}</b>${st.retryAt ? ` · ${esc(L2(`${at(st.retryAt)} 이후 다시 시도`, `retry after ${at(st.retryAt)}`))}` : ""}
+      <div class="muted small" data-no-i18n>${esc(st.error)}</div>${st.fetchedAt ? `<div class="muted small">${esc(L2("아래는 마지막으로 받은 목록입니다", "Below is the last list received"))}</div>` : ""}</div>` : "";
+    // ClickUp: a list without a configured agent stage ([tasks] agentStatuses) keeps tasks where they are
+    const warn = st.warning ? `<div class="muted small ts-warn" data-no-i18n>⚠ ${esc(st.warning)}</div>` : "";
+    return `<div class="ts-line muted small"><span>${svc}${st.hostLabel ? ` · ${esc(st.hostLabel)}` : ""} · ${st.fetchedAt ? esc(ago(st.fetchedAt)) : esc(L2("아직 받지 못함", "not loaded yet"))}</span><span class="spacer"></span><button type="button" data-act="tasks-refresh" title="${esc(L2(`${svc} 목록 다시 받기`, `Load the ${svc} list again`))}">↻ ${esc(L2("새로고침", "Refresh"))}</button></div>${err}${warn}`;
+  }
   function renderTasks() {
     const pj = $("#ht-project"), cur = pj.value;
     H("#ht-project").innerHTML = `<option value="">(프로젝트 없음)</option>` + (state.projects || []).map((p) => `<option>${esc(p.name)}</option>`).join("");
     pj.value = cur;
+    const st = state.humanTasksStatus || {};
+    H("#ht-status").innerHTML = tasksStatusHtml();
+    const empty = TASK_SERVICES[st.backend] && st.error && !st.fetchedAt ? L2("목록을 받지 못했습니다", "List not loaded") : "없음";
+    // ClickUp tasks show their status and open in ClickUp
+    const cu = (t) => t.source !== "clickup" ? "" : `${t.status ? ` <span class="ta-status" data-no-i18n>${esc(t.status)}</span>` : ""}${/^https:\/\//.test(t.url || "") ? ` <a class="ta-open" href="${esc(t.url)}" target="_blank" rel="noopener" title="${esc(L2("ClickUp에서 열기", "Open in ClickUp"))}">↗</a>` : ""}`;
     H("#humanTasks").innerHTML = (state.humanTasks || []).map((t) => `<li class="${t.done ? "done" : ""}">
-      <label><input type="checkbox" data-act="task-done" data-id="${esc(t.id)}" ${t.done ? "checked" : ""}> <span>${esc(t.title)}</span></label>
-      <span class="muted small">${esc(t.project || "")}${t.due ? " · 마감 " + esc(t.due) : ""}</span></li>`).join("") || `<li class="muted">없음</li>`;
+      <label><input type="checkbox" data-act="task-done" data-id="${esc(t.id)}" ${t.done ? "checked" : ""}> <span>${esc(t.title)}</span></label>${cu(t)}
+      <span class="muted small">${esc(t.project || "")}${t.due ? " · 마감 " + esc(t.due) + (t.dueTime ? " " + esc(t.dueTime) : "") : ""}</span>
+      ${TASK_SERVICES[t.source] ? `<div class="ta-row">${(t.agents || []).map(taskAgentChip).join("")}${t.done ? "" : `<button type="button" class="ta-attach" data-act="task-attach" data-id="${esc(t.id)}">+ ${esc(L2("에이전트 붙이기", "Attach agent"))}</button>`}</div>` : ""}</li>`).join("") || `<li class="muted">${esc(empty)}</li>`;
+  }
+  // 에이전트 붙이기: an agent in a folder (known project roots suggested) with the task as its first message.
+  async function attachTaskDlg(id) {
+    const t = (state.humanTasks || []).find((x) => x.id === id);
+    if (!t) return;
+    let ws = null, cat = null;
+    try { [ws, cat] = await Promise.all([api("GET", "/api/workspaces", undefined, { quiet: true }), api("GET", "/api/launch/catalog", undefined, { quiet: true })]); } catch { /* the folder can still be typed */ }
+    const paths = [];
+    for (const p of ws?.projects || []) for (const w of p.worktrees || []) if (!paths.some((x) => x.path === w.path)) paths.push({ path: w.path, name: p.name, branch: w.branch });
+    const guess = t.project ? paths.find((x) => x.name.toLowerCase() === t.project.toLowerCase())?.path || "" : "";
+    // the same folder, harness, model and effort fields as the new-session dialog
+    dialog(`<h3>${esc(L2("에이전트 붙이기", "Attach an agent"))}</h3><p class="muted small" data-no-i18n>${esc(t.title)}</p>
+      <div class="ta-form">
+        <div class="ld-row"><span>${esc(L2("작업 폴더", "Folder"))}</span><div class="ld-combo"><input id="ta-cwd" autocomplete="off" spellcheck="false" autocapitalize="off" role="combobox" aria-expanded="false" aria-controls="ta-cwd-list" value="${esc(guess)}" placeholder="~/project"><div id="ta-cwd-list" class="ld-combo-list" role="listbox" hidden></div><div id="ta-cwd-st" class="ld-path-st muted small"></div></div></div>
+        <label class="ld-row"><span>${esc(L2("하네스", "Harness"))}</span><select id="ta-agent"></select></label>
+        <div class="ld-row"><span>${esc(L2("모델", "Model"))}</span><div class="ld-combo"><input id="ta-model" autocomplete="off" spellcheck="false" role="combobox" aria-expanded="false" aria-controls="ta-model-list" placeholder="${esc(L2("(기본)", "(default)"))}"><div id="ta-model-list" class="ld-combo-list" role="listbox" hidden></div></div></div>
+        <label class="ld-row" id="ta-effort-row"><span>effort</span><select id="ta-effort"></select></label>
+        <label class="ld-row"><span>${esc(L2("추가 지시", "Extra instructions"))}</span><textarea name="extra" rows="3" placeholder="${esc(L2("할 일 제목과 설명 뒤에 덧붙여 보냅니다", "Sent after the task title and description"))}"></textarea></label></div>`,
+      L2("시작", "Start"), async (fd) => {
+        const cwd = $("#ta-cwd")?.value.trim() || "";
+        if (!cwd) return toast(L2("작업 폴더를 적어 주세요", "Enter a folder"));
+        const v = pick.values();
+        let r;
+        try { r = await api("POST", `/api/human-tasks/${enc(id)}/attach`, { cwd, harness: v.agent || "omp", ...(v.model ? { model: v.model } : {}), ...(v.effort ? { effort: v.effort } : {}), extra: String(fd.get("extra") || "") }); } catch { return; }
+        rememberLaunch(v);
+        const svc = TASK_SERVICES[t.source] || "Morgen";
+        toast(r?.linkError ? L2(`에이전트는 시작했지만 ${svc}에 연결을 기록하지 못했습니다: ${r.linkError}`, `Agent started, but the link was not saved to ${svc}: ${r.linkError}`) : r?.statusWarning ? L2(`에이전트를 시작하고 할 일에 연결했습니다. 상태는 바꾸지 못했습니다: ${r.statusWarning}`, `Agent started and linked; the status was not changed: ${r.statusWarning}`) : L2("에이전트를 시작하고 할 일에 연결했습니다", "Agent started and linked to the task"), 5000);
+        refresh();
+      });
+    folderPicker({ input: $("#ta-cwd"), list: $("#ta-cwd-list"), status: $("#ta-cwd-st") }, () => ({ exists: L2("기존 폴더", "existing folder"), missing: L2("없는 폴더", "no such folder") }));
+    const pick = agentPicker({ agent: $("#ta-agent"), model: $("#ta-model"), list: $("#ta-model-list"), effort: $("#ta-effort"), effortRow: $("#ta-effort-row") });
+    pick.load(cat || { agents: [{ id: "omp", label: "omp", installed: true, models: [] }] });
   }
 
   // ---------- meta editor ----------
@@ -5050,6 +5141,11 @@ html = `<dl class="kv"><dt>제목</dt><dd>${esc(a.title || "-")}</dd>
       openLocal(link);
     }
     else if (a === "task-done") act("PATCH", `/api/human-tasks/${enc(id)}`, { done: b.type === "checkbox" ? b.checked : true });
+    else if (a === "task-attach") attachTaskDlg(id);
+    else if (a === "tasks-refresh") {
+      b.disabled = true;
+      api("POST", "/api/human-tasks/refresh", {}).then((r) => { if (r?.status && !r.status.fetched && !r.status.error) toast(L2("방금 받은 목록입니다 · 잠시 뒤 다시 시도하세요", "Just loaded · try again in a moment"), 2500); refresh(); }).catch(() => null).finally(() => { b.disabled = false; });
+    }
   });
   // btw follow-up row under the latest btw answer (Enter submits; IME composition is left alone).
   $("#chat-log").addEventListener("submit", (e) => {

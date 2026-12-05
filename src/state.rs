@@ -56,7 +56,35 @@ pub fn counts(snap: &Snapshot, threads: &[Thread]) -> Value {
     })
 }
 
-pub fn build(snap: &Snapshot, meta: &Meta, threads: &[Thread]) -> Value {
+/// `humanTasks` items with their linked agents resolved: a link from this host names the live
+/// agent on that terminal (`name`, `state`; `live: false` when none runs there), others are `remote`.
+fn resolve_task_agents(snap: &Snapshot, tasks: &crate::tasks::View) -> Vec<Value> {
+    let here = tasks.status["hostLabel"].as_str().unwrap_or("");
+    tasks
+        .items
+        .iter()
+        .cloned()
+        .map(|mut t| {
+            if let Some(links) = t["agents"].as_array_mut() {
+                for l in links {
+                    if l["host"] != here {
+                        l["remote"] = json!(true);
+                        continue;
+                    }
+                    let a = snap.agents.iter().find(|a| a.handle.as_deref().is_some_and(|h| l["handle"] == h));
+                    l["live"] = json!(a.is_some());
+                    if let Some(a) = a {
+                        l["name"] = json!(a.name);
+                        l["state"] = json!(a.state);
+                    }
+                }
+            }
+            t
+        })
+        .collect()
+}
+
+pub fn build(snap: &Snapshot, meta: &Meta, threads: &[Thread], tasks: &crate::tasks::View) -> Value {
     struct P {
         paths: Vec<String>,
         agents: Vec<String>,
@@ -134,15 +162,22 @@ pub fn build(snap: &Snapshot, meta: &Meta, threads: &[Thread]) -> Value {
         }
         queue.push((sc, a.state_since, item));
     }
-    for t in meta.human_tasks.iter().filter(|t| !t.done) {
-        let sc = round(score_of(&t.project));
-        let since = t
-            .due
-            .as_deref()
+    // local tasks are all things only you can do; a Morgen or ClickUp list is your whole todo list,
+    // so only what is due today or overdue joins the queue
+    let today = chrono::Local::now().format("%Y-%m-%d").to_string();
+    let remote = tasks.status["backend"] != "local";
+    for t in tasks.items.iter().filter(|t| t["done"] != true) {
+        let due = t["due"].as_str();
+        if remote && !due.is_some_and(|d| d <= today.as_str()) {
+            continue;
+        }
+        let project = t["project"].as_str().unwrap_or("");
+        let sc = round(score_of(project));
+        let since = due
             .and_then(|d| chrono::NaiveDate::parse_from_str(d, "%Y-%m-%d").ok())
             .map(|d| d.and_hms_opt(0, 0, 0).unwrap().and_utc().timestamp_millis())
             .unwrap_or(0);
-        queue.push((sc, since, json!({"kind": "humanTask", "ref": t.id, "project": t.project, "title": t.title, "since": since, "score": sc})));
+        queue.push((sc, since, json!({"kind": "humanTask", "ref": t["id"], "project": project, "title": t["title"], "since": since, "score": sc})));
     }
     for t in threads.iter().filter(|t| thread_needs_human(t)) {
         let proj = snap.agents.iter().find(|a| a.name == t.to).map(|a| a.project.clone()).unwrap_or_default();
@@ -167,7 +202,8 @@ pub fn build(snap: &Snapshot, meta: &Meta, threads: &[Thread]) -> Value {
         "projects": projects_json,
         "queue": queue.into_iter().map(|q| q.2).collect::<Vec<_>>(),
         "threads": threads.iter().map(Thread::summary).collect::<Vec<_>>(),
-        "humanTasks": meta.human_tasks,
+        "humanTasks": resolve_task_agents(snap, tasks),
+        "humanTasksStatus": tasks.status,
     })
 }
 
