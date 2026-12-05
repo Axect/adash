@@ -130,7 +130,7 @@ impl Harness for Omp {
         "omp"
     }
     fn tested_versions(&self) -> &'static str {
-        "18.13–18.20"
+        "18.13–19.4"
     }
     fn detect(&self, args: &[String]) -> bool {
         let a1 = args.get(1).map(String::as_str).unwrap_or("");

@@ -59,7 +59,7 @@ The demo reads nothing from your machine and sends nothing anywhere.
 | Side questions (`/btw`) | ✓ | — | — | — |
 | Close / reopen on the same session | ✓ | ✓ | ✓ | ✓ |
 | Analytics ingest | ✓ | ✓ | ✓ | ✓ |
-| Tested version | 18.13–18.20 | 2.1 | 0.16x | 1.4–1.5 |
+| Tested version | 18.13–19.4 | 2.1 | 0.16x | 1.4–1.5 |
 
 The retry message is `continue` while the dashboard is in English and `계속 진행해` while it is in Korean; `[retry] message` in `config.toml` sets your own. Limits are the provider's 5-hour and weekly windows in the top bar, read from `omp usage` when omp reports that provider, else from `claude -p /usage`, Codex's session files or `agy -p /usage` (none of these calls a model). `adash harnesses` lists the enabled harnesses and the tested versions. Session formats are not stable APIs: when a harness changes its format, the affected view falls back (for example, the chat shows the terminal screen) instead of failing.
 
