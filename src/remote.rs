@@ -46,21 +46,31 @@ impl CallErr {
 }
 
 /// One request line to `socket`, one reply line back (`result` of an ok reply).
+///
+/// Nobody to talk to is `Offline`, however the OS reports it: a connect that fails for any reason but
+/// permissions or a bad path (Linux says ECONNREFUSED for a socket file nobody listens on; other kernels differ),
+/// a write the other end already closed, or a connection closed before any byte of a reply (`ssh -R` accepts on
+/// the server and then cannot reach the laptop's socket). A peer that answers badly or late is `Failed`.
 pub fn call(socket: &Path, req: &Value, timeout: Duration) -> Result<Value, CallErr> {
+    use std::io::ErrorKind as K;
+    let gone = |k: K| matches!(k, K::BrokenPipe | K::ConnectionReset | K::ConnectionAborted | K::NotConnected | K::UnexpectedEof);
     let mut s = UnixStream::connect(socket).map_err(|e| match e.kind() {
-        std::io::ErrorKind::NotFound | std::io::ErrorKind::ConnectionRefused => CallErr::Offline(e.to_string()),
-        _ => CallErr::Failed(format!("connect {}: {e}", socket.display())),
+        K::PermissionDenied | K::InvalidInput => CallErr::Failed(format!("connect {}: {e}", socket.display())),
+        _ => CallErr::Offline(e.to_string()),
     })?;
-    let io = |e: std::io::Error| CallErr::Failed(e.to_string());
+    let io = |e: std::io::Error| if gone(e.kind()) { CallErr::Offline(e.to_string()) } else { CallErr::Failed(e.to_string()) };
     s.set_read_timeout(Some(timeout)).map_err(io)?;
     s.set_write_timeout(Some(timeout)).map_err(io)?;
     s.write_all(format!("{req}\n").as_bytes()).map_err(io)?;
     s.flush().map_err(io)?;
     let mut line = String::new();
-    BufReader::new((&s).take(REPLY_CAP)).read_line(&mut line).map_err(|e| match e.kind() {
-        std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut => CallErr::Failed(format!("no reply within {} s", timeout.as_secs())),
-        _ => CallErr::Failed(e.to_string()),
+    let n = BufReader::new((&s).take(REPLY_CAP)).read_line(&mut line).map_err(|e| match e.kind() {
+        K::WouldBlock | K::TimedOut => CallErr::Failed(format!("no reply within {} s", timeout.as_secs())),
+        _ => io(e),
     })?;
+    if n == 0 {
+        return Err(CallErr::Offline("closed without a reply".into()));
+    }
     if line.trim().is_empty() {
         return Err(CallErr::Failed("empty reply".into()));
     }
@@ -383,7 +393,15 @@ mod tests {
         // a socket file left behind with nobody listening (ssh -R gone)
         let dead = sock.with_file_name("dead.sock");
         drop(UnixListener::bind(&dead).unwrap());
-        assert!(matches!(call(&dead, &json!({"op": "ls"}), LS_TIMEOUT), Err(CallErr::Offline(_))));
+        let r = call(&dead, &json!({"op": "ls"}), LS_TIMEOUT);
+        assert!(matches!(r, Err(CallErr::Offline(_))), "dead socket: {r:?}");
+        // a listener that accepts and closes without answering (ssh -R up, laptop side gone)
+        let mute = sock.with_file_name("mute.sock");
+        let l = UnixListener::bind(&mute).unwrap();
+        let t = std::thread::spawn(move || drop(l.accept()));
+        let r = call(&mute, &json!({"op": "ls"}), LS_TIMEOUT);
+        t.join().unwrap();
+        assert!(matches!(r, Err(CallErr::Offline(_))), "closed without reply: {r:?}");
         let _ = std::fs::remove_dir_all(sock.parent().unwrap());
     }
 
