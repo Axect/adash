@@ -15,7 +15,10 @@ use std::sync::{LazyLock, Mutex};
 use std::time::Duration;
 
 /// `ls` per peer: connect, ask and read within this.
-pub const LS_TIMEOUT: Duration = Duration::from_secs(5);
+pub const LS_TIMEOUT: Duration = Duration::from_secs(10);
+/// An online peer turns `error` only after this many failed `ls` rounds in a row; one slow or dropped reply
+/// (a busy laptop, a reconnecting tunnel) keeps it online with its last list. A missing socket is `offline` at once.
+pub const ERROR_AFTER: u32 = 3;
 const READ_TIMEOUT: Duration = Duration::from_secs(10);
 const TELL_TIMEOUT: Duration = Duration::from_secs(60);
 const CLOSE_TIMEOUT: Duration = Duration::from_secs(90);
@@ -82,6 +85,8 @@ pub struct PeerState {
     pub error: Option<String>,
     /// last good list, one entry per handle
     pub agents: Vec<Value>,
+    /// failed `ls` rounds in a row
+    pub fails: u32,
 }
 
 /// Peer label → its state.
@@ -112,14 +117,19 @@ impl Board {
                 p.at = now;
                 p.state = "online";
                 p.error = None;
+                p.fails = 0;
             }
             Err(CallErr::Offline(_)) => {
                 p.state = "offline";
                 p.error = None;
+                p.fails = 0;
             }
             Err(CallErr::Failed(e)) => {
-                p.state = "error";
-                p.error = Some(e);
+                p.fails += 1;
+                if before != "online" || p.fails >= ERROR_AFTER {
+                    p.state = "error";
+                    p.error = Some(e);
+                }
             }
         }
         (p.state != before).then(|| {
@@ -390,6 +400,19 @@ mod tests {
         assert_eq!((v["peers"][0]["since"].as_i64(), v["peers"][0]["at"].as_i64()), (Some(3000), Some(2000)));
         assert_eq!(v["agents"].as_array().unwrap().len(), 2);
         assert!(v["agents"].as_array().unwrap().iter().all(|a| a["stale"] == true && a["remote"] == true && a["host"] == "laptop"));
+    }
+
+    #[test]
+    fn an_online_peer_survives_two_failed_rounds_and_turns_error_on_the_third() {
+        let mut b = Board::default();
+        b.record("laptop", Ok(json!([agent("A", "t_1")])), 1000);
+        let slow = || Err(CallErr::Failed("no reply within 10 s".into()));
+        assert!(b.record("laptop", slow(), 2000).is_none());
+        assert!(b.record("laptop", slow(), 3000).is_none());
+        assert_eq!(b.view()["peers"][0]["state"], "online", "two slow rounds keep the last list");
+        assert_eq!(b.record("laptop", slow(), 4000).as_deref(), Some("adash: remote laptop: error (no reply within 10 s)"));
+        assert!(b.record("laptop", Ok(json!([agent("A", "t_1")])), 5000).is_some());
+        assert!(b.record("laptop", slow(), 6000).is_none(), "a good round resets the count");
     }
 
     #[test]
