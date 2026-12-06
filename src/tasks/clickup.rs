@@ -935,7 +935,9 @@ pub fn clip(s: &str, n: usize) -> String {
 /// One poll of a track: its next state and what to do. Only changes are reported: a turn
 /// ending after work (→ waiting stage + `🙋` comment), an error (→ waiting stage + `⚠️`), work
 /// again (→ working stage), the terminal gone (`🛑`, last).
-pub fn step(t: &Track, o: &Obs, now: i64) -> (Track, Vec<Action>) {
+/// Comments are written in the dashboard's UI language (`en`).
+pub fn step(t: &Track, o: &Obs, now: i64, en: bool) -> (Track, Vec<Action>) {
+    let (wait, err, end) = if en { ("waiting for you", "error", "ended") } else { ("답 대기", "오류", "종료") };
     let mut n = t.clone();
     if t.reported == "gone" {
         return (n, Vec::new());
@@ -963,7 +965,7 @@ pub fn step(t: &Track, o: &Obs, now: i64) -> (Track, Vec<Action>) {
                 let snip = clip(message.trim(), SNIPPET_MAX);
                 n.reported = "waiting".into();
                 acts.push(Action::Stage(Stage::Waiting));
-                acts.push(Action::Comment(if snip.is_empty() { format!("🙋 {who} 답 대기") } else { format!("🙋 {who} 답 대기\n\n{snip}") }));
+                acts.push(Action::Comment(if snip.is_empty() { format!("🙋 {who} {wait}") } else { format!("🙋 {who} {wait}\n\n{snip}") }));
                 acts.push(Action::Notify("waiting", snip));
             }
         }
@@ -972,7 +974,7 @@ pub fn step(t: &Track, o: &Obs, now: i64) -> (Track, Vec<Action>) {
                 let snip = clip(message.trim(), SNIPPET_MAX);
                 n.reported = "error".into();
                 acts.push(Action::Stage(Stage::Waiting));
-                acts.push(Action::Comment(format!("⚠️ {who} 오류: {snip}")));
+                acts.push(Action::Comment(format!("⚠️ {who} {err}: {snip}")));
                 acts.push(Action::Notify("error", snip));
             }
         }
@@ -982,7 +984,7 @@ pub fn step(t: &Track, o: &Obs, now: i64) -> (Track, Vec<Action>) {
             if gone {
                 n.reported = "gone".into();
                 n.absent_since = None;
-                acts.push(Action::Comment(format!("🛑 {who} 종료")));
+                acts.push(Action::Comment(format!("🛑 {who} {end}")));
                 acts.push(Action::Notify("gone", String::new()));
             }
         }
@@ -1063,7 +1065,7 @@ fn drive(obs: Vec<(String, Obs)>, now: i64) {
     let host = host_label();
     for (handle, o) in obs {
         let Some(t) = load_tracks().get(&handle).cloned() else { continue };
-        let (mut n, acts) = step(&t, &o, now);
+        let (mut n, acts) = step(&t, &o, now, crate::server::UI_EN.load(std::sync::atomic::Ordering::Relaxed));
         if acts.is_empty() {
             if n != t {
                 update_tracks(|x| {
@@ -1248,7 +1250,7 @@ mod tests {
     }
 
     fn waiting(m: &str) -> Obs {
-        Obs::Waiting { name: "NS-OMP".into(), message: m.into() }
+        Obs::Waiting { name: "DEMO-OMP".into(), message: m.into() }
     }
 
     fn kinds(a: &[Action]) -> Vec<String> {
@@ -1265,48 +1267,51 @@ mod tests {
     fn transitions_report_changes_once() {
         let t0 = Track { task_id: "a".into(), handle: "t_1".into(), attached_at: 1_000, reported: "working".into(), ..Default::default() };
         // idle before the first prompt runs: nothing
-        let (t, a) = step(&t0, &waiting(""), 2_000);
+        let (t, a) = step(&t0, &waiting(""), 2_000, false);
         assert!(a.is_empty() && t.seen && !t.seen_working);
         // working: already reported at attach
-        let (t, a) = step(&t, &working("NS-OMP"), 3_000);
+        let (t, a) = step(&t, &working("DEMO-OMP"), 3_000, false);
         assert!(a.is_empty() && t.seen_working);
-        assert_eq!(t.agent_name, "NS-OMP");
+        assert_eq!(t.agent_name, "DEMO-OMP");
         // turn ends: review stage, comment with the message, hook
-        let (t, a) = step(&t, &waiting("done, see PR"), 4_000);
-        assert_eq!(kinds(&a), ["stage:검토 대기", "comment:🙋 NS-OMP 답 대기", "notify:waiting"]);
-        assert_eq!(a[1], Action::Comment("🙋 NS-OMP 답 대기\n\ndone, see PR".into()));
+        let (t, a) = step(&t, &waiting("done, see PR"), 4_000, false);
+        assert_eq!(kinds(&a), ["stage:검토 대기", "comment:🙋 DEMO-OMP 답 대기", "notify:waiting"]);
+        assert_eq!(a[1], Action::Comment("🙋 DEMO-OMP 답 대기\n\ndone, see PR".into()));
         // still waiting: nothing again, also after a restart (the track is read back from disk)
         let t: Track = serde_json::from_str(&serde_json::to_string(&t).unwrap()).unwrap();
-        assert!(step(&t, &waiting("done, see PR"), 5_000).1.is_empty());
+        assert!(step(&t, &waiting("done, see PR"), 5_000, false).1.is_empty());
         // working again: stage only
-        let (t, a) = step(&t, &working("NS-OMP"), 6_000);
+        let (t, a) = step(&t, &working("DEMO-OMP"), 6_000, false);
         assert_eq!(kinds(&a), ["stage:에이전트 작업 중"]);
         // error: review stage + error comment, once
-        let (t, a) = step(&t, &Obs::Error { name: "NS-OMP".into(), message: "429 overloaded".into() }, 7_000);
-        assert_eq!(kinds(&a), ["stage:검토 대기", "comment:⚠️ NS-OMP 오류: 429 overloaded", "notify:error"]);
-        assert!(step(&t, &Obs::Error { name: "NS-OMP".into(), message: "429 overloaded".into() }, 8_000).1.is_empty());
+        let (t, a) = step(&t, &Obs::Error { name: "DEMO-OMP".into(), message: "429 overloaded".into() }, 7_000, false);
+        // an English dashboard writes English comments
+        let en = step(&t0, &Obs::Error { name: "DEMO-OMP".into(), message: "429".into() }, 7_000, true).1;
+        assert_eq!(en[1], Action::Comment("⚠️ DEMO-OMP error: 429".into()));
+        assert_eq!(kinds(&a), ["stage:검토 대기", "comment:⚠️ DEMO-OMP 오류: 429 overloaded", "notify:error"]);
+        assert!(step(&t, &Obs::Error { name: "DEMO-OMP".into(), message: "429 overloaded".into() }, 8_000, false).1.is_empty());
         // waiting right after an error: already in review, no second comment
-        let (t, a) = step(&t, &waiting("x"), 9_000);
+        let (t, a) = step(&t, &waiting("x"), 9_000, false);
         assert!(a.is_empty());
         // terminal gone: only after a minute without it, then never again
-        let (t, a) = step(&t, &Obs::Absent, 10_000);
+        let (t, a) = step(&t, &Obs::Absent, 10_000, false);
         assert!(a.is_empty() && t.absent_since == Some(10_000));
-        let (t2, a) = step(&t, &Obs::Absent, 10_000 + GONE_AFTER_MS - 1);
+        let (t2, a) = step(&t, &Obs::Absent, 10_000 + GONE_AFTER_MS - 1, false);
         assert!(a.is_empty());
         // back before the minute: not gone
-        let (back, _) = step(&t2, &waiting("x"), 50_000);
+        let (back, _) = step(&t2, &waiting("x"), 50_000, false);
         assert_eq!(back.absent_since, None);
-        let (t, a) = step(&t2, &Obs::Absent, 10_000 + GONE_AFTER_MS);
-        assert_eq!(kinds(&a), ["comment:🛑 NS-OMP 종료", "notify:gone"]);
+        let (t, a) = step(&t2, &Obs::Absent, 10_000 + GONE_AFTER_MS, false);
+        assert_eq!(kinds(&a), ["comment:🛑 DEMO-OMP 종료", "notify:gone"]);
         assert_eq!(t.reported, "gone");
-        assert!(step(&t, &working("NS-OMP"), 99_000).1.is_empty());
+        assert!(step(&t, &working("DEMO-OMP"), 99_000, false).1.is_empty());
         // never seen: gone ten minutes after the attach; the handle names it
-        let (_, a) = step(&t0, &Obs::Absent, 1_000 + UNSEEN_GONE_AFTER_MS);
+        let (_, a) = step(&t0, &Obs::Absent, 1_000 + UNSEEN_GONE_AFTER_MS, false);
         assert_eq!(kinds(&a), ["comment:🛑 t_1 종료", "notify:gone"]);
         // long messages are cut to the snippet size
         let mut w = t0.clone();
         w.seen_working = true;
-        let (_, a) = step(&w, &waiting(&"가".repeat(3000)), 2_000);
+        let (_, a) = step(&w, &waiting(&"가".repeat(3000)), 2_000, false);
         let Action::Notify(_, snip) = &a[2] else { panic!() };
         assert_eq!(snip.chars().count(), SNIPPET_MAX);
     }

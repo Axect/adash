@@ -24,24 +24,24 @@ adash puts every coding agent that needs you (an open question, a provider error
 
 ## Try it in 30 seconds
 
-Download a binary for Linux or macOS (x86_64, aarch64) from [Releases](https://github.com/Axect/adash/releases), or install with Cargo (Rust 1.87 or newer):
+For the quickest demo, download a prebuilt Linux or macOS binary (x86_64, aarch64) from [Releases](https://github.com/Axect/adash/releases) and run `adash demo`. To build from source, use Rust 1.87 or newer, a C toolchain and OpenSSL development files discoverable by the build (typically through `pkg-config`):
 
 ```sh
-cargo install adash
+cargo install adash --locked
 adash demo            # http://127.0.0.1:7879, built-in sample data with simulated activity
 ```
 
-The demo reads nothing from your machine and sends nothing anywhere.
+The demo needs neither tmux nor an installed agent; it reads nothing from your machine and sends nothing anywhere.
 
 ## The core loop
 
-1. **Queue.** My turn ranks the agents waiting on you: open questions first, then provider errors, then answers you have not read, the one whose prompt cache is estimated to expire soonest first.
+1. **Queue.** My turn ranks the agents waiting on you: open questions, then provider errors, then unread answers whose prompt cache is estimated to expire within 2 minutes, then other unread answers, then agents you put on hold; within each group, board order. An agent whose subagents still work stays out of My turn. (`adash ls` and `/api/state` `queue` also hold your tasks and review threads, ordered by open question, ★ score, then wait time.)
 2. **Answer or retry in the browser.** Pick an option on the question card or type a reply; a provider error has a one-click retry.
 3. **Next.** `]` and `[` move to the next and previous agent in the queue; `e` marks an answer read.
 
 ![The board with questions and errors at the top](docs/media/board-light-1600.png)
 
-*The board: the agents waiting on you at the top, what each agent did over the last 24 hours on the right.*
+*The board: agents by project on the left, what each did over the last 24 hours in the middle, its current state on the right.*
 
 ## Harness support
 
@@ -65,13 +65,15 @@ The retry message is `continue` while the dashboard is in English and `계속 �
 
 ## Quick start
 
-You need tmux 3.0 or newer and at least one harness: [omp](https://github.com/can1357/oh-my-pi), Claude Code, Codex CLI or Antigravity (`agy`). Optional: Chromium or Chrome (PDF reports), `notify-send` / `terminal-notifier` (desktop notifications), Tailscale (phone access), `curl` (phone notifications), `zstd` (compressed backups).
+You need tmux 3.0 or newer and at least one harness: [omp](https://github.com/can1357/oh-my-pi), Claude Code, Codex CLI or Antigravity (`agy`). You also need `curl`: provider reachability checks (on by default), Morgen and ClickUp, and phone notifications run through it. Optional: Chromium or Chrome (PDF reports), `notify-send` / `terminal-notifier` (desktop notifications), Tailscale (phone access), the `openssl` CLI (phone-notification keys), `zstd` (compressed backups).
 
 ```sh
 adash config init             # optional: writes a commented config.toml
 adash install-service         # starts the tmux server and the dashboard as per-user services
 xdg-open http://127.0.0.1:7878   # macOS: open
 ```
+
+The dashboard opens in your browser's language (Korean or English); switch it in **⋯ → Display settings**.
 
 `install-service` writes systemd user units on Linux (`~/.config/systemd/user/adash-tmux.service`, `adash.service`) and launchd agents on macOS (`~/Library/LaunchAgents/dev.adash.adash-tmux.plist`, `dev.adash.adash.plist`). The tmux server is its own service, so restarting or upgrading the dashboard never ends your agents.
 
@@ -90,6 +92,7 @@ Resume it inside adash, then close the old terminal:
 adash term new --cwd ~/work/my-project --command "claude --resume"   # picker
 adash term new --cwd ~/work/my-project --command "codex resume"      # picker
 adash term new --cwd ~/work/my-project --command "omp --resume"      # picker
+adash term new --cwd ~/work/my-project --command "agy --conversation <id>"
 ```
 
 ### Uninstall
@@ -102,7 +105,7 @@ adash uninstall-service --tmux    # also the tmux server: ends every agent termi
 cargo uninstall adash             # or delete the binary
 ```
 
-Your config (`~/.config/adash`) and data (`~/.local/share/adash`; on macOS both under `~/Library/Application Support/adash`) are kept; delete them by hand to remove everything.
+Uninstalling leaves your local files in place. To remove adash's local config, data and state, delete `~/.config/adash`, `~/.local/share/adash` and `~/.local/state/adash` on Linux (task caches, ClickUp agent tracking, sleep and the agent registry live in the last), or `~/Library/Application Support/adash` on macOS. If you set `XDG_CONFIG_HOME`, `XDG_DATA_HOME` or `XDG_STATE_HOME`, use the `adash` directory under each configured path.
 
 ## Defaults that act on their own
 
@@ -110,15 +113,15 @@ Your config (`~/.config/adash`) and data (`~/.local/share/adash`; on macOS both 
 |---|---|---|
 | Agents stopped by a network error are retried once their provider is reachable again | on | `autoRetryOnNetworkRecovery` in `meta.yaml` |
 | Agents started from the dashboard (or by an agent in its own folder) accept the harness's "trust this folder?" prompt | on | `launch.autoTrust` |
-| Agents done or idle for 24 hours are closed and shown as asleep; a message reopens the same session | on | `sleep.enabled`, `sleep.afterHours` |
-| **My tasks** come from Morgen when `~/.config/morgen-skill/credentials.json` exists (listed at most every 5 minutes), or from ClickUp with `tasks.backend = "clickup"` | on with credentials | `tasks.backend`, `tasks.refreshSecs`, `tasks.clickupLists` |
-| adash sends the notifications; the agents' own desktop notifications are turned off in its terminals | on | `notifications.silenceHarness` |
+| Agents done or idle for 24 hours are closed and shown as asleep; a message reopens the same session; **Keep awake** exempts an agent | on | `sleep.enabled`, `sleep.afterHours` |
+| **My tasks** come from Morgen when `~/.config/morgen-skill/credentials.json` exists (listed at most every 5 minutes; ↻ refreshes now), or from ClickUp with `tasks.backend = "clickup"` | on with credentials | `tasks.backend`, `tasks.refreshSecs`, `tasks.clickupLists` |
+| adash sends the notifications; the agents' own desktop notifications (omp, Claude Code, Codex) are turned off in its terminals | on | `notifications.silenceHarness` |
 
 See [docs/configuration.md](docs/configuration.md) for every setting.
 
 ## Privacy
 
-adash binds to `127.0.0.1` and keeps its data on your machine. Its own network use is limited to provider reachability checks (HEAD/GET to provider API hosts, no credentials), usage queries run through your installed harnesses, the Morgen or ClickUp task API when **My tasks** uses one (your API key or token, sent only to `api.morgen.so` / `api.clickup.com`), and, if you set it up, phone access through `tailscale serve` with Web Push to approved phones. It types only into agents in its own tmux server: when you send something, when a thread between agents you started delivers, and through the defaults above. Your agents keep their own network behavior. See [docs/security.md](docs/security.md).
+adash binds to `127.0.0.1` and keeps its data on your machine. Its own network use is limited to provider reachability checks (HEAD/GET to provider API hosts, no credentials), usage queries run through your installed harnesses, the Morgen or ClickUp task API when **My tasks** uses one (your API key or token, sent only to `api.morgen.so` / `api.clickup.com`; with ClickUp, an attached agent's host, terminal handle and, when it finishes a turn or hits an error, up to 1,500 characters of its last message or error text are posted as task comments that anyone who can read the task sees), and, if you set it up, phone access through `tailscale serve` with Web Push to approved phones. It types only into agents in its own tmux server: when you send something, when a thread between agents you started delivers, and through the defaults above. Your agents keep their own network behavior. See [docs/security.md](docs/security.md).
 
 ## More
 
@@ -130,7 +133,7 @@ adash binds to `127.0.0.1` and keeps its data on your machine. Its own network u
 - **Phone**: the dashboard through `tailscale serve`, with per-device approval.
 - **Projects and themes**: hide, close and archive projects ([docs/projects.md](docs/projects.md)); 42 themes or your terminal's colors ([docs/themes.md](docs/themes.md)); English and Korean UI.
 - **My tasks in Morgen**: with `[tasks] backend = "morgen"` the tasks pane shows your open Morgen tasks (the same list on every host running adash), ticks, adds and edits them in Morgen, and **Attach agent** starts an agent on a task in a folder you pick; the task's description records which host and terminal it runs in, so every host shows the link ([docs/projects.md](docs/projects.md#your-tasks)).
-- **My tasks in ClickUp**: with `[tasks] backend = "clickup"` the pane shows your open ClickUp tasks with their status and a link; an attached agent is recorded as a task comment and moves its task through two agent stages (`tasks.agentStatuses`, e.g. `{ working = "in progress", waiting = "검토 대기" }`) as it works and waits, commenting each change once, with an optional `tasks.notifyCommand` hook ([docs/projects.md](docs/projects.md#tasks-in-clickup)).
+- **My tasks in ClickUp**: set `tasks.backend = "clickup"`, add at least one list ID to `tasks.clickupLists` and configure a ClickUp token; the pane shows every open task in those lists, subtasks included, with its status and a link (`tasks.clickupUser` keeps only one assignee's tasks). When you attach an agent, adash posts its host and terminal handle to the task; when the agent finishes a turn or hits an error, it also posts up to 1,500 characters of the agent's last message or error text, visible to anyone who can read the task's comments. The task moves through two agent stages as the agent works and waits (`tasks.agentStatuses`; the default names are Korean, e.g. set `{ working = "in progress", waiting = "review" }`); comments follow the dashboard's language. An optional `tasks.notifyCommand` hook runs on each change ([docs/projects.md](docs/projects.md#tasks-in-clickup)).
 
 ## Platforms
 

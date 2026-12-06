@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- UI language: a first visit without a saved choice follows the browser's language (Korean → Korean, anything else → English); the language the dashboard last used is kept in `<state>/ui_lang`, so automatic retries after a service restart write `continue` / `계속 진행해` in it.
+- ClickUp status comments (`🙋 … waiting for you`, `⚠️ … error`, `🛑 … ended`) follow the dashboard's language.
+- README: queue order as the board uses it, `curl` required, source-build requirements, ClickUp comment disclosure and list setup, state folder on uninstall, Antigravity resume; `open.editorInTerminal` documented. Demo data: TRAINER runs omp; media retaken.
 - Agents of other hosts (`[remote] peers = [{ label = "laptop", socket = "~/.local/state/laptop-adash.sock" }]`, `pollSecs = 15`): the dashboard also lists another adash host's agents, read through a unix socket every 15 s, in their own group (`@laptop`) with a host badge on the board and the phone. You can view their screen, send a message (held ones offer **Send anyway**), answer their questions and close them; everything else (rename, model, restart, sleep, snooze, magi, attachments) stays with that host. They never count in My turn and never reach this host's notifications, sleep, ClickUp stages, analytics or tmux. When the host is offline its last list stays greyed under "laptop offline since HH:MM". `/api/state` gains `remote: {peers, agents}` (each agent with `host`, `remote`, `remoteKey` and `stale`); `/api/remote/{label}/{handle}/screen|send|answer|close`. Off without `[remote]`; `adash config init` shows it commented.
 
 ## 0.5.0 — 2026-12-06

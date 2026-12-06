@@ -342,8 +342,8 @@
     "at": 1793152260000
    },
    "retry": {
-    "label": "Retry (agy)",
-    "how": "send /retry to the input"
+    "label": "Retry (antigravity)",
+    "how": "antigravity has no retry key; sends the message 'continue'"
    }
   },
   {
@@ -639,7 +639,7 @@
    "paneKey": "TRAINER:1",
    "project": "protein-fold",
    "worktreePath": "~/work/protein-fold",
-   "agentType": "antigravity",
+   "agentType": "omp",
    "model": null,
    "title": "Model retrain",
    "state": "asking",
@@ -798,7 +798,16 @@
    "ask": {
     "askKind": "permission",
     "question": "May I overwrite main.tex in the synced folder?",
-    "options": [],
+    "options": [
+     {
+      "label": "Allow",
+      "description": "Overwrite main.tex"
+     },
+     {
+      "label": "Deny",
+      "description": "Keep the synced copy"
+     }
+    ],
     "askedAt": 1793152500000
    },
    "askKind": "permission"
@@ -927,7 +936,16 @@
    "ask": {
     "askKind": "permission",
     "question": "May I overwrite main.tex in the synced folder?",
-    "options": [],
+    "options": [
+     {
+      "label": "Allow",
+      "description": "Overwrite main.tex"
+     },
+     {
+      "label": "Deny",
+      "description": "Keep the synced copy"
+     }
+    ],
     "askedAt": 1793152500000
    },
    "askKind": "permission",

@@ -294,18 +294,24 @@
  },
  "TRAINER": {
   "agent": "TRAINER",
-  "source": "terminal",
+  "source": "omp-jsonl",
   "mappingConfidence": "exact",
-  "cursor": "snap",
-  "state": "working",
-  "tool": "run",
+  "cursor": "t2",
+  "state": "waiting",
+  "tool": null,
   "messages": [
    {
-    "id": "snap",
-    "role": "system",
+    "id": "t1",
+    "role": "user",
+    "text": "Retrain the bands that drifted after the new calibration.",
+    "ts": 1793152500000
+   },
+   {
+    "id": "t2",
+    "role": "assistant",
+    "text": "Calibration v3 shifts Band A and Survey A by about 2 %. Before I queue the runs I need three choices: which channels, how many epochs, and the W&B project.",
     "tool": null,
-    "text": "$ agy --model gemini-3-pro\n╭──────────────────────────────────────────────╮\n│ Antigravity CLI                              │\n╰──────────────────────────────────────────────╯\n> Model retrain: starting weighted-loss run\n  ● Running python train.py --cfg retrain_v3.toml\n    epoch 12/200  loss 3.41e-3  val 3.92e-3\n    epoch 13/200  loss 3.37e-3  val 3.88e-3\n\n  esc to interrupt\n  ╭──────────────────────────────────────────────────────────────╮\n  │ very long terminal line without breaks very long terminal line without breaks very long terminal line without breaks very long terminal line without breaks very long terminal line without breaks very long terminal line without breaks very long terminal line without breaks very long terminal line without breaks │\n  ╰──────────────────────────────────────────────────────────────╯",
-    "ts": 1793152740000
+    "ts": 1793152600000
    }
   ]
  },

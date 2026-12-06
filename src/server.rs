@@ -293,7 +293,26 @@ pub fn retry_mode(agent_type: &str) -> &'static str {
 
 /// The dashboard's UI language seen last (`?lang=en` on `/api/state`): automatic retries (network
 /// recovery, fix-all) write their message in it.
+/// Saved in `<state>/ui_lang` so a restarted service retries in the same language before a browser
+/// polls again.
 pub static UI_EN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+fn ui_lang_file(dir: &std::path::Path) -> std::path::PathBuf {
+    dir.join("ui_lang")
+}
+
+/// The UI language saved in `dir` (English when the file says `en`).
+fn load_ui_lang(dir: &std::path::Path) -> bool {
+    std::fs::read_to_string(ui_lang_file(dir)).is_ok_and(|s| s.trim() == "en")
+}
+
+/// Record the UI language a browser uses; the file is written only when it changes.
+fn note_ui_lang(dir: &std::path::Path, flag: &std::sync::atomic::AtomicBool, en: bool) {
+    if flag.swap(en, std::sync::atomic::Ordering::Relaxed) != en || !ui_lang_file(dir).exists() {
+        let _ = std::fs::create_dir_all(dir);
+        let _ = crate::util::atomic_write(&ui_lang_file(dir), if en { b"en\n" } else { b"ko\n" });
+    }
+}
 
 /// The message sent to retry a harness without a retry key: `[retry] message` when set, else
 /// "continue" for an English UI and "계속 진행해" for a Korean one.
@@ -2304,6 +2323,7 @@ fn refresh(sh: &Shared) {
 }
 
 pub fn serve(port: u16) -> Res<()> {
+    UI_EN.store(load_ui_lang(&crate::util::state_dir()), std::sync::atomic::Ordering::Relaxed);
     let server = Server::http(("127.0.0.1", port)).map_err(|e| format!("bind 127.0.0.1:{port}: {e}"))?;
     // the agent server's global environment follows notifications.silenceHarness
     if crate::term::server_pid().is_some() {
@@ -3280,7 +3300,7 @@ fn handle(sh: &Shared, mut req: Request) {
             // ?lang=en: English for the labels the server writes (agent message bodies stay as written)
             let en = query.split('&').any(|kv| kv == "lang=en");
             if segs == ["api", "state"] {
-                UI_EN.store(en, std::sync::atomic::Ordering::Relaxed);
+                note_ui_lang(&crate::util::state_dir(), &UI_EN, en);
             }
             match r {
                 Ok((code, mut v)) => {
@@ -4536,6 +4556,19 @@ mod retry_tests {
         assert_eq!(super::retry_message(), "continue");
         super::UI_EN.store(false, std::sync::atomic::Ordering::Relaxed);
         assert_eq!(super::retry_message(), "계속 진행해");
+    }
+
+    // the language the dashboard last used comes back after a restart
+    #[test]
+    fn ui_language_survives_a_restart() {
+        let d = std::env::temp_dir().join(format!("adash-uilang-{}", std::process::id()));
+        assert!(!super::load_ui_lang(&d), "no file: Korean");
+        let flag = std::sync::atomic::AtomicBool::new(false);
+        super::note_ui_lang(&d, &flag, true);
+        assert!(super::load_ui_lang(&d));
+        super::note_ui_lang(&d, &flag, false);
+        assert!(!super::load_ui_lang(&d));
+        let _ = std::fs::remove_dir_all(&d);
     }
 
     /// 2026-11-11: a long description filled the first page of a paged form; the box is there,

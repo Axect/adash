@@ -2,11 +2,13 @@
 // English. One dictionary of Korean UI phrases → English, applied to UI text nodes and to title / placeholder /
 // aria-label / data-tip attributes as they appear (MutationObserver), so every renderer stays Korean-first.
 // Agent-authored content (message bodies, questions, skill descriptions, names) is never translated: see SKIP.
+window.adashPickLang = (saved, langs) => (saved === "en" || saved === "ko" ? saved : String((langs || [])[0] || "").toLowerCase().startsWith("ko") ? "ko" : "en");
 (() => {
   const qs = new URLSearchParams(location.search);
   const want = qs.get("lang");
   if (want === "en" || want === "ko") localStorage.setItem("adash.lang", want);
-  const LANG = localStorage.getItem("adash.lang") === "en" ? "en" : "ko";
+  // no saved choice: the browser's language (Korean → Korean, anything else → English)
+  const LANG = window.adashPickLang(localStorage.getItem("adash.lang"), navigator.languages || [navigator.language]);
   window.ADASH_LANG = LANG;
   document.documentElement.lang = LANG;
   window.t = (s) => (LANG === "en" ? translate(String(s)) : String(s));

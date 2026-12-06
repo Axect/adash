@@ -1196,3 +1196,5 @@ body.mobile .ask-card.ask-dock .ask-text { min-height: 44px; font-size: 16px; }
 .remote-banner .sep { width: 1px; height: 14px; background: var(--border); }
 .mp-head .host-badge { margin-left: 0; }
 #overlay.ov-remote :is([data-act="focus"], [data-pop="pop-review"], [data-act="magi"], [data-pop="pop-snooze"], [data-pop="pop-name"], #term-keys, #att-btn) { display: none !important; }
+/* with a chat open the bottom-left corner is the composer's Attach button: toasts go to the top centre */
+body:has(#overlay:not([hidden])) #toast { left: 50%; bottom: auto; top: 14px; transform: translateX(-50%); }
