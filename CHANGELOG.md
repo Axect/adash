@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Agents of other hosts (`[remote] peers = [{ label = "laptop", socket = "~/.local/state/laptop-adash.sock" }]`, `pollSecs = 15`): the dashboard also lists another adash host's agents, read through a unix socket every 15 s, in their own group (`@laptop`) with a host badge on the board and the phone. You can view their screen, send a message (held ones offer **Send anyway**), answer their questions and close them; everything else (rename, model, restart, sleep, snooze, magi, attachments) stays with that host. They never count in My turn and never reach this host's notifications, sleep, ClickUp stages, analytics or tmux. When the host is offline its last list stays greyed under "laptop offline since HH:MM". `/api/state` gains `remote: {peers, agents}` (each agent with `host`, `remote`, `remoteKey` and `stale`); `/api/remote/{label}/{handle}/screen|send|answer|close`. Off without `[remote]`; `adash config init` shows it commented.
+
 ## 0.5.0 — 2026-12-06
 
 - Launch defaults: the new-session and attach dialogs start on the harness's own default model and effort (omp `modelRoles.default` with its `:level`, Claude Code `model`/`effortLevel`, Codex `model`/`model_reasoning_effort`, Antigravity `model`), not on a model a running agent happens to use; `[launch.defaults]` (**⋯ → Harness default models**, `PUT /api/launch/defaults`) overrides them per harness. Next to the model the default and its source show with a revert; the model last chosen comes back only when that harness is picked again. `/api/launch/catalog` gains `defaultEffort`, `defaultSource` and `adashDefault`.

@@ -127,6 +127,39 @@
       "minimum": 1,
       "type": "integer"
     },
+    "remote": {
+      "additionalProperties": false,
+      "properties": {
+        "peers": {
+          "description": "other adash hosts whose agents this dashboard shows; unset = off",
+          "items": {
+            "additionalProperties": false,
+            "properties": {
+              "label": {
+                "description": "host label shown on its agents (e.g. laptop)",
+                "type": "string"
+              },
+              "socket": {
+                "description": "unix socket answering one JSON line per request (~/ expanded)",
+                "type": "string"
+              }
+            },
+            "required": [
+              "label",
+              "socket"
+            ],
+            "type": "object"
+          },
+          "type": "array"
+        },
+        "pollSecs": {
+          "description": "seconds between agent lists per host (default 15)",
+          "minimum": 2,
+          "type": "integer"
+        }
+      },
+      "type": "object"
+    },
     "reports": {
       "additionalProperties": false,
       "properties": {

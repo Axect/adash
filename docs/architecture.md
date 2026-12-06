@@ -36,6 +36,8 @@ A terminal's agent process is matched to its session file in order of confidence
 
 Every 3 s the server builds a snapshot: terminals, processes, mapped sessions, per-agent state (working / waiting / asking / error), the open question if any, decisions in the last answer, the prompt-cache countdown, and usage. The snapshot drives `/api/state`, desktop and push notifications on transitions, and the delivery of held agent-to-agent messages. A 10 s background loop handles drafts, magi runs and agent-to-agent threads started outside the dashboard. The analytics loop ingests new session bytes every minute.
 
+With `[remote] peers` ([configuration.md](configuration.md#agents-of-other-hosts)), a separate loop lists other hosts' agents through one unix socket per host every 15 s. They are kept in their own board, not in the snapshot, so nothing that acts on local agents (notifier, sleep, task stages, analytics, tmux) sees them; `/api/state` carries them under `remote`, and the dashboard reaches them only through `/api/remote/{label}/{handle}/…`.
+
 Each loop round runs under `catch_unwind`; locks recover from poisoning; every external command has a deadline.
 
 ## Conversation view

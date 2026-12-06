@@ -82,7 +82,8 @@
   const decisionsOf = (s) => (Array.isArray(s?.decisions) ? s.decisions : []);
   const waited = (a) => a.waitedMin ?? (a.stateSince ? (now() - a.stateSince) / 60000 : 0);
   const sinceMin = (a) => (a.stateSince ? Math.max(0, (now() - a.stateSince) / 60000) : 0);
-  const agentBy = (n) => state?.agents.find((a) => a.name === n);
+  // Agents of other adash hosts (`/api/state` remote.agents, [remote] peers) are found by their UI key too.
+  const agentBy = (n) => state?.agents.find((a) => a.name === n) || remoteAgents.find((a) => a.name === n);
   // Write innerHTML only when it changed, so polling does not swap nodes under the pointer.
   // While an editable element inside the target has focus, the update is deferred until focus leaves,
   // so typing (value, selection, caret, IME composition) is never interrupted by a re-render.
@@ -578,8 +579,24 @@
     if (!id && realNameOf(key) === key) return path;
     return `/api/agents/${enc(realNameOf(key))}${m[2]}${id ? `${m[2].includes("?") ? "&" : "?"}${id}` : ""}`;
   }
+  // An agent of another host is reached only through its host's socket: screen, send (force = send anyway),
+  // answer and close go to /api/remote/{host}/{handle}/…; every other agent call is refused here (false), never
+  // sent to a local agent of the same name.
+  const REMOTE_OPS = new Set(["screen", "send", "answer", "close"]);
+  function remoteApiPath(path) {
+    const m = /^\/api\/agents\/([^/?]+)(?:\/([^?]*))?(\?.*)?$/.exec(path);
+    const r = m && remoteAgents.find((a) => a.name === decodeURIComponent(m[1]));
+    if (!r) return null;
+    return REMOTE_OPS.has(m[2] || "") ? `/api/remote/${enc(r.host)}/${enc(r.handle)}/${m[2]}${m[3] || ""}` : false;
+  }
   async function api(method, path, body, { quiet = false } = {}) {
-    path = agentApiPath(path);
+    const rp = remoteApiPath(path);
+    if (rp === false) {
+      const msg = L2("다른 호스트의 에이전트에서는 쓸 수 없습니다", "not available for agents on another host");
+      if (!quiet) toast(`오류: ${msg}`);
+      const e = new Error(msg); e.status = 405; throw e;
+    }
+    path = rp || agentApiPath(path);
     if (FIXTURE) return fixtureApi(method, path, body);
     // The server rejects state-changing requests without X-Adash (CSRF guard).
     const opt = { method, headers: method === "GET" ? {} : { "X-Adash": "1" } };
@@ -682,12 +699,38 @@
   function setState(s) {
     themeVersionSeen(s?.themeVersion);
     state = scopeState(s);
+    setRemote(s?.remote);
     // the server's restart-when-idle list is authoritative: a restarted or cancelled agent drops its ↻ at once
     if (Array.isArray(state?.restartPending)) { odPending.clear(); state.restartPending.forEach((n) => odPending.add(n)); }
     $("#status").textContent = `갱신 ${new Date(FIXTURE ? s.generatedAt : Date.now()).toLocaleTimeString("ko-KR")}`;
     connOk();
     if (!$("#dlg").open) render();
     highlightLaunched();
+  }
+  // ---------- agents of other hosts ([remote] peers, /api/state remote = {peers, agents}) ----------
+  // Each keeps its own record plus host / handle / remoteKey (host/handle); its UI key is "name@host", so it never
+  // takes a local agent's name. They stay out of state.agents: counts, bulk actions, sleep and fix-all are local.
+  // A host that is not online keeps its last list, drawn greyed (stale) under a notice; nothing is hidden.
+  let remoteAgents = [], remotePeers = [];
+  function setRemote(r) {
+    remotePeers = r?.peers || [];
+    const taken = new Set((state?.agents || []).map((a) => a.name));
+    remoteAgents = (r?.agents || []).filter((a) => a.handle && (!DEMO.projects || DEMO.projects.has(a.project))).map((a) => {
+      let name = `${a.name}@${a.host}`;
+      for (let k = 2; taken.has(name); k++) name = `${a.name}@${a.host} (${k})`;
+      taken.add(name);
+      return { ...a, name, remoteName: a.name, outdated: null }; // restarts are the other host's business
+    });
+  }
+  const peerOf = (label) => remotePeers.find((p) => p.label === label);
+  const isRemote = (name) => remoteAgents.some((a) => a.name === name);
+  const hostBadge = (host, stale) => `<span class="host-badge${stale ? " stale" : ""}" title="${esc(L2(`${host} 호스트의 에이전트${stale ? " · 마지막으로 받은 상태" : ""}`, `agent on ${host}${stale ? " · last known state" : ""}`))}">${esc(host)}</span>`;
+  const peerDown = (p) => `${esc(p.label)} ${p.state === "error" ? L2("응답 오류", "not answering") : L2("오프라인", "offline")} · ${L2(`${hhmm(p.since)}부터`, `since ${hhmm(p.since)}`)}`;
+  function renderRemoteBanner() {
+    const el = $("#remote-banner"), down = remotePeers.filter((p) => p.state === "offline" || p.state === "error");
+    el.hidden = !down.length;
+    if (!down.length) return;
+    el.innerHTML = down.map((p) => `<span class="bb-icon" aria-hidden="true">◇</span><b>${peerDown(p)}</b><span>${p.at ? L2(`마지막 목록 ${hhmm(p.at)} · 에이전트 ${p.agents}개를 흐리게 표시`, `last list ${hhmm(p.at)} · ${p.agents} agent${p.agents === 1 ? "" : "s"} shown greyed`) : L2("아직 목록을 받지 못함", "no list received yet")}${p.error ? ` (${esc(p.error)})` : ""}</span>`).join(`<span class="sep"></span>`);
   }
   function startUpdates() {
     refresh().then(() => { refreshHistory(); refreshCapacity(false); });
@@ -794,6 +837,8 @@
       const e = byKey.get(k) || { name: s.name, realName: s.name, identity: s.identity || s.paneKey || null, h: null, s: null };
       e.s = s; byKey.set(k, e);
     }
+    // other hosts' agents: keyed by host and handle, one group per host ("@laptop")
+    for (const s of remoteAgents) byKey.set(`r:${s.remoteKey}`, { name: s.name, realName: s.name, identity: null, h: null, s, remote: s });
     const byName = byKey;
     const agents = [];
     const hasInteractions = (history?.agents || []).some((a) => Array.isArray(a.interactions));
@@ -816,7 +861,7 @@
       const inter = (h?.interactions || []).slice().sort((p, q) => p.ts - q.ts);
       const humans = inter.filter((i) => i.kind === "human");
       const lastHuman = humans[humans.length - 1] || null;
-      const lastHumanAt = h?.lastHumanAt ?? lastHuman?.ts ?? null;
+      const lastHumanAt = h?.lastHumanAt ?? lastHuman?.ts ?? (e.remote ? s.lastHumanAt : null) ?? null;
       const waitingSince = s?.stateSince ?? last?.start ?? now;
       // Unread: the agent finished and is waiting on me, and that happened after my last message to it.
       // Without interaction data (older backend) every waiting agent counts as unread.
@@ -830,7 +875,7 @@
         segs = segs.filter((g) => g.start < at).map((g) => (g.end > at ? { ...g, end: at } : g)).concat([{ state: "snoozed", start: at, end: now, src: "recorded" }]);
       }
       // Live = present in /api/state now; history's live flag lags behind a close from this dashboard.
-      agents.push({ name: e.name, realName: e.realName, identity: e.identity, s, h, kind, asleep: e.asleep || null, held, snoozedUntil: snz ? s.snoozedUntil : null, segs, waitedMin, inter, lastHuman, lastHumanAt, unread, live: !!s, project: s?.project || h?.project || "?", role: s?.role ?? h?.role ?? null });
+      agents.push({ name: e.name, realName: e.realName, identity: e.identity, s, h, kind, asleep: e.asleep || null, held, snoozedUntil: snz ? s.snoozedUntil : null, segs, waitedMin, inter, lastHuman, lastHumanAt, unread, live: e.remote ? !s.stale : !!s, remote: e.remote ? { host: s.host, handle: s.handle, stale: !!s.stale } : null, project: e.remote ? `@${s.host}` : s?.project || h?.project || "?", role: s?.role ?? h?.role ?? null });
     }
     // Threads name their ends; with fromIdentity/toIdentity they attach to that session's row (an ended same-name
     // agent's row key differs from its name). Threads without identities (older ones) keep the name link.
@@ -846,14 +891,14 @@
     for (const a of agents) {
       if (!pinfo.has(a.project)) {
         const sp = state.projects?.find((x) => x.name === a.project);
-        pinfo.set(a.project, { name: a.project, score: sp?.score ?? 3, waitMinWindow: sp?.humanWaitMin ?? 0, waitingNow: 0, workingNow: 0 });
+        pinfo.set(a.project, { name: a.project, score: sp?.score ?? 3, waitMinWindow: sp?.humanWaitMin ?? 0, waitingNow: 0, workingNow: 0, remote: a.remote?.host || null });
       }
     }
     const show = agents.filter((a) => filter === "all" || (filter === "waiting" ? a.kind === "waiting" : a.live));
     // Ended (offline) agents, including an ended same-name "RS (종료됨 …)", fold into the group's "오프라인 N개
     // 숨김" row even if I talked to them in the window; they show only when expanded, after the live members.
     // The 라이브만 / 대기만 filters drop them outright (`show` above).
-    const quietOffline = (a) => filter === "all" && !a.live && a.kind !== "asleep";
+    const quietOffline = (a) => filter === "all" && !a.live && a.kind !== "asleep" && !a.remote;
     const groups = [];
     for (const [name, p] of pinfo) {
       const inGroup = show.filter((a) => a.project === name);
@@ -873,7 +918,7 @@
       const unread = all.filter((a) => a.unread).length;
       const asking = all.filter((a) => a.kind === "asking").length;
       const score = p.score || sp.score || 1;
-      groups.push({ name, p, sp, members, hidden, score, unread, asking, weight: (unread + 2 * asking) * score, lastHumanAt: Math.max(-1, ...all.map((a) => a.lastHumanAt ?? -1)), oldestMissed: Math.min(Infinity, ...all.filter((a) => a.unread).map((a) => a.lastHumanAt ?? 0)), waitingNow: all.filter((a) => a.kind === "waiting").length, cold: all.filter((a) => a.kind === "waiting" && cacheState(a.s) === "cold").length, allCount: all.length });
+      groups.push({ name, p, sp, members, hidden, score, unread, asking, weight: (unread + 2 * asking) * score, lastHumanAt: Math.max(-1, ...all.map((a) => a.lastHumanAt ?? -1)), oldestMissed: Math.min(Infinity, ...all.filter((a) => a.unread).map((a) => a.lastHumanAt ?? 0)), waitingNow: all.filter((a) => a.kind === "waiting").length, cold: all.filter((a) => a.kind === "waiting" && cacheState(a.s) === "cold").length, allCount: all.length, remote: p.remote || null });
     }
     groups.sort(sortMode === "missed"
       ? (x, y) => y.weight - x.weight || x.oldestMissed - y.oldestMissed || x.name.localeCompare(y.name)
@@ -888,7 +933,8 @@
     // 내 차례 = 질문 + 미확인 답변 + 기타 대기 (권한·승인 대기, 답변 보류, 입력창 초안으로 막힌 전달); snoozed excluded.
     const blockedByDraft = new Set((state.threads || []).filter((t) => t.status === "held_possible_draft").map((t) => t.to));
     for (const a of agents) {
-      a.turn = !a.s || a.kind === "snoozed" ? null
+      // My turn (counts, triage, the phone's list) is this host's; other hosts' agents show their state only
+      a.turn = !a.s || a.remote || a.kind === "snoozed" ? null
         : a.kind === "asking" ? "asking"
         : a.kind === "error" ? "error"
         : a.unread ? "unread"
@@ -1007,7 +1053,7 @@
   }
   setInterval(renderBackendBanner, 15000);
   function render() {
-    renderBackendBanner(); renderNet();
+    renderBackendBanner(); renderRemoteBanner(); renderNet();
     const t0 = performance.now();
     buildModel();
     // Model cell width = longest label shown, so every badge in a column lines up.
@@ -1696,6 +1742,11 @@
         const tip = sp.impact != null ? `${f} = (${sp.impact} + 2×${sp.leverage}) / ${sp.cost} = ${(+sp.score).toFixed(2)}` : f;
         const cls = "ghead";
         const star = model.scored ? `<span class="gm gstar" title="${esc(tip)}">★${(+(g.p.score ?? sp.score ?? 0)).toFixed(1)}</span>` : "";
+        // another host's group: its label and, when it is not online, since when (no project menu, no launch)
+        if (g.remote) {
+          const p = peerOf(g.remote), down = p && p.state !== "online" && p.state !== "pending";
+          L.push(`<div class="${cls} ghead-remote" data-g="${esc(g.name)}"><span class="gname" title="${esc(L2(`${g.remote} 호스트의 에이전트`, `agents on ${g.remote}`))}">${hostBadge(g.remote, down)}</span>${down ? `<span class="gm host-down">${peerDown(p)}</span>` : ""}</div>`);
+        } else
         L.push(`<div class="${cls}" data-g="${esc(g.name)}"><span class="gname" title="${esc(g.name)}">${esc(g.name)}</span>${star}${sp.bottleneck ? `<span class="gm bneck"><span class="alert-dot"></span>병목</span>` : ""}<span class="spacer"></span><button class="g-more" data-proj-menu="${esc(g.name)}" title="${esc(g.name)} 숨기기·종료·보관" aria-label="프로젝트 메뉴">⋯</button><button class="g-add" data-launch-proj="${esc(g.name)}" title="${esc(g.name)}에 새 세션">+</button></div>`);
         const gtip = [`대기 ${g.waitingNow}`, g.lastHumanAt > 0 ? `내 마지막 상호작용 ${ago(g.lastHumanAt)}` : "", sp.deadline ? `마감 ${sp.deadline}` : "", sp.goal ? `목표: ${raw(sp.goal)}` : ""].filter(Boolean).join("\n");
         R.push(`<div class="${cls}" data-g="${esc(g.name)}" data-tip="${esc(gtip)}"><span class="gm">${[g.asking ? `질문 <b class="ask-n">${g.asking}</b>` : "", g.unread ? `미확인 <b class="unread-n">${g.unread}</b>` : ""].filter(Boolean).join(" · ")}</span></div>`);
@@ -1706,8 +1757,8 @@
       const cls = `lrow${a.name === selName ? " sel" : ""}${a.live ? "" : " dimrow"}${a.unread && model.hasInteractions ? " unread" : ""}${a.kind === "asking" ? " asking" : ""}${a.kind === "error" ? " erred" : ""}${a.kind === "working" ? " work" : ""}`;
       // Left micro urgency tag (direction 1): what the row needs from me, readable without the legend.
       const utag = a.kind === "asking" ? `<span class="utag ask">ASK</span>` : a.kind === "error" && s?.state === "auth" ? `<span class="utag err">LOGIN</span>` : a.kind === "error" ? `<span class="utag err">ERR${s?.lastError?.status ? ` ${esc(s.lastError.status)}` : ""}</span>` : isMyTurn(a) ? TK(a) : "";
-      L.push(`<div class="${cls}${bulk.has(a.name) ? " picked" : ""}" data-agent="${esc(a.name)}"><input type="checkbox" class="pick" tabindex="-1" ${bulk.has(a.name) ? "checked" : ""} title="여러 개 선택 (Ctrl/Shift+클릭)">${harnessBadge(s, a.live)}${a.live ? netIcon(s) : ""}
-        <span class="nmwrap"><span class="nm${s?.ambiguous ? " amb" : ""}">${esc(a.name)}</span>${pinIcon(s || a, a.name)}${a.kind === "working" ? WKa(a.name) : ""}${subChip(s)}</span>${a.kind === "working" ? "" : utag}${a.live ? "" : `<button class="reopen-btn" data-reopen="${esc(a.name)}" title="저장된 세션을 이어서 새 터미널로 엶">다시 열기</button>`}</div>`);
+      L.push(`<div class="${cls}${bulk.has(a.name) ? " picked" : ""}${a.remote ? " remote" : ""}" data-agent="${esc(a.name)}">${a.remote ? "" : `<input type="checkbox" class="pick" tabindex="-1" ${bulk.has(a.name) ? "checked" : ""} title="여러 개 선택 (Ctrl/Shift+클릭)">`}${harnessBadge(s, a.live)}${a.live && !a.remote ? netIcon(s) : ""}
+        <span class="nmwrap"><span class="nm${s?.ambiguous ? " amb" : ""}" title="${esc(a.remote ? `${s.remoteName} · ${s.project || ""}` : "")}">${esc(a.remote ? s.remoteName : a.name)}</span>${a.remote ? hostBadge(a.remote.host, a.remote.stale) : pinIcon(s || a, a.name)}${a.kind === "working" ? WKa(a.name) : ""}${subChip(s)}</span>${a.kind === "working" ? "" : utag}${a.live || a.remote ? "" : `<button class="reopen-btn" data-reopen="${esc(a.name)}" title="저장된 세션을 이어서 새 터미널로 엶">다시 열기</button>`}</div>`);
       // Status column (v15.1): one line = [unread dot][icon chips][time][countdown][progress]. Secondary marks are
       // small same-color icon chips; if the line still overflows, fitInfoRows() folds the lowest-priority items
       // (질문 > 오류 > 결정 > 보류 > 초안 > magi > 시간) into a "+k" chip whose tooltip lists everything.
@@ -1735,7 +1786,8 @@
       const chips = [];
       const lastErr = a.kind === "error" ? s?.lastError || {} : null;
       // Status column keeps the retry button icon-only (↻) to fit next to "오류 403"; its tooltip names the harness method.
-      if (lastErr && s?.state === "auth") chips.push(`<button class="retry-btn" data-p="0" data-act="restart-agent" data-name="${esc(a.name)}" data-tip="${esc(t_("다시 시작 (다른 창에서 로그인했다면)"))}" aria-label="${esc(t_("다시 시작"))}">${ICONS.retry}</button>`);
+      if (lastErr && a.remote) chips.push(`<span class="ic c-err c-err-main" data-p="0" data-tip="${esc(errTip(s?.lastError))}">${ICONS.err}<b>${esc(s?.state === "auth" ? t_("로그인 필요") : errLabel(s?.lastError))}</b></span>`);
+      else if (lastErr && s?.state === "auth") chips.push(`<button class="retry-btn" data-p="0" data-act="restart-agent" data-name="${esc(a.name)}" data-tip="${esc(t_("다시 시작 (다른 창에서 로그인했다면)"))}" aria-label="${esc(t_("다시 시작"))}">${ICONS.retry}</button>`);
       else if (lastErr) chips.push(`<span class="ic c-err c-err-main" data-p="0" data-tip="${esc(errTip(s?.lastError))}">${ICONS.err}<b>${esc(errLabel(s?.lastError))}</b></span><button class="retry-btn" data-p="0" data-retry="${esc(a.name)}" data-tip="${esc(retryTip(s))}" aria-label="${esc(retryLabel(s))}">${ICONS.retry}</button>`);
       const bad = !lastErr && a.kind !== "snoozed" && ((state.threads || []).some((t) => (t.from === a.name || t.to === a.name) && ["escalated", "failed"].includes(t.status) && now - (t.createdAt || 0) < 86400000) || (typeof s?.error === "string" && s.error));
       if (bad) chips.push(chip(2, "c-err", "err", "", `오류 · ${typeof s?.error === "string" ? s.error : "실패하거나 에스컬레이션된 검토 요청이 있음"}`));
@@ -2558,7 +2610,8 @@
   const bulk = new Set();
   let bulkAnchor = null;
   function toggleBulk(name, range) {
-    const order = agentRows().map((r) => r.a.name);
+    if (isRemote(name)) return; // bulk actions are this host's
+    const order = agentRows().filter((r) => !r.a.remote).map((r) => r.a.name);
     if (range && bulkAnchor && order.includes(bulkAnchor)) {
       const [i, j] = [order.indexOf(bulkAnchor), order.indexOf(name)].sort((p, q) => p - q);
       order.slice(i, j + 1).forEach((n) => bulk.add(n));
@@ -2796,7 +2849,7 @@
   const subChip = (s) => { const n = subRunning(s).length; return n ? `<span class="sub-chip" title="${esc(subRunning(s).map((x) => `${x.name}${x.lastTool ? ` · ${x.lastTool}` : ""}`).join("\n"))}">↳ ${n} ${esc(L2("서브에이전트", n === 1 ? "subagent" : "subagents"))}</span>` : ""; };
   // 잠들기: pinned, or after how long idle it sleeps (and when)
   function sleepLine(a) {
-    const sl = state?.sleep; if (!a || !sl || sl.enabled === false) return "";
+    const sl = state?.sleep; if (!a || a.remote || !sl || sl.enabled === false) return "";
     if (isPinned(a)) return `<dt>${esc(L2("잠들기", "Sleep"))}</dt><dd>${ICONS.pin} ${esc(L2("고정됨", "kept awake"))} · <button type="button" class="linkish" data-act="unpin-ask" data-name="${esc(a.name)}">${esc(L2("해제", "unpin"))}</button></dd>`;
     const h = sl.afterHours || 24;
     const idle = ["done", "idle", "waiting"].includes(a.state);
@@ -3399,7 +3452,8 @@
       ov.name = name; ov.tx = null; ov.pending = []; ov.cmdRuns = []; ov.held = null; ov.openGroups.clear(); ov.lastLogHtml = ""; ov.lastInfoHtml = ""; ov.view = "chat";
       $("#send-result").textContent = ""; $("#composer-text").value = composerTextBy.get(name) || ""; renderAtts();
       $("#chat-log").innerHTML = ""; $("#chat-log")._h = null;
-      setView("chat");
+      // another host's agent: its screen first (its conversation lives on that host; the chat shows its last answer)
+      setView(isRemote(name) ? "terminal" : "chat");
       $("#new-pill").hidden = true;
     }
     if (name) selName = name;
@@ -3418,6 +3472,14 @@
   async function pollTranscript(initial = false) {
     if (ov.polling || !ov.name) return;
     const name = ov.name;
+    // another host's agent: no transcript here, its last answer from the host's list (the screen is the live view)
+    if (isRemote(name)) {
+      const a = agentBy(name);
+      ov.tx = { source: "remote", mappingConfidence: null, cursor: null, messages: a?.lastMessage ? [{ id: "last", role: "assistant", text: a.lastMessage, ts: a.stateSince, tool: null }] : [] };
+      if (ov.open) { renderInfo(); renderWorkLine(); }
+      renderChat(initial);
+      return;
+    }
     ov.polling = true;
     try {
       const after = ov.tx && ov.tx.source !== "terminal" && ov.tx.cursor ? `&after=${enc(ov.tx.cursor)}` : "";
@@ -3453,11 +3515,14 @@
     $("#ov-nav").textContent = `내 차례 ${k >= 0 ? k + 1 : "–"}/${model.counts.mine}`;
     $("#ov-unsnooze").hidden = !a?.snoozedUntil;
     // Live agent → 종료/강제 종료; ended (offline) agent → 다시 열기.
-    $("#ov-close-agent").hidden = $("#ov-force-agent").hidden = $("#ov-restart-agent").hidden = !a;
+    // Another host's agent: send, answer, screen and close only (the rest is hidden, see .ov-remote in style.css).
+    $("#overlay").classList.toggle("ov-remote", !!a?.remote);
+    $("#ov-close-agent").hidden = $("#ov-force-agent").hidden = !a || !!a.stale;
+    $("#ov-restart-agent").hidden = !a || !!a.remote;
     $("#ov-reopen-agent").hidden = !!a;
     { const row = model.agents.find((x) => x.name === ov.name), pinned = (state.sleep?.pinned || []).includes(row?.identity);
-      $("#ov-sleep-agent").hidden = !a || !["idle", "waiting"].includes(row?.kind);
-      $("#ov-pin-agent").hidden = !a;
+      $("#ov-sleep-agent").hidden = !a || !!a.remote || !["idle", "waiting"].includes(row?.kind);
+      $("#ov-pin-agent").hidden = !a || !!a.remote;
       $("#ov-pin-agent").innerHTML = pinned ? `<b>${esc(L2("고정 해제", "Unpin"))}</b><span>${esc(L2("오래 쉬면 다시 자동으로 잠듦", "sleeps again after a long idle"))}</span>` : `<b>${esc(L2("잠들지 않게 고정", "Keep awake"))}</b><span>${esc(L2("오래 쉬어도 자동으로 잠들지 않음", "never sleeps automatically"))}</span>`;
       $("#ov-pin-agent").dataset.pinned = pinned ? "1" : ""; }
     $$(".tabs [data-tab]").forEach((b) => b.classList.toggle("on", b.dataset.tab === ov.tab));
@@ -3574,7 +3639,7 @@
   // The harness took the message but holds it until its turn ends (agy, Claude Code queues).
   function renderQueuedStrip() {
     const el = $("#queued-strip"), a = ov.open && ov.name ? agentBy(ov.name) : null;
-    if (!a?.queued) { el.hidden = true; el.innerHTML = ""; el._h = null; return; }
+    if (!a?.queued || a.remote) { el.hidden = true; el.innerHTML = ""; el._h = null; return; }
     const html = `<span class="muted small">${esc(L2("보낸 메시지가 대기열에 있습니다 · 에이전트 작업이 끝나면 전달됩니다", "Your message is queued · delivered when the agent's turn ends"))}</span><span class="spacer"></span><button data-send-now="${esc(a.name)}">${t_("지금 보내기")}</button>`;
     if (el._h !== html) { el.innerHTML = html; el._h = html; }
     el.hidden = false;
@@ -3589,7 +3654,8 @@
     const el = $("#draft-strip");
     const a = ov.open && ov.name && agentBy(ov.name);
     const d = a?.draft;
-    if (!d?.text) { el.hidden = true; H("#draft-strip").innerHTML = ""; return; }
+    // another host's draft is shown on the row only; its draft actions are that host's
+    if (!d?.text || a.remote) { el.hidden = true; H("#draft-strip").innerHTML = ""; return; }
     el.hidden = false;
     const canClear = !ov.draftNoClear.has(a.name);
     H("#draft-strip").innerHTML = `<span class="ds-label">터미널 입력창에 보내지 않은 초안${d.readable === false ? " (일부만 읽힘)" : ""}:</span><span class="ds-text" title="${esc(d.text)}">"${esc(d.text.split("\n")[0].slice(0, 160))}"</span><span class="spacer"></span>
@@ -3660,7 +3726,7 @@
     $("#chat-log").hidden = v === "terminal"; $("#term-view").hidden = v !== "terminal"; $("#term-keys").hidden = v !== "terminal";
     $$("[data-view]").forEach((b) => b.classList.toggle("on", b.dataset.view === v));
     clearInterval(setView.t);
-    if (v === "terminal") { $("#term-view")._h = null; pollTerminal(); setView.t = setInterval(() => { if (ov.open && ov.view === "terminal") pollTerminal(); }, 1000); }
+    if (v === "terminal") { $("#term-view")._h = null; pollTerminal(); setView.t = setInterval(() => { if (ov.open && ov.view === "terminal") pollTerminal(); }, isRemote(ov.name) ? 3000 : 1000); }
   }
   async function termInput(body) {
     const name = ov.name; if (!name) return;
@@ -3673,6 +3739,7 @@
   // ---------- login prompt on the agent's screen (state "auth") ----------
   function renderAuthCard() {
     const card = $("#auth-card"), a = ov.open && ov.name ? agentBy(ov.name) : null;
+    if (a?.remote) { card.hidden = true; card.innerHTML = ""; card._h = null; return; } // sign-in and trust happen on that host
     if (a?.state === "error" && a.agentType === "antigravity" && modelUnavailable(a.lastError)) {
       const cur = a.model || "";
       const html = `<div class="ask-head"><span class="relay-tag err-n">${esc(L2("이 모델을 지금 쓸 수 없음", "This model is not available now"))}</span><span class="muted small">${esc(cur)} · ${esc(L2("요금제·권한을 확인하세요", "check your plan or access"))}</span><span class="spacer"></span><button data-act="view" data-v="terminal">${t_("터미널 보기")}</button></div>
@@ -4151,7 +4218,7 @@ if (compact && a.agentType) parts.push(`<div class="u-row"><span class="u-k">모
   }
   // Mount the chart under the usage section (desktop info pane or the phone usage sheet) and keep it loaded.
   function uhMount(a, parent) {
-    if (!a || !parent) return;
+    if (!a || !parent || a.remote) return;
     const el = uhHost();
     const after = parent.querySelector(".usage") || null;
     if (el.parentNode !== parent || (after && el.previousElementSibling !== after)) { after ? after.after(el) : parent.append(el); uhRender(); }
@@ -4243,8 +4310,9 @@ if (compact && a.agentType) parts.push(`<div class="u-row"><span class="u-k">모
     else {
       const pr = a.progress, n = esc(a.name), tx = ov.tx;
 html = `<dl class="kv"><dt>제목</dt><dd>${esc(a.title || "-")}</dd>
+          ${a.remote ? `<dt>${esc(L2("호스트", "Host"))}</dt><dd>${hostBadge(a.host, a.stale)} ${a.stale && peerOf(a.host) ? `<span class="muted small">${peerDown(peerOf(a.host))}</span>` : ""}</dd>` : ""}
           <dt>하네스</dt><dd>${esc(a.agentType || "?")}${a.outdated ? ` <span class="od-mark" title="${esc(odTip(a.outdated))}">↑ ${esc(a.outdated.running || "")} → ${esc(a.outdated.installed || "")}</span> ${odPending.has(a.name) ? `<button type="button" data-od-cancel="${esc(a.name)}">${L2("예약 취소", "Cancel")}</button>` : `<button type="button" data-act="od-one" data-name="${esc(a.name)}">${L2("다시 시작", "Restart")}</button>`}` : ""}</dd>
-          <dt>모델</dt><dd><button type="button" class="model-btn" data-model-pick="${n}" title="${esc(L2("모델·effort 바꾸기", "Change model / effort"))}">${esc([a.usage?.model || a.model || L2("알 수 없음", "unknown"), a.usage?.thinking ? `thinking ${a.usage.thinking}` : ""].filter(Boolean).join(" · "))} <span class="muted">▾</span></button></dd>
+          <dt>모델</dt><dd>${a.remote ? esc([a.usage?.model || a.model || L2("알 수 없음", "unknown"), a.usage?.thinking ? `thinking ${a.usage.thinking}` : ""].filter(Boolean).join(" · ")) : `<button type="button" class="model-btn" data-model-pick="${n}" title="${esc(L2("모델·effort 바꾸기", "Change model / effort"))}">${esc([a.usage?.model || a.model || L2("알 수 없음", "unknown"), a.usage?.thinking ? `thinking ${a.usage.thinking}` : ""].filter(Boolean).join(" · "))} <span class="muted">▾</span></button>`}</dd>
           <dt>상태</dt><dd>${esc(stateKo(a.state))} · ${fmtMin(sinceMin(a))}${a.snoozedUntil ? ` · ${L2("미룸", "snoozed")} ~${fmtUntil(a.snoozedUntil)}` : ""}</dd>
           ${sleepLine(a)}
           ${cacheState(a) ? `<dt>캐시</dt><dd${cacheBasis(a) ? ` title="${esc(cacheBasis(a))}"` : ""}><span class="badge ${esc(cacheState(a))}">${CACHE_KO[cacheState(a)] || esc(cacheState(a))}</span>${cacheExp(a) && cacheState(a) !== "cold" ? ` <span class="cd" data-exp="${cacheExp(a)}" data-basis="${esc(cacheBasis(a))}"></span>` : ""}</dd>` : ""}
@@ -5387,8 +5455,8 @@ html = `<dl class="kv"><dt>제목</dt><dd>${esc(a.title || "-")}</dd>
             <div class="mc-first">${esc(a.kind === "error" ? (s?.state === "auth" ? t_("로그인이 필요합니다") : s?.lastError?.message || "제공자 API 오류로 멈춤") : a.kind === "asking" && s?.ask ? askQuestions(s.ask)[0].question : firstLine(s?.lastMessage))}</div>${a.kind === "error" ? `<div class="mc-act"><button data-retry="${esc(a.name)}">${esc(retryLabel(s))}</button></div>` : ""}</div></div>`;
       }).join("") : `<p class="muted m-empty">기다리는 에이전트가 없습니다</p>`;
     } else if (mtab === "projects") {
-      html = model.groups.map((g) => `<section class="mproj"><div class="mp-head"><b>${esc(g.name)}</b>${g.asking ? `<span class="ask-n">질문 ${g.asking}</span>` : ""}${g.unread ? `<span class="unread-n">미확인 ${g.unread}</span>` : ""}<span class="spacer"></span><span class="muted small">에이전트 ${g.allCount}</span><button class="g-more m" data-proj-menu="${esc(g.name)}" aria-label="프로젝트 메뉴">⋯</button></div>
-        ${g.members.map((a) => `<div class="mp-row" data-magent="${esc(a.name)}">${harnessBadge(a.s, a.live)}<span class="mp-n${a.unread ? " unread" : ""}"><span class="mp-nt">${esc(a.name)}</span>${pinIcon(a.s || a, a.name)}${a.kind === "working" ? WKa(a.name) : isMyTurn(a) ? TK(a) : ""}${a.live ? netIcon(a.s) : ""}</span><span class="mp-st muted">${a.live ? stateLine(a) : `<button class="reopen-btn m" data-reopen="${esc(a.name)}">다시 열기</button>`}</span>${sparkline(a)}</div>`).join("")}${g.hidden.length ? `<div class="mp-row mp-off muted small" data-toggle-offline="${esc(g.name)}">${expandedOffline.has(g.name) ? "오프라인 접기" : `오프라인 ${g.hidden.length}개 숨김`}</div>` : ""}</section>`).join("") + hiddenProjHtml(true);
+      html = model.groups.map((g) => `<section class="mproj"><div class="mp-head">${g.remote ? `${hostBadge(g.remote, peerOf(g.remote)?.state === "offline" || peerOf(g.remote)?.state === "error")}${peerOf(g.remote) && !["online", "pending"].includes(peerOf(g.remote).state) ? `<span class="muted small">${peerDown(peerOf(g.remote))}</span>` : ""}` : `<b>${esc(g.name)}</b>`}${g.asking ? `<span class="ask-n">질문 ${g.asking}</span>` : ""}${g.unread ? `<span class="unread-n">미확인 ${g.unread}</span>` : ""}<span class="spacer"></span><span class="muted small">에이전트 ${g.allCount}</span>${g.remote ? "" : `<button class="g-more m" data-proj-menu="${esc(g.name)}" aria-label="프로젝트 메뉴">⋯</button>`}</div>
+        ${g.members.map((a) => `<div class="mp-row${a.remote?.stale ? " mp-stale" : ""}" data-magent="${esc(a.name)}">${harnessBadge(a.s, a.live)}<span class="mp-n${a.unread ? " unread" : ""}"><span class="mp-nt">${esc(a.remote ? a.s.remoteName : a.name)}</span>${a.remote ? hostBadge(a.remote.host, a.remote.stale) : pinIcon(a.s || a, a.name)}${a.kind === "working" ? WKa(a.name) : isMyTurn(a) ? TK(a) : ""}${a.live && !a.remote ? netIcon(a.s) : ""}</span><span class="mp-st muted">${a.live || a.remote ? stateLine(a) : `<button class="reopen-btn m" data-reopen="${esc(a.name)}">다시 열기</button>`}</span>${sparkline(a)}</div>`).join("")}${g.hidden.length ? `<div class="mp-row mp-off muted small" data-toggle-offline="${esc(g.name)}">${expandedOffline.has(g.name) ? "오프라인 접기" : `오프라인 ${g.hidden.length}개 숨김`}</div>` : ""}</section>`).join("") + hiddenProjHtml(true);
     } else if (mtab === "more") {
       html = `${capListHtml()}<div class="mmore"><button class="primary" data-act="m-new">새 세션</button>${odAgents().length ? `<button data-act="od-all">↑ ${L2(`업데이트된 세션 ${odAgents().length} · 모두 재시작`, `${odAgents().length} updated · restart all`)}</button>` : ""}<button data-act="m-sessions">지난 세션</button><button data-act="m-reports">보고서</button><button data-act="m-push">알림·기기 설정</button><button data-open-tab="threads">검토 요청 목록</button><button data-open-tab="tasks">내 할 일</button><button class="font-btn">표시 설정</button></div>`;
     }

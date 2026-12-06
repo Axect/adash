@@ -30,6 +30,40 @@ pub struct Config {
     pub sleep: Sleep,
     pub theme: ThemeDefaults,
     pub tasks: Tasks,
+    /// other adash hosts whose agents this dashboard shows (off when no peer is listed)
+    #[serde(skip_serializing_if = "Remote::is_default")]
+    pub remote: Remote,
+}
+
+/// `[remote]`: agents of other adash hosts, listed through a unix socket per peer.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(default, rename_all = "camelCase")]
+pub struct Remote {
+    /// `[{ label = "laptop", socket = "~/.local/state/laptop-adash.sock" }]`
+    pub peers: Vec<RemotePeer>,
+    /// seconds between agent lists per peer
+    #[serde(alias = "poll_secs")]
+    pub poll_secs: u64,
+}
+
+impl Default for Remote {
+    fn default() -> Self {
+        Remote { peers: vec![], poll_secs: 15 }
+    }
+}
+
+impl Remote {
+    fn is_default(&self) -> bool {
+        *self == Remote::default()
+    }
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct RemotePeer {
+    /// shown on the peer's agents and in their keys (`label/handle`)
+    pub label: String,
+    /// unix socket answering `{"op": …}` lines (a leading `~/` is expanded)
+    pub socket: String,
 }
 
 /// Your tasks ("내 할 일"): local (`meta.yaml`), Morgen or ClickUp (one list for every host).
@@ -286,6 +320,7 @@ impl Default for Config {
             sleep: Sleep::default(),
             theme: ThemeDefaults::default(),
             tasks: Tasks::default(),
+            remote: Remote::default(),
         }
     }
 }
@@ -513,7 +548,14 @@ pub fn config_text(c: &Config) -> String {
          agentStatuses = {{ working = {twork}, waiting = {twait} }}\n\
          # run with a JSON event on stdin when an agent attached to a ClickUp task waits, fails, ends or\n\
          # is attached: {{\"event\", \"taskId\", \"taskTitle\", \"taskUrl\", \"host\", \"handle\", \"agentName\", \"snippet\"}}\n\
-         {tnotify}",
+         {tnotify}\
+         \n\
+         [remote]\n\
+         # agents of other adash hosts, each listed through a unix socket (`ls`, `read`, `tell`, `answer`,\n\
+         # `close`); shown with the host's label and acted on only through that socket. Unset = off\n\
+         {rpeers}\
+         # seconds between agent lists per host (default 15)\n\
+         {rpoll}",
         port = c.port,
         emu = q(&c.terminal.emulator),
         tmux = q(&c.terminal.tmux),
@@ -549,6 +591,15 @@ pub fn config_text(c: &Config) -> String {
         },
         twork = q(&c.tasks.agent_statuses.working),
         twait = q(&c.tasks.agent_statuses.waiting),
+        rpeers = if c.remote.peers.is_empty() {
+            "# peers = [{ label = \"laptop\", socket = \"~/.local/state/laptop-adash.sock\" }]\n".to_string()
+        } else {
+            format!(
+                "peers = [{}]\n",
+                c.remote.peers.iter().map(|p| format!("{{ label = {}, socket = {} }}", q(&p.label), q(&p.socket))).collect::<Vec<_>>().join(", ")
+            )
+        },
+        rpoll = if c.remote.is_default() { "# pollSecs = 15\n".to_string() } else { format!("pollSecs = {}\n", c.remote.poll_secs) },
     )
 }
 
@@ -705,6 +756,13 @@ pub fn schema() -> serde_json::Value {
                     "working": s("status while the agent works (default 에이전트 작업 중)"),
                     "waiting": s("status once the agent ended its turn, waits for you or stopped on an error (default 검토 대기)")
                 }}
+            }},
+            "remote": {"type": "object", "additionalProperties": false, "properties": {
+                "peers": {"type": "array", "description": "other adash hosts whose agents this dashboard shows; unset = off", "items": {"type": "object", "additionalProperties": false, "required": ["label", "socket"], "properties": {
+                    "label": s("host label shown on its agents (e.g. laptop)"),
+                    "socket": s("unix socket answering one JSON line per request (~/ expanded)")
+                }}},
+                "pollSecs": {"type": "integer", "minimum": 2, "description": "seconds between agent lists per host (default 15)"}
             }}
         }
     })
@@ -729,6 +787,21 @@ mod tests {
         let partial: super::Config = toml::from_str("[harnesses]\ncodex = false\n[notifications]\nbackend = \"none\"\n").unwrap();
         assert!(!partial.harness_enabled("codex") && partial.harness_enabled("claude"));
         assert_eq!(partial.notifications.backend, "none");
+    }
+
+    #[test]
+    fn remote_peers_parse_round_trip_and_stay_out_of_show_when_unset() {
+        let d = super::Config::default();
+        assert!(d.remote.peers.is_empty() && d.remote.poll_secs == 15);
+        assert!(!toml::to_string(&d).unwrap().contains("remote"), "config show unchanged without [remote]");
+        let c: super::Config =
+            toml::from_str("[remote]\npeers = [{ label = \"laptop\", socket = \"~/.local/state/laptop-adash.sock\" }]\npoll_secs = 30\n").unwrap();
+        assert_eq!((c.remote.peers[0].label.as_str(), c.remote.poll_secs), ("laptop", 30));
+        assert_eq!(super::expand(&c.remote.peers[0].socket), crate::util::home().join(".local/state/laptop-adash.sock"));
+        let back: super::Config = toml::from_str(&super::config_text(&c)).unwrap();
+        assert_eq!(back.remote, c.remote);
+        assert!(toml::to_string(&c).unwrap().contains("pollSecs = 30"));
+        assert!(toml::from_str::<super::Config>("[remote]\npeers = [{ label = \"x\" }]\n").is_err(), "a peer needs its socket");
     }
 
     #[test]

@@ -28,6 +28,7 @@ mod paths;
 mod platform;
 mod push;
 mod registry;
+mod remote;
 mod report;
 mod restore;
 mod server;

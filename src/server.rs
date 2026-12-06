@@ -2464,6 +2464,8 @@ pub fn serve(port: u16) -> Res<()> {
         });
     }
     crate::launch::spawn_capacity_poller(&crate::launch::CAPACITY);
+    // agents of other adash hosts ([remote] peers): listed into their own board, never the snapshot
+    crate::remote::spawn_poller();
     {
         // agents without a session file yet: watch where it will appear (1 s polling, works the
         // same on Linux and macOS) and map it at once instead of on the next 3 s poll
@@ -3592,6 +3594,7 @@ fn api(sh: &Shared, method: &Method, segs: &[&str], body: &str, query: &str) -> 
             v["themeVersion"] = json!(crate::theme::themes(false).0);
             v["features"] =
                 json!({"magi": crate::magi::enabled(), "network": crate::config::get().network.enabled, "phones": crate::config::get().mobile.tailscale});
+            crate::remote::merge(&mut v, crate::remote::state_view());
             if let Some(agents) = v["agents"].as_array_mut() {
                 for a in agents.iter_mut() {
                     let p = crate::network::provider_of(a["agentType"].as_str().unwrap_or(""), a["model"].as_str());
@@ -3984,6 +3987,42 @@ fn api(sh: &Shared, method: &Method, segs: &[&str], body: &str, query: &str) -> 
             Ok((200, crate::network::view()))
         }
         (Method::Get, ["api", "answers", id]) => ANSWER_JOBS.plock().get(*id).cloned().map(|v| (200, v)).ok_or((404, format!("unknown answer job {id}"))),
+        (Method::Post, ["api", "remote", label, handle, "answer"]) => {
+            // the peer drives its own dialog (up to ~2 minutes): the same job flow as a local answer
+            let (sock, a) = crate::remote::target(label, handle)?;
+            let key = crate::remote::key(label, handle);
+            if ANSWER_JOBS.plock().values().any(|v| v["agent"] == key.as_str() && matches!(v["state"].as_str(), Some("queued" | "running"))) {
+                return Err((409, "an answer for this agent is already being entered".into()));
+            }
+            let id = format!("A{}-{:04x}", now_ms(), std::process::id() as u16 ^ (now_ms() as u16));
+            let n_q = a["ask"]["questions"].as_array().map(|q| q.len()).unwrap_or(0).max(1);
+            let t0 = now_ms();
+            ANSWER_JOBS.plock().insert(
+                id.clone(),
+                json!({"jobId": id, "agent": key, "host": label, "state": "running", "step": "remote", "k": 0, "n": n_q, "verified": null, "startedAt": t0}),
+            );
+            let (job, label, handle, body) = (id.clone(), label.to_string(), handle.to_string(), j.clone());
+            std::thread::spawn(move || {
+                let r = crate::remote::answer(&sock, &handle, &body);
+                let ms = now_ms() - t0;
+                let out = match r {
+                    Ok(v) => {
+                        json!({"jobId": job, "agent": key, "host": label, "state": "done", "step": "done", "k": n_q, "n": n_q, "ok": v["ok"], "verified": v["verified"], "result": v, "ms": ms, "startedAt": t0})
+                    }
+                    Err(e) => {
+                        let (code, msg) = e.http(&label);
+                        json!({"jobId": job, "agent": key, "host": label, "state": "failed", "step": "failed", "k": 0, "n": n_q, "verified": null, "status": code, "reason": msg, "error": msg, "ms": ms, "startedAt": t0})
+                    }
+                };
+                eprintln!("adash: answer {key} {job}: {} in {ms} ms", out["state"].as_str().unwrap_or(""));
+                ANSWER_JOBS.plock().insert(job, out);
+                crate::remote::answered(&label);
+            });
+            Ok((202, json!({"jobId": id, "state": "queued"})))
+        }
+        (Method::Get | Method::Post, ["api", "remote", label, handle, action]) => {
+            crate::remote::route(*method == Method::Post, label, handle, action, &j, query)
+        }
         (Method::Post, ["api", "agents", name, action]) => {
             let s = snap();
             let r = match *action {

@@ -39,6 +39,23 @@ Machine settings, written with comments by `adash config init` (JSON Schema: [sc
 | `tasks.clickupCredentials` | `~/.config/clickup-cli/config.toml` | ClickUp token file (TOML, `[auth] token`) |
 | `tasks.notifyCommand` | unset | argv run (30 s limit) with a JSON event on stdin when an agent attached to a ClickUp task on this host is attached, waits, fails or ends, e.g. `["ssh", "-o", "BatchMode=yes", "server", "~/.local/bin/notify-agent"]` ([projects.md](projects.md#tasks-in-clickup)) |
 | `tasks.agentStatuses` | `{ working = "에이전트 작업 중", waiting = "검토 대기" }` | ClickUp status names of the two agent stages, matched without case; a name missing on the list is skipped and named in the pane's warning line. Example: `{ working = "in progress", waiting = "검토 대기" }` |
+| `remote.peers` | none (off) | other adash hosts whose agents this dashboard shows: `[{ label = "laptop", socket = "~/.local/state/laptop-adash.sock" }]`. See [Agents of other hosts](#agents-of-other-hosts) |
+| `remote.pollSecs` | `15` | seconds between agent lists per host |
+
+### Agents of other hosts
+
+Each adash sees only the agents in its own tmux server. With `[remote] peers`, the dashboard also lists the agents of other hosts, for example an always-on server showing the laptop's agents:
+
+```toml
+[remote]
+peers = [{ label = "laptop", socket = "~/.local/state/laptop-adash.sock" }]
+```
+
+`socket` is a unix socket that takes one JSON line and answers one JSON line (`{"ok": true, "result": …}` or `{"ok": false, "error": "…"}`), for example one the laptop opens on the server with `ssh -R`, behind a small allowlisted relay that runs the laptop's own `adash` commands. adash sends `{"op":"ls"}` every `pollSecs` (5 s limit) and expects the agents as `adash ls --json --all` lists them; actions send `read`, `tell`, `answer` and `close` with the agent's terminal handle as `target`.
+
+- The host's agents appear in their own group (`@laptop`), each with a host badge, keyed by host and handle (two hosts may use the same handle). `/api/state` carries them in `remote: {peers, agents}`, apart from `agents`: they never count in My turn and never reach notifications, sleep, close policies, ClickUp stages, analytics, the name registry or tmux on this host.
+- On a host's agent you can view its screen, send a message (a held message offers **Send anyway**, which sends with `force`), answer an open question and close it (`GET /api/remote/{label}/{handle}/screen`, `POST …/send {text, force}`, `POST …/answer` with the same body as a local answer, `POST …/close`). Rename, model, restart, sleep, snooze, magi, attachments and key input are not offered; the chat shows its last answer.
+- A missing socket or a refused connection means the host is offline (one line in the log when it changes). Its last list stays on the board greyed, under a notice "laptop offline since HH:MM"; screen, send, answer and close then answer 503.
 
 ## meta.yaml
 

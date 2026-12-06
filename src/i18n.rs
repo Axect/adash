@@ -78,7 +78,9 @@ fn messages_en(v: &mut Value) {
 pub fn english(segs: &[&str], v: &mut Value) {
     match segs {
         ["api", "state"] => {
-            for a in v["agents"].as_array_mut().into_iter().flatten() {
+            let remote = v.get_mut("remote").map(|r| r["agents"].take());
+            let mut remote = remote.unwrap_or(Value::Null);
+            for a in v["agents"].as_array_mut().into_iter().flatten().chain(remote.as_array_mut().into_iter().flatten()) {
                 if a["retry"].is_object() {
                     let t = a["agentType"].as_str().unwrap_or("").to_string();
                     a["retry"] = retry_en(&t);
@@ -89,6 +91,9 @@ pub fn english(segs: &[&str], v: &mut Value) {
                 if let Some(b) = a["cache"]["basis"].as_str() {
                     a["cache"]["basis"] = json!(phrase(b));
                 }
+            }
+            if !remote.is_null() {
+                v["remote"]["agents"] = remote;
             }
             for r in v["magiRuns"].as_array_mut().into_iter().flatten() {
                 if let Some(e) = r["error"].as_str() {
