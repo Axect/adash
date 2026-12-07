@@ -46,7 +46,9 @@ impl Store {
         if let Some(v) = self.asleep.get(key) {
             return Some((key.to_string(), v.clone()));
         }
-        self.asleep.iter().find(|(_, v)| v["name"] == key).map(|(k, v)| (k.clone(), v.clone()))
+        // by name, else by the terminal handle it had (`adash ls` printed it before it slept)
+        let by = |f: &str| self.asleep.iter().find(|(_, v)| v[f] == key).map(|(k, v)| (k.clone(), v.clone()));
+        by("name").or_else(|| by("handle"))
     }
 }
 
@@ -217,7 +219,7 @@ fn put_to_sleep(sh: &crate::server::Shared, a: &Agent) -> Value {
             let mut st = Store::load();
             st.asleep.insert(
                 cur.identity.clone(),
-                json!({"name": cur.name, "project": cur.project, "agentType": cur.agent_type, "model": cur.model, "sessionPath": cur.session_path,
+                json!({"name": cur.name, "handle": cur.handle, "project": cur.project, "agentType": cur.agent_type, "model": cur.model, "sessionPath": cur.session_path,
                        "idleSince": cur.state_since, "sleptAt": now_ms()}),
             );
             st.save();
@@ -229,7 +231,7 @@ fn put_to_sleep(sh: &crate::server::Shared, a: &Agent) -> Value {
 }
 
 /// Reopen a sleeping agent (name or identity) on its session and wait until its input box is
-/// empty and steady (≤ 90 s). Returns the new terminal handle; None when `key` is not asleep.
+/// empty and steady (≤ 120 s). Returns the new terminal handle; None when `key` is not asleep.
 pub fn wake(sh: &crate::server::Shared, key: &str, why: &str) -> Option<Result<String, String>> {
     let (id, e) = Store::load().find(key)?;
     if !WAKING.plock().insert(id.clone()) {
@@ -250,7 +252,7 @@ pub fn wake(sh: &crate::server::Shared, key: &str, why: &str) -> Option<Result<S
         crate::launch::AUTO_TRUST.plock().insert(h.clone());
         let kind = e["agentType"].as_str().unwrap_or("omp").to_string();
         let mut ok = 0;
-        for _ in 0..90 {
+        for _ in 0..120 {
             std::thread::sleep(Duration::from_secs(1));
             if kind == "antigravity" {
                 crate::server::dismiss_agy_notice(&h);
@@ -262,7 +264,7 @@ pub fn wake(sh: &crate::server::Shared, key: &str, why: &str) -> Option<Result<S
             }
         }
         if ok < 3 {
-            return Err("the agent did not reach its input box within 90 s".into());
+            return Err("the agent did not reach its input box within 120 s".into());
         }
         Ok(h)
     })();
@@ -338,7 +340,7 @@ pub fn keep_vanished(snap: &Snapshot) {
         crate::lifecycle::remember(&a, &cwd, &args);
         st.asleep.insert(
             a.identity.clone(),
-            json!({"name": a.name, "project": a.project, "agentType": a.agent_type, "model": a.model, "sessionPath": a.session_path,
+            json!({"name": a.name, "handle": a.handle, "project": a.project, "agentType": a.agent_type, "model": a.model, "sessionPath": a.session_path,
                    "idleSince": a.state_since, "sleptAt": now, "vanished": true}),
         );
         log("vanished", &a.name, json!({"identity": a.identity}));
@@ -350,14 +352,50 @@ pub fn keep_vanished(snap: &Snapshot) {
 }
 
 /// Drop entries whose agent is live again (reopened by hand, or by a restore).
+/// An entry stays unless its session runs again; a snapshot taken before the agent was put to
+/// sleep (it still shows the old terminal) does not count.
+fn keep_asleep(id: &str, e: &Value, snap_at: i64, live: &HashSet<&str>, waking: &HashSet<String>) -> bool {
+    !live.contains(id) || waking.contains(id) || e["sleptAt"].as_i64().is_some_and(|t| t >= snap_at)
+}
+
 pub fn prune(snap: &Snapshot) {
     let _g = LOCK.plock();
     let mut st = Store::load();
     let live: HashSet<&str> = snap.agents.iter().map(|a| a.identity.as_str()).collect();
     let before = st.asleep.len();
-    st.asleep.retain(|id, _| !live.contains(id.as_str()) || WAKING.plock().contains(id));
+    let waking = WAKING.plock().clone();
+    st.asleep.retain(|id, e| keep_asleep(id, e, snap.at, &live, &waking));
     if st.asleep.len() != before {
         st.save();
+    }
+}
+
+#[cfg(test)]
+mod find_tests {
+    use serde_json::json;
+
+    // a sleeping agent is found by identity, by name and by the handle it had
+    #[test]
+    fn asleep_agents_resolve_by_identity_name_or_old_handle() {
+        let mut st = super::Store::default();
+        st.asleep.insert("/s/a.jsonl".into(), json!({"name": "BRIEF", "handle": "t_1234abcd"}));
+        st.asleep.insert("/s/b.jsonl".into(), json!({"name": "OTHER"}));
+        assert_eq!(st.find("/s/a.jsonl").unwrap().0, "/s/a.jsonl");
+        assert_eq!(st.find("BRIEF").unwrap().0, "/s/a.jsonl");
+        assert_eq!(st.find("t_1234abcd").unwrap().0, "/s/a.jsonl");
+        assert!(st.find("t_00000000").is_none());
+        assert!(st.find("NOPE").is_none());
+    }
+
+    // 2026-12-07: a poll that started before `sleep now` closed the terminal still listed the
+    // agent and pruned the fresh entry, so a tell right after found "unknown agent"
+    #[test]
+    fn a_snapshot_older_than_the_sleep_does_not_prune_it() {
+        let live: std::collections::HashSet<&str> = ["/s/a"].into();
+        let none = std::collections::HashSet::new();
+        assert!(super::keep_asleep("/s/a", &json!({"sleptAt": 2000}), 1000, &live, &none));
+        assert!(!super::keep_asleep("/s/a", &json!({"sleptAt": 2000}), 3000, &live, &none));
+        assert!(super::keep_asleep("/s/b", &json!({"sleptAt": 2000}), 3000, &live, &none));
     }
 }
 

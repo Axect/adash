@@ -416,6 +416,11 @@
       return { hits: hits.slice(0, 50) };
     }
     if (method === "GET" && path === "/api/workspaces") return structuredClone(fixtureLaunch.workspaces);
+    if (method === "GET" && path.startsWith("/api/inputs")) {
+      const name = decodeURIComponent((path.match(/name=([^&]*)/) || [])[1] || "");
+      const mine = (fixtureTx[name]?.messages || []).filter((m) => m.role === "user").map((m) => m.text);
+      return { agent: mine, all: Object.values(fixtureTx).flatMap((t) => (t.messages || []).filter((m) => m.role === "user").map((m) => m.text)) };
+    }
     if (method === "GET" && path === "/api/launch/catalog") return structuredClone(fixtureLaunch.catalog);
     if (method === "PUT" && path === "/api/launch/defaults") {
       const a = fixtureLaunch.catalog.agents.find((x) => x.id === body.harness);
@@ -4846,7 +4851,7 @@ html = `<dl class="kv"><dt>제목</dt><dd>${esc(a.title || "-")}</dd>
       else ready.forEach((a) => a.url && URL.revokeObjectURL(a.url));
       // its own 30 s expiry (not only the render-time check): "sending" never outlives it
       { const p = ov.pending[ov.pending.length - 1], who = name; if (p) setTimeout(() => { if (ov.name === who && ov.pending.includes(p) && !p.stale) { p.stale = true; renderChat(); } }, 30500); }
-      ta.value = ""; composerTextBy.delete(name);
+      ta.value = ""; composerTextBy.delete(name); recallReset();
       ov.atts = ov.atts.filter((a) => !ready.includes(a)); renderAtts();
       // Delivered: close the chat and return home (phones: the 내 차례 list). Held sends stay open (below).
       // A btw question keeps the chat open: its answer arrives right here.
@@ -5349,8 +5354,39 @@ html = `<dl class="kv"><dt>제목</dt><dd>${esc(a.title || "-")}</dd>
   $("#composer-text").addEventListener("compositionend", () => updateSlash());
   $("#composer-text").addEventListener("click", () => (slash.open ? updateSlash() : null));
   $("#composer-text").addEventListener("blur", () => setTimeout(() => { if (document.activeElement !== $("#composer-text")) closeSlash(); }, 0));
+  // ↑/↓ recall what you typed (GET /api/inputs): this agent's inputs, or every agent's when it has none.
+  // Only with the caret on the first line (↑) or last line (↓); the half-written text returns past the newest.
+  const recall = { name: null, list: null, i: -1, draft: "" };
+  const recallReset = () => { recall.name = null; recall.list = null; recall.i = -1; };
+  async function recallKey(e, ta) {
+    if (e.isComposing || e.altKey || e.ctrlKey || e.metaKey || e.shiftKey) return false;
+    const up = e.key === "ArrowUp";
+    const v = ta.value, at = ta.selectionStart;
+    if (ta.selectionEnd !== at) return false;
+    if (up ? v.slice(0, at).includes("\n") : v.slice(at).includes("\n")) return false;
+    if (!up && recall.i < 0) return false;
+    e.preventDefault();
+    if (recall.name !== ov.name || !recall.list) {
+      const name = ov.name;
+      let r = null;
+      try { r = await api("GET", `/api/inputs?name=${enc(name)}`, undefined, { quiet: true }); } catch { /* nothing to recall */ }
+      if (ov.name !== name) return true;
+      Object.assign(recall, { name, list: r?.agent?.length ? r.agent : r?.all || [], i: -1 });
+    }
+    const L = recall.list;
+    if (!L.length) return true;
+    if (recall.i < 0) { if (!up) return true; recall.draft = v; recall.i = L.length; }
+    recall.i = Math.max(0, Math.min(L.length, recall.i + (up ? -1 : 1)));
+    ta.value = recall.i >= L.length ? recall.draft : L[recall.i];
+    if (recall.i >= L.length) recall.i = -1;
+    const p = up ? 0 : ta.value.length;
+    ta.setSelectionRange(p, p);
+    ta.dispatchEvent(new Event("input"));
+    return true;
+  }
   $("#composer-text").addEventListener("keydown", (e) => {
     if (slashKey(e)) return;
+    if (e.key === "ArrowUp" || e.key === "ArrowDown") { recallKey(e, e.target); return; }
     // Enter sends only where enabled (desktop default); on touch it stays a newline. Ctrl/Cmd+Enter always force-sends.
     if (e.key === "Enter" && !e.isComposing && ((e.ctrlKey || e.metaKey) || (!e.shiftKey && enterSends()))) { e.preventDefault(); sendComposer(e.ctrlKey || e.metaKey); }
   });

@@ -3331,20 +3331,53 @@ fn api(sh: &Shared, method: &Method, segs: &[&str], body: &str, query: &str) -> 
     let j: Value = if body.trim().is_empty() { json!({}) } else { serde_json::from_str(body).map_err(|e| (400, format!("bad JSON: {e}")))? };
     let snap = || sh.snap.plock().clone();
     let q = |k: &str| query.split('&').filter_map(|kv| kv.split_once('=')).find(|(a, _)| *a == k).map(|(_, v)| percent_decode(v));
-    // a sleeping agent wakes for what has to reach it (reading its chat does not wake it)
-    if let (Method::Post, ["api", "agents", name, act @ ("send" | "answer" | "reopen")]) = (method, segs) {
-        let key = q("identity").or_else(|| j["identity"].as_str().map(String::from)).filter(|i| !i.is_empty()).unwrap_or_else(|| name.to_string());
-        if find(&sh.snap.plock().agents, name).is_none() {
-            if let Some(r) = crate::sleep::wake(sh, &key, act) {
-                let h = r.map_err(|e| (409, format!("could not wake {name}: {e}")))?;
-                refresh(sh);
-                if *act == "reopen" {
-                    return Ok((200, json!({"ok": true, "name": name, "handle": h, "woke": true})));
+    // a sleeping agent wakes for what has to reach it (reading its chat does not wake it);
+    // `noWake: true` refuses instead
+    let target = match (method, segs) {
+        (Method::Post, ["api", "agents", name, act @ ("send" | "answer" | "reopen")]) => Some((name.to_string(), *act)),
+        (Method::Post, ["api", "ask"]) => j["to"].as_str().filter(|t| !t.is_empty()).map(|t| (t.to_string(), "ask")),
+        _ => None,
+    };
+    if let Some((name, act)) = target {
+        let key = q("identity").or_else(|| j["identity"].as_str().map(String::from)).filter(|i| !i.is_empty()).unwrap_or_else(|| name.clone());
+        if find(&sh.snap.plock().agents, &name).is_none() {
+            if j["noWake"] == true && crate::sleep::Store::load().find(&key).is_some() {
+                return Err((409, format!("{name} is asleep; not woken (--no-wake). Wake it with: adash sleep wake {name}")));
+            }
+            match crate::sleep::wake(sh, &key, act) {
+                Some(r) => {
+                    let h = r.map_err(|e| (409, format!("could not wake {name}: {e}")))?;
+                    refresh(sh);
+                    if act == "reopen" {
+                        return Ok((200, json!({"ok": true, "name": name, "handle": h, "woke": true})));
+                    }
+                    // addressed by the handle it had: deliver to the new terminal
+                    if find(&sh.snap.plock().agents, &name).is_none() {
+                        if act == "ask" {
+                            let mut j2 = j.clone();
+                            j2["to"] = json!(h);
+                            return api(sh, method, segs, &j2.to_string(), query);
+                        }
+                        let mut s2: Vec<&str> = segs.to_vec();
+                        s2[2] = &h;
+                        return api(sh, method, &s2, body, query);
+                    }
                 }
+                None if act != "reopen" => {
+                    if let Some(hint) = crate::lifecycle::closed_hint(&key) {
+                        return Err((404, format!("unknown agent {name}: {hint}")));
+                    }
+                }
+                None => {}
             }
         }
     }
     match (method, segs) {
+        // GET /api/inputs?name= → {agent, all}: what you typed (composer ↑/↓)
+        (Method::Get, ["api", "inputs"]) => {
+            let id = q("name").and_then(|n| find(&snap().agents, &n).map(|a| a.identity.clone())).unwrap_or_default();
+            Ok((200, crate::inputs::recall(&id)))
+        }
         (Method::Get, ["api", "health"]) => {
             // adash's own memory (VmRSS / VmHWM peak) and what its caches hold
             let st = std::fs::read_to_string("/proc/self/status").unwrap_or_default();
@@ -4133,6 +4166,7 @@ fn api(sh: &Shared, method: &Method, segs: &[&str], body: &str, query: &str) -> 
                                     j["text"].as_str().unwrap_or(""),
                                     j["channel"].as_str().unwrap_or("dashboard-chat"),
                                 );
+                                crate::inputs::append(now_ms(), &a.identity, j["text"].as_str().unwrap_or(""));
                             }
                         }
                     }
@@ -4226,6 +4260,7 @@ fn api(sh: &Shared, method: &Method, segs: &[&str], body: &str, query: &str) -> 
                         if v["delivered"] == true {
                             if let Some(a) = find(&s.agents, t) {
                                 sh.history.plock().record_send(now_ms(), &a.identity, &text, "dashboard-broadcast");
+                                crate::inputs::append(now_ms(), &a.identity, &text);
                             }
                         }
                         json!({"name": t, "delivered": v["delivered"], "held": v["held"], "mode": v["mode"]})

@@ -14,6 +14,7 @@ mod fun;
 mod harness;
 mod history;
 mod i18n;
+mod inputs;
 mod launch;
 mod lifecycle;
 mod magi;
@@ -70,8 +71,8 @@ const USAGE: &str = "adash — agent dashboard (tmux backend)
   adash focus <NAME>                 show the agent's terminal
   adash sessions [query…] [--limit 20] [--json]   past sessions by title / name / project / first prompt (no query: most recent)
   adash reopen <NAME|session-file>   resume a closed or past session in a new terminal
-  adash tell <TARGET> \"text\" [--force]   untracked message (delivery gate; --force skips the input-box check and steers a working agent)
-  adash ask <TARGET> \"request\" [--file brief.md] [--from NAME] [--thread ID] [--wait [--timeout 30m]] [--magi-run ID --kind review|propose --mode accept|discuss|propose]
+  adash tell <TARGET> \"text\" [--force] [--no-wake]   untracked message (delivery gate; --force skips the input-box check and steers a working agent; a sleeping target is woken first unless --no-wake)
+  adash ask <TARGET> \"request\" [--file brief.md] [--from NAME] [--thread ID] [--wait [--timeout 30m]] [--magi-run ID --kind review|propose --mode accept|discuss|propose] [--no-wake]
   adash reply <THREAD> [--wait] [--timeout 30m]   print a thread's reply (marks it delivered; no terminal injection)
   adash threads [--json]
   adash thread register --from H --to NAME --marker M --brief F --kind review|propose [--mode m]   (peer_review/magi hook)
@@ -185,6 +186,11 @@ fn whoami_name(snap: &Snapshot) -> Option<String> {
     snap.agents.iter().find(|a| a.handle.as_deref() == Some(h.as_str())).map(|a| a.name.clone())
 }
 
+/// `key` names a sleeping agent (name, identity or the handle it had).
+fn asleep_target(key: &str) -> bool {
+    sleep::Store::load().find(key).is_some()
+}
+
 fn api_or<F: FnOnce() -> Res<Value>>(method: &str, path: &str, body: Value, direct: F) -> Res<Value> {
     if server_up() {
         let (code, v) = http(method, path, Some(&body))?;
@@ -276,11 +282,18 @@ fn cmd_ls(a: &Args) -> Res<()> {
     let tasks = tasks::view(&meta, false);
     let st = state::build(&snap, &meta, &threads, &tasks);
     if a.has("json") {
-        let v = if a.has("all") {
+        // sleeping agents: not running, but a tell / ask wakes them (`state: "asleep"`)
+        let asleep: Vec<Value> = sleep::Store::load()
+            .asleep
+            .iter()
+            .map(|(id, e)| json!({"name": e["name"], "handle": e["handle"], "identity": id, "project": e["project"], "agentType": e["agentType"], "model": e["model"], "state": "asleep", "sleptAt": e["sleptAt"]}))
+            .collect();
+        let mut v = if a.has("all") {
             st
         } else {
             json!({"generatedAt": st["generatedAt"], "priorityFormula": st["priorityFormula"], "queue": st["queue"], "agents": snap.agents.iter().filter(|x| x.needs_human).collect::<Vec<_>>(), "humanTasks": st["humanTasks"], "humanTasksStatus": st["humanTasksStatus"]})
         };
+        v["asleep"] = json!(asleep);
         println!("{}", serde_json::to_string_pretty(&v).unwrap());
         return Ok(());
     }
@@ -777,14 +790,20 @@ fn run() -> Res<()> {
             need(&a, 2)?;
             let (k, text) = (a.pos[0].clone(), a.pos[1..].join(" "));
             let force = a.has("force");
+            let no_wake = a.has("no-wake");
             // an agent's `tell` is not a human interaction; a plain shell is
             let from = collect_now().ok().and_then(|(_, s)| whoami_name(&s));
-            let v = api_or("POST", &format!("/api/agents/{k}/send"), json!({"text": text, "force": force, "from": from, "channel": "cli-tell"}), || {
+            let waking = !no_wake && server_up() && asleep_target(&k);
+            if waking {
+                eprint!("waking {k}… ");
+            }
+            let v = api_or("POST", &format!("/api/agents/{k}/send"), json!({"text": text, "force": force, "from": from, "channel": "cli-tell", "noWake": no_wake}), || {
                 let (_, s) = collect_now()?;
                 let v = server::op_send(&s, &k, &text, &[], force)?;
                 if v["delivered"] == true && from.is_none() {
                     if let Some(x) = s.agents.iter().find(|x| x.name == v["name"].as_str().unwrap_or("")) {
                         history::append_send(now_ms(), &x.identity, &text, "cli-tell");
+                        inputs::append(now_ms(), &x.identity, &text);
                     }
                 }
                 Ok(v)
@@ -813,7 +832,11 @@ fn run() -> Res<()> {
                 }
             };
             let opts = threads::ThreadOpts { magi_run: a.get("magi-run"), kind: a.get("kind"), mode: a.get("mode") };
-            let body = json!({"from": from, "to": to, "request": request, "thread": parent, "magiRun": opts.magi_run, "kind": opts.kind, "mode": opts.mode});
+            let no_wake = a.has("no-wake");
+            if !no_wake && server_up() && asleep_target(&to) {
+                eprint!("waking {to}… ");
+            }
+            let body = json!({"from": from, "to": to, "request": request, "thread": parent, "magiRun": opts.magi_run, "kind": opts.kind, "mode": opts.mode, "noWake": no_wake});
             let v = api_or("POST", "/api/ask", body, || {
                 let (_, s) = collect_now()?;
                 Ok(server::op_ask(&s, from.as_deref(), &to, &request, parent.as_deref(), &opts)?.summary())

@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Chat input: ↑ / ↓ bring back what you typed before (desktop and phone), like a shell: only with the caret on the first (↑) or last (↓) line, after the slash / `@` menu, and ↓ past the newest restores the half-written text. The list is what you typed to that agent (dashboard chat, broadcast, a shell's `adash tell`; not agent-to-agent messages or attachments), else what you typed to any agent; kept in `<state>/inputs.jsonl` (`GET /api/inputs?name=`).
+- Sleeping agents receive: `adash tell`, `adash ask`, `POST /api/agents/{name}/send` and `/api/ask` wake a sleeping target (by name, identity or the terminal handle it had) on its session, wait up to 120 s for its input box, then deliver (`waking BRIEF… sent to BRIEF`); `--no-wake` (`noWake: true`) refuses instead. A closed agent that is not asleep is still an error, now with the `adash reopen '<session>'` line. `adash ls --json` lists sleeping agents under `asleep` (`state: "asleep"`).
 - UI language: a first visit without a saved choice follows the browser's language (Korean → Korean, anything else → English); the language the dashboard last used is kept in `<state>/ui_lang`, so automatic retries after a service restart write `continue` / `계속 진행해` in it.
 - ClickUp status comments (`🙋 … waiting for you`, `⚠️ … error`, `🛑 … ended`) follow the dashboard's language.
 - README: queue order as the board uses it, `curl` required, source-build requirements, ClickUp comment disclosure and list setup, state folder on uninstall, Antigravity resume; `open.editorInTerminal` documented. Demo data: TRAINER runs omp; media retaken.

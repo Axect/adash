@@ -81,6 +81,13 @@ pub fn remember(a: &Agent, cwd: &str, args: &[String]) {
     let _ = crate::util::atomic_write(&store_path(), serde_json::to_string_pretty(&st).unwrap().as_bytes());
 }
 
+/// For a closed (not sleeping) agent named or identified by `key`: how to start it again.
+pub fn closed_hint(key: &str) -> Option<String> {
+    let st = load_store();
+    let (id, v) = st.as_object()?.iter().filter(|(id, v)| id.as_str() == key || v["name"] == key).max_by_key(|(_, v)| v["closedAt"].as_i64().unwrap_or(0))?;
+    Some(format!("it was closed, not asleep; start it again with: adash reopen {}", sq(v["sessionPath"].as_str().unwrap_or(id))))
+}
+
 /// When adash itself closed this session last (ms), if ever.
 pub fn closed_at(identity: &str) -> Option<i64> {
     load_store().get(identity).and_then(|v| v["closedAt"].as_i64())
