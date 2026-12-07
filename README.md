@@ -35,7 +35,7 @@ The demo needs neither tmux nor an installed agent; it reads nothing from your m
 
 ## The core loop
 
-1. **Queue.** My turn ranks the agents waiting on you: open questions, then provider errors, then unread answers whose prompt cache is estimated to expire within 2 minutes, then other unread answers, then agents you put on hold; within each group, board order. An agent whose subagents still work stays out of My turn. (`adash ls` and `/api/state` `queue` also hold your tasks and review threads, ordered by open question, ★ score, then wait time.)
+1. **Queue.** My turn ranks the agents waiting on you: open questions, then provider errors, then unread answers whose prompt cache is estimated to expire within 2 minutes, then other unread answers, then other waits (held agent-to-agent relays, deliveries blocked by a draft, approval or sign-in prompts); within each group, board order. Snoozed agents and agents whose subagents still work stay out of My turn. (`adash ls` and `/api/state` `queue` also hold your tasks and review threads, ordered by open question, ★ score, then wait time.)
 2. **Answer or retry in the browser.** Pick an option on the question card or type a reply; a provider error has a one-click retry.
 3. **Next.** `]` and `[` move to the next and previous agent in the queue; `e` marks an answer read.
 

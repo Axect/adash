@@ -52,7 +52,7 @@ Each adash sees only the agents in its own tmux server. With `[remote] peers`, t
 peers = [{ label = "laptop", socket = "~/.local/state/laptop-adash.sock" }]
 ```
 
-`socket` is a unix socket that takes one JSON line and answers one JSON line (`{"ok": true, "result": …}` or `{"ok": false, "error": "…"}`), for example one the laptop opens on the server with `ssh -R`, behind a small allowlisted relay that runs the laptop's own `adash` commands. adash sends `{"op":"ls"}` every `pollSecs` (5 s limit) and expects the agents as `adash ls --json --all` lists them; actions send `read`, `tell`, `answer` and `close` with the agent's terminal handle as `target`.
+`socket` is a unix socket that takes one JSON line and answers one JSON line (`{"ok": true, "result": …}` or `{"ok": false, "error": "…"}`), for example one the laptop opens on the server with `ssh -R`, behind a small allowlisted relay that runs the laptop's own `adash` commands. adash sends `{"op":"ls"}` every `pollSecs` (10 s limit; an online peer turns `error` after 3 failed rounds in a row) and expects the agents as `adash ls --json --all` lists them; actions send `read`, `tell`, `answer` and `close` with the agent's terminal handle as `target`.
 
 - The host's agents appear in their own group (`@laptop`), each with a host badge, keyed by host and handle (two hosts may use the same handle). `/api/state` carries them in `remote: {peers, agents}`, apart from `agents`: they never count in My turn and never reach notifications, sleep, close policies, ClickUp stages, analytics, the name registry or tmux on this host.
 - On a host's agent you can view its screen, send a message (a held message offers **Send anyway**, which sends with `force`), answer an open question and close it (`GET /api/remote/{label}/{handle}/screen`, `POST …/send {text, force}`, `POST …/answer` with the same body as a local answer, `POST …/close`). Rename, model, restart, sleep, snooze, magi, attachments and key input are not offered; the chat shows its last answer.
@@ -70,4 +70,4 @@ Edited from the dashboard:
 
 ## Data
 
-The data directory (Linux `~/.local/share/adash`, macOS `~/Library/Application Support/adash`) holds the analytics store, threads, uploads, reports and approved devices. `adash uninstall-service` never deletes it.
+The data directory (Linux `~/.local/share/adash`, macOS `~/Library/Application Support/adash`) holds the analytics store, threads, uploads, reports and approved devices. The state directory (Linux `~/.local/state/adash`, macOS `~/Library/Application Support/adash/state`) holds the agent registry, sleep state, task caches and the last UI language. `XDG_DATA_HOME` and `XDG_STATE_HOME` move them. `adash uninstall-service` never deletes either.
