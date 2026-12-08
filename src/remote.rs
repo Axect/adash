@@ -59,8 +59,10 @@ pub fn call(socket: &Path, req: &Value, timeout: Duration) -> Result<Value, Call
         _ => CallErr::Offline(e.to_string()),
     })?;
     let io = |e: std::io::Error| if gone(e.kind()) { CallErr::Offline(e.to_string()) } else { CallErr::Failed(e.to_string()) };
-    s.set_read_timeout(Some(timeout)).map_err(io)?;
-    s.set_write_timeout(Some(timeout)).map_err(io)?;
+    // macOS refuses SO_RCVTIMEO/SO_SNDTIMEO with EINVAL once the peer has already closed the socket
+    let opt = |e: std::io::Error| if e.kind() == K::InvalidInput { CallErr::Offline(format!("closed: {e}")) } else { io(e) };
+    s.set_read_timeout(Some(timeout)).map_err(opt)?;
+    s.set_write_timeout(Some(timeout)).map_err(opt)?;
     s.write_all(format!("{req}\n").as_bytes()).map_err(io)?;
     s.flush().map_err(io)?;
     let mut line = String::new();
