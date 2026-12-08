@@ -64,7 +64,7 @@ The demo needs neither tmux nor an installed agent; it reads nothing from your m
 | Analytics ingest | ✓ | ✓ | ✓ | ✓ |
 | Tested version | 18.13–19.4 | 2.1 | 0.16x | 1.4–1.5 |
 
-The retry message is `continue` while the dashboard is in English and `계속 진행해` while it is in Korean; `[retry] message` in `config.toml` sets your own. Limits are the provider's 5-hour and weekly windows in the top bar, read from `omp usage` when omp reports that provider, else from `claude -p /usage`, Codex's session files or `agy -p /usage` (none of these calls a model). `adash harnesses` lists the enabled harnesses and the tested versions. Session formats are not stable APIs: when a harness changes its format, the affected view falls back (for example, the chat shows the terminal screen) instead of failing.
+The retry message is `continue` while the dashboard is in English and `계속 진행해` while it is in Korean (before any browser visit, the system locale decides); `[retry] message` in `config.toml` sets your own. Limits are the provider's 5-hour and weekly windows in the top bar, read from `omp usage` when omp reports that provider, else from `claude -p /usage`, Codex's session files or `agy -p /usage` (none of these calls a model). `adash harnesses` lists the enabled harnesses and the tested versions. Session formats are not stable APIs: when a harness changes its format, the affected view falls back (for example, the chat shows the terminal screen) instead of failing.
 
 ## Quick start
 
@@ -143,7 +143,7 @@ adash binds to `127.0.0.1` and keeps its data on your machine. Its own network u
 | Platform | Status |
 |---|---|
 | Linux x86_64 / aarch64 | supported (systemd user services, `/proc`, `notify-send`); release binaries need glibc 2.28 or newer (Debian 10, Ubuntu 20.04, RHEL 8 and later) and no OpenSSL library |
-| macOS x86_64 / aarch64 | built and unit-tested in CI; not yet run on a real Mac (launchd, `sysctl`/`lsof`, `osascript`/`terminal-notifier`). Release binaries need no Homebrew libraries. Reports welcome |
+| macOS x86_64 / aarch64 | built and unit-tested in CI; not yet run on a real Mac (launchd, `sysctl`/`lsof`, `osascript`/`terminal-notifier`). Release binaries need macOS 11 or newer on Apple silicon, 10.12 on Intel, and no Homebrew libraries. Reports welcome |
 | Windows | not supported natively; WSL2 untested |
 
 ## Limitations
