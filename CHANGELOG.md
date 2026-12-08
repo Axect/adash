@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Remote peers on macOS: a peer that closes the socket before adash sets its timeouts counts as offline, not as an error (macOS answers EINVAL there).
+
 ## 0.5.2 — 2026-12-08
 
 - Prebuilt binaries run on older systems: Linux binaries are built against glibc 2.28 (Debian 10, Ubuntu 20.04, RHEL 8 and newer) and carry OpenSSL inside (feature `vendored-openssl`, on only in the release build, so `cargo install` needs the same as before); macOS binaries no longer need Homebrew's `openssl@3`. The release workflow checks the linkage (no libssl, newest GLIBC symbol 2.28, no Homebrew paths) and starts the x86_64 Linux binary in Debian 12, Ubuntu 22.04 and Rocky 9.
