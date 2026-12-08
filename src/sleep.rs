@@ -439,20 +439,20 @@ mod loop_tests {
     }
 
     // 2026-12-08: a peer review delivered on 11-20 (status delivered, phase external) woke
-    // KIAS-Fable every 30 minutes for weeks; only something to hand over wakes, and once
+    // REVIEWER every 30 minutes for weeks; only something to hand over wakes, and once
     #[test]
     fn only_undelivered_threads_wake_and_only_once() {
         let mut st = Store::default();
-        for n in ["KIAS-Fable", "REQ", "MICHIGAN"] {
+        for n in ["REVIEWER", "REQ", "TARGET"] {
             st.asleep.insert(format!("/s/{n}"), json!({"name": n}));
         }
         let threads = vec![
-            thread("T1", "KIAS-AI", "KIAS-Fable", "delivered", "external"),
+            thread("T1", "WRITER", "REVIEWER", "delivered", "external"),
             thread("T2", "REQ", "X", "answered", "relay"),
-            thread("T3", "POSTDC", "MICHIGAN", "queued", "request"),
+            thread("T3", "ASKER", "TARGET", "queued", "request"),
             thread("T4", "A", "B", "relayed", "done"),
         ];
-        assert_eq!(wake_targets(&threads, &st), vec![("REQ".to_string(), "T2".to_string()), ("MICHIGAN".to_string(), "T3".to_string())]);
+        assert_eq!(wake_targets(&threads, &st), vec![("REQ".to_string(), "T2".to_string()), ("TARGET".to_string(), "T3".to_string())]);
         st.woke_for.insert("T3".into(), 1);
         assert_eq!(wake_targets(&threads, &st), vec![("REQ".to_string(), "T2".to_string())]);
     }
