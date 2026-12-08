@@ -1,8 +1,10 @@
 name: Release
-# Builds binaries for a version tag. Runs only when a `v*` tag is pushed.
+# Builds binaries for a version tag (draft release) or by hand (workflow_dispatch: artifacts only).
+# Linux binaries target glibc 2.28 (cargo-zigbuild); OpenSSL is compiled in on every platform.
 on:
   push:
     tags: ["v*"]
+  workflow_dispatch:
 
 permissions:
   contents: write
@@ -27,12 +29,36 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: ${{ matrix.target }}
-      - name: OpenSSL (macOS, for the Web Push client)
-        if: runner.os == 'macOS'
+      - name: build (Linux, glibc 2.28)
+        if: runner.os == 'Linux'
         run: |
-          brew install openssl@3 pkg-config
-          echo "OPENSSL_DIR=$(brew --prefix openssl@3)" >> "$GITHUB_ENV"
-      - run: cargo build --release --locked --target ${{ matrix.target }}
+          pip install ziglang==0.13.0
+          cargo install cargo-zigbuild --locked
+          cargo zigbuild --release --locked --features vendored-openssl --target ${{ matrix.target }}.2.28
+      - name: build (macOS)
+        if: runner.os == 'macOS'
+        run: cargo build --release --locked --features vendored-openssl --target ${{ matrix.target }}
+      - name: check linkage
+        shell: bash
+        run: |
+          bin="target/${{ matrix.target }}/release/adash"
+          if [ "$RUNNER_OS" = Linux ]; then
+            ldd "$bin"
+            ! ldd "$bin" | grep -Eq 'libssl|libcrypto'
+            max=$(objdump -T "$bin" | grep -o 'GLIBC_[0-9.]*' | sed 's/GLIBC_//' | sort -V | tail -1)
+            echo "highest GLIBC symbol: $max"
+            [ "$(printf '%s\n2.28\n' "$max" | sort -V | tail -1)" = 2.28 ]
+          else
+            otool -L "$bin"
+            ! otool -L "$bin" | grep -Eq 'homebrew|/usr/local/opt|libssl|libcrypto'
+          fi
+          "$bin" --version
+      - name: run on older distributions
+        if: matrix.target == 'x86_64-unknown-linux-gnu'
+        run: |
+          for img in debian:12 ubuntu:22.04 rockylinux:9; do
+            docker run --rm -v "$PWD/target/${{ matrix.target }}/release:/w:ro" "$img" sh -c '/w/adash --version && (/w/adash demo --port 7999 & p=$!; sleep 3; kill -0 $p && echo "demo up on '"$img"'")'
+          done
       - name: package
         shell: bash
         run: |
@@ -48,6 +74,7 @@ jobs:
 
   release:
     needs: build
+    if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
     steps:
       - uses: actions/download-artifact@v4

@@ -4737,7 +4737,7 @@ html = `<dl class="kv"><dt>제목</dt><dd>${esc(a.title || "-")}</dd>
     const at = e.at || m.ts;
     return `<div class="m error-msg"><div class="em-head">${ICONS.err}<b>${esc(errLabel({ status }))}</b>${prov ? `<span class="muted small">${esc(prov)}</span>` : ""}<span class="spacer"></span><span class="muted small">${at ? esc(new Date(at).toLocaleString("ko-KR")) : ""}</span></div>
       <div class="em-body">${esc(msg)}</div>
-      <div class="em-act"><span class="muted small">제공자 API 오류로 멈췄습니다.</span><span class="spacer"></span><button class="primary" data-retry="${esc(ov.name)}" title="${esc(retryTip(agentBy(ov.name)))}">${esc(retryLabel(agentBy(ov.name)))}</button><button data-act="resume" title="입력창에 '계속 진행해'를 넣습니다. 보내기는 직접 누르세요.">이어서 진행</button></div></div>`;
+      <div class="em-act"><span class="muted small">제공자 API 오류로 멈췄습니다.</span><span class="spacer"></span><button class="primary" data-retry="${esc(ov.name)}" title="${esc(retryTip(agentBy(ov.name)))}">${esc(retryLabel(agentBy(ov.name)))}</button><button data-act="resume" title="${esc(contTip(agentBy(ov.name)))}">이어서 진행</button></div></div>`;
   }
   // Images a tool returned (the agent showed them): thumbnails in the chat, outside the folded tool
   // rows; a click opens the viewer. The bytes load lazily from the session file.
@@ -4746,6 +4746,9 @@ html = `<dl class="kv"><dt>제목</dt><dd>${esc(a.title || "-")}</dd>
     const imgs = (m.images || []).map((x) => [src(x), `${t_("도구가 보여 준 이미지")} ${x.i + 1}`]);
     return `<div class="m media md" title="${esc(tsTitle(m.ts))}">${thumbs(imgs)}</div>`;
   }
+  // Continue: the server's retry message ([retry] message, else the UI language)
+  const contMsg = (a) => a?.retry?.message || (window.ADASH_LANG === "en" ? "continue" : "계속 진행해");
+  const contTip = (a) => L2(`입력창에 '${contMsg(a)}'를 넣습니다. 보내기는 직접 누르세요.`, `Puts '${contMsg(a)}' in the input; you press Send.`);
   function userBubble(m) {
     const { body, paths, files, sizes } = splitAttachments(m.text, m.attachments);
     const ans = askAnswersOf(m);
@@ -5234,7 +5237,8 @@ html = `<dl class="kv"><dt>제목</dt><dd>${esc(a.title || "-")}</dd>
     else if (a === "restart-agent") restartAgent(b.dataset.name || name);
     else if (a === "resume") {
       const ta = $("#composer-text"), v = ta.value.replace(/\s+$/, "");
-      ta.value = v ? `${v}\n계속 진행해` : "계속 진행해";
+      const cm = contMsg(agentBy(ov.name));
+      ta.value = v ? `${v}\n${cm}` : cm;
       ta.focus(); ta.setSelectionRange(ta.value.length, ta.value.length);
     }
     else if (a === "m-new") openLaunch();

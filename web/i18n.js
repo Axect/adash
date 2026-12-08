@@ -105,8 +105,7 @@ window.adashPickLang = (saved, langs) => (saved === "en" || saved === "ko" ? sav
     "전달됨": "Delivered", "전달되지 않음": "Not delivered", "한 줄": "line", "붙여넣기": "paste", "파일": "file", "이미지": "image",
     "에이전트가 작업 중입니다": "The agent is working", "아직 보내지 않았습니다.": "Not sent yet.", "그래도 전송": "Send anyway", "취소": "Cancel",
     "입력창에 초안이 있을 수 있습니다": "There may be a draft in its input", "작업 중 ·": "Working ·", "중단": "Interrupt", "중단 요청 보냄": "Interrupt sent",
-    "진행 중인 작업을 중단(인터럽트)합니다. 계속할까요?": "This interrupts the current work. Continue?", "이어서 진행": "Continue", "계속 진행해": "Please continue",
-    "입력창에 '계속 진행해'를 넣습니다. 보내기는 직접 누르세요.": "Puts 'Please continue' in the input; you press Send.",
+    "진행 중인 작업을 중단(인터럽트)합니다. 계속할까요?": "This interrupts the current work. Continue?", "이어서 진행": "Continue",
     "내가 실행한 셸 명령": "Shell command I ran", "출력": "Output",
     // ----- decisions / drafts / magi / relays -----
     "모두 답하기": "Answer all", "항목이나 선택지를 누르면 입력창에 번호와 함께 채워집니다": "Click an item or option to fill it into the input with its number",

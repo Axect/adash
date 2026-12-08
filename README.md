@@ -24,10 +24,11 @@ adash puts every coding agent that needs you (an open question, a provider error
 
 ## Try it in 30 seconds
 
-Download a prebuilt Linux or macOS binary (x86_64, aarch64) from [Releases](https://github.com/Axect/adash/releases), unpack it and run the demo:
+Download the archive for your platform (Linux or macOS, x86_64 or aarch64) from [Releases](https://github.com/Axect/adash/releases), unpack it and run the demo:
 
 ```sh
-./adash demo                  # http://127.0.0.1:7879, built-in sample data with simulated activity
+tar xzf adash-v*-*.tar.gz
+./adash-v*/adash demo         # http://127.0.0.1:7879, built-in sample data with simulated activity
 cargo install adash --locked  # or build from source instead; compiles for a few minutes
 ```
 
@@ -141,8 +142,8 @@ adash binds to `127.0.0.1` and keeps its data on your machine. Its own network u
 
 | Platform | Status |
 |---|---|
-| Linux x86_64 / aarch64 | supported (systemd user services, `/proc`, `notify-send`) |
-| macOS x86_64 / aarch64 | built and unit-tested in CI; not yet run on a real Mac (launchd, `sysctl`/`lsof`, `osascript`/`terminal-notifier`). Reports welcome |
+| Linux x86_64 / aarch64 | supported (systemd user services, `/proc`, `notify-send`); release binaries need glibc 2.28 or newer (Debian 10, Ubuntu 20.04, RHEL 8 and later) and no OpenSSL library |
+| macOS x86_64 / aarch64 | built and unit-tested in CI; not yet run on a real Mac (launchd, `sysctl`/`lsof`, `osascript`/`terminal-notifier`). Release binaries need no Homebrew libraries. Reports welcome |
 | Windows | not supported natively; WSL2 untested |
 
 ## Limitations

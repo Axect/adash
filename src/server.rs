@@ -338,9 +338,9 @@ pub fn retry_message() -> String {
 /// `agent.retry` for the UI: button label and what it does.
 pub fn retry_info(agent_type: &str) -> Value {
     if retry_mode(agent_type) == "key" {
-        json!({"label": "F5 재시도", "how": "omp 의 F5(마지막 실패 턴 재시도)를 보냅니다"})
+        json!({"label": "F5 재시도", "how": "omp 의 F5(마지막 실패 턴 재시도)를 보냅니다", "message": retry_message()})
     } else {
-        json!({"label": format!("재시도 ({agent_type})"), "how": format!("{agent_type} 에는 재시도 키가 없어 '{}' 메시지를 보냅니다", retry_message())})
+        json!({"label": format!("재시도 ({agent_type})"), "how": format!("{agent_type} 에는 재시도 키가 없어 '{}' 메시지를 보냅니다", retry_message()), "message": retry_message()})
     }
 }
 
