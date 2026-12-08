@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.5.1 — 2026-12-08
 
 - `adash term new`: two launches in the same new project at once no longer fail with `duplicate session`; the later one opens a window in the session the first created.
 - Retry language before any browser visit follows the system locale (`LC_ALL` / `LC_MESSAGES` / `LANG`: Korean → `계속 진행해`, else `continue`).
