@@ -2700,26 +2700,32 @@ fn scan_sleep(sh: &Arc<Shared>, snap: &Snapshot) {
     let sh = sh.clone();
     std::thread::spawn(move || {
         let st = crate::sleep::Store::load();
-        let mut need: Vec<String> = vec![];
-        for t in
-            crate::threads::load_all().into_iter().filter(|t| !matches!(t.status.as_str(), "answered" | "done" | "failed" | "cancelled") || t.phase == "relay")
-        {
-            let who = if t.phase == "relay" { &t.from } else { &t.to };
-            if t.phase != "done" && st.find(who).is_some() {
-                need.push(who.clone());
-            }
-        }
+        // a thread wakes its agent once, and only to hand something over
+        let mut need: Vec<(String, Option<String>)> =
+            crate::sleep::wake_targets(&crate::threads::load_all(), &st).into_iter().map(|(n, t)| (n, Some(t))).collect();
         for r in crate::magi::RunState::load_all().into_iter().filter(|r| matches!(r.status.as_str(), "queued" | "held")) {
-            need.extend(r.targets.iter().chain([&r.source]).filter(|n| st.find(n).is_some()).cloned());
+            need.extend(r.targets.iter().chain([&r.source]).filter(|n| st.find(n).is_some()).map(|n| (n.clone(), None)));
         }
-        need.sort();
-        need.dedup();
-        for n in need {
-            if let Some(Err(e)) = crate::sleep::wake(&sh, &n, "thread") {
-                eprintln!("adash: wake {n}: {e}");
+        let mut done: std::collections::HashSet<String> = std::collections::HashSet::new();
+        for (n, thread) in need {
+            if !done.contains(&n) {
+                match crate::sleep::wake(&sh, &n, "thread") {
+                    Some(Err(e)) => eprintln!("adash: wake {n}: {e}"),
+                    _ => {
+                        done.insert(n.clone());
+                    }
+                }
+            }
+            if let Some(t) = thread {
+                crate::sleep::woke_for_thread(&t);
             }
         }
         crate::sleep::round(&sh, false);
+        for n in std::mem::take(&mut *crate::sleep::LOOP_WARN.plock()) {
+            let t = format!("{n} 을(를) 1시간 안에 세 번 재웠다 깨웠습니다. 하루 동안 재우지 않습니다");
+            crate::notify::send(&t, "", None);
+            notice(t, format!("{n} was put to sleep and woken three times within an hour; it stays awake for a day"));
+        }
         BUSY.store(false, std::sync::atomic::Ordering::SeqCst);
     });
 }

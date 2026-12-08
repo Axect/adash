@@ -20,6 +20,50 @@ pub struct Store {
     pub asleep: BTreeMap<String, Value>,
     /// identities that never sleep
     pub pinned: BTreeSet<String>,
+    /// identity → when it was last woken: its idle time counts from then
+    pub woken: BTreeMap<String, i64>,
+    /// thread id → when it woke its agent (a thread wakes an agent once)
+    pub woke_for: BTreeMap<String, i64>,
+    /// identity → recent sleep times (sleep/wake loop guard)
+    pub slept: BTreeMap<String, Vec<i64>>,
+}
+
+/// Sleeps within an hour that mark a sleep/wake loop: the agent is kept awake.
+const LOOP_SLEEPS: usize = 3;
+
+/// The agent was put to sleep `LOOP_SLEEPS` times within one hour during the last day: it stays
+/// awake for that day.
+fn looping(st: &Store, id: &str, now: i64) -> bool {
+    let v: Vec<i64> = st.slept.get(id).map(|v| v.iter().copied().filter(|&t| now - t < 86_400_000).collect()).unwrap_or_default();
+    v.windows(LOOP_SLEEPS).any(|w| w[LOOP_SLEEPS - 1] - w[0] < 3_600_000)
+}
+
+/// Sleeping agents a thread must reach now, with the thread: a queued request (its target) or a
+/// reply to relay (its requester). A delivered or detected exchange ("external") has nothing to
+/// hand over, and a thread wakes its agent only once.
+pub fn wake_targets(threads: &[crate::threads::Thread], st: &Store) -> Vec<(String, String)> {
+    let mut out = vec![];
+    for t in threads.iter().filter(|t| !st.woke_for.contains_key(&t.id)) {
+        let who = match (t.phase.as_str(), t.status.as_str()) {
+            ("relay", _) => &t.from,
+            ("request", "queued" | "held") => &t.to,
+            _ => continue,
+        };
+        if st.find(who).is_some() {
+            out.push((who.clone(), t.id.clone()));
+        }
+    }
+    out
+}
+
+/// Record that `thread` woke its agent.
+pub fn woke_for_thread(thread: &str) {
+    let _g = LOCK.plock();
+    let mut st = Store::load();
+    let now = now_ms();
+    st.woke_for.retain(|_, t| now - *t < 30 * 86_400_000);
+    st.woke_for.insert(thread.to_string(), now);
+    st.save();
 }
 
 fn path() -> PathBuf {
@@ -32,6 +76,8 @@ fn path() -> PathBuf {
 static LOCK: Mutex<()> = Mutex::new(());
 /// identities being woken now (the board says "깨우는 중…")
 pub static WAKING: LazyLock<Mutex<HashSet<String>>> = LazyLock::new(Default::default);
+/// Agents that just hit the sleep/wake loop guard (the server warns once per agent).
+pub static LOOP_WARN: LazyLock<Mutex<Vec<String>>> = LazyLock::new(Default::default);
 static LAST_ROUND: std::sync::atomic::AtomicI64 = std::sync::atomic::AtomicI64::new(0);
 
 impl Store {
@@ -84,8 +130,12 @@ fn blocker(a: &Agent, now: i64, after_ms: i64, st: &Store, busy: &HashSet<String
     if !matches!(a.state.as_str(), "done" | "idle") {
         return Some("state");
     }
-    if now - a.state_since < after_ms {
+    // idle since the later of its last state change and its last wake
+    if now - a.state_since.max(st.woken.get(&a.identity).copied().unwrap_or(0)) < after_ms {
         return Some("recent");
+    }
+    if looping(st, &a.identity, now) {
+        return Some("loop");
     }
     if a.handle.is_none() || a.session_path.as_ref().is_none_or(|p| !p.exists()) {
         return Some("not_reopenable");
@@ -222,6 +272,13 @@ fn put_to_sleep(sh: &crate::server::Shared, a: &Agent) -> Value {
                 json!({"name": cur.name, "handle": cur.handle, "project": cur.project, "agentType": cur.agent_type, "model": cur.model, "sessionPath": cur.session_path,
                        "idleSince": cur.state_since, "sleptAt": now_ms()}),
             );
+            let now = now_ms();
+            let times = st.slept.entry(cur.identity.clone()).or_default();
+            times.retain(|&t| now - t < 86_400_000);
+            times.push(now);
+            if looping(&st, &cur.identity, now) {
+                LOOP_WARN.plock().push(cur.name.clone());
+            }
             st.save();
             log("sleep", &cur.name, json!({"identity": cur.identity, "idleSince": cur.state_since, "close": v}));
             json!({"name": cur.name, "ok": true})
@@ -272,6 +329,7 @@ pub fn wake(sh: &crate::server::Shared, key: &str, why: &str) -> Option<Result<S
         let _g = LOCK.plock();
         let mut st = Store::load();
         st.asleep.remove(&id);
+        st.woken.insert(id.clone(), now_ms());
         st.save();
     }
     log("wake", e["name"].as_str().unwrap_or(key), json!({"identity": id, "why": why, "ok": r.is_ok(), "error": r.as_ref().err()}));
@@ -295,7 +353,9 @@ pub fn view() -> Value {
         })
         .collect();
     let cfg = &crate::config::get().sleep;
-    json!({"asleep": list, "pinned": st.pinned, "enabled": cfg.enabled, "afterHours": cfg.after_hours})
+    let now = now_ms();
+    let looping: Vec<&String> = st.slept.keys().filter(|id| looping(&st, id, now)).collect();
+    json!({"asleep": list, "pinned": st.pinned, "looping": looping, "enabled": cfg.enabled, "afterHours": cfg.after_hours})
 }
 
 /// Live agents with a resumable session as last seen: (agent, cwd, argv). Agents that leave
@@ -367,6 +427,50 @@ pub fn prune(snap: &Snapshot) {
     st.asleep.retain(|id, e| keep_asleep(id, e, snap.at, &live, &waking));
     if st.asleep.len() != before {
         st.save();
+    }
+}
+
+#[cfg(test)]
+mod loop_tests {
+    use super::*;
+
+    fn thread(id: &str, from: &str, to: &str, status: &str, phase: &str) -> crate::threads::Thread {
+        serde_json::from_value(json!({"id": id, "from": from, "to": to, "status": status, "phase": phase, "createdAt": 0, "hops": 0})).unwrap()
+    }
+
+    // 2026-12-08: a peer review delivered on 11-20 (status delivered, phase external) woke
+    // KIAS-Fable every 30 minutes for weeks; only something to hand over wakes, and once
+    #[test]
+    fn only_undelivered_threads_wake_and_only_once() {
+        let mut st = Store::default();
+        for n in ["KIAS-Fable", "REQ", "MICHIGAN"] {
+            st.asleep.insert(format!("/s/{n}"), json!({"name": n}));
+        }
+        let threads = vec![
+            thread("T1", "KIAS-AI", "KIAS-Fable", "delivered", "external"),
+            thread("T2", "REQ", "X", "answered", "relay"),
+            thread("T3", "POSTDC", "MICHIGAN", "queued", "request"),
+            thread("T4", "A", "B", "relayed", "done"),
+        ];
+        assert_eq!(wake_targets(&threads, &st), vec![("REQ".to_string(), "T2".to_string()), ("MICHIGAN".to_string(), "T3".to_string())]);
+        st.woke_for.insert("T3".into(), 1);
+        assert_eq!(wake_targets(&threads, &st), vec![("REQ".to_string(), "T2".to_string())]);
+    }
+
+    #[test]
+    fn a_wake_restarts_the_idle_clock_and_three_sleeps_an_hour_stop_sleeping() {
+        let now = 100 * 86_400_000;
+        let a = Agent { identity: "/s/a".into(), state: "idle".into(), state_since: now - 30 * 86_400_000, ..Default::default() };
+        let (busy, w) = (HashSet::new(), HashSet::new());
+        let mut st = Store::default();
+        st.woken.insert("/s/a".into(), now - 60_000);
+        assert_eq!(blocker(&a, now, 24 * 3_600_000, &st, &busy, &w), Some("recent"));
+        st.woken.clear();
+        st.slept.insert("/s/a".into(), vec![now - 3_000_000, now - 1_800_000, now - 60_000]);
+        assert_eq!(blocker(&a, now, 24 * 3_600_000, &st, &busy, &w), Some("loop"));
+        // spread over more than an hour: no loop
+        st.slept.insert("/s/a".into(), vec![now - 9_000_000, now - 5_000_000, now - 60_000]);
+        assert!(!looping(&st, "/s/a", now));
     }
 }
 
