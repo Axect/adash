@@ -335,10 +335,10 @@
    "ambiguous": false,
    "ask": null,
    "lastError": {
-    "status": 403,
-    "message": "permission_error: Your organization has been disabled for this model. (request_id: req_demo…)",
-    "provider": "anthropic",
-    "model": "claude-opus-5-5",
+    "status": 429,
+    "message": "RESOURCE_EXHAUSTED: The model is overloaded. Please try again later.",
+    "provider": "google",
+    "model": "gemini-4-argon",
     "at": 1793152260000
    },
    "retry": {

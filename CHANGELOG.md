@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- `adash term new`: two launches in the same new project at once no longer fail with `duplicate session`; the later one opens a window in the session the first created.
+- Retry language before any browser visit follows the system locale (`LC_ALL` / `LC_MESSAGES` / `LANG`: Korean → `계속 진행해`, else `continue`).
+- README: board alt text, Retry vs Continue, the approval screens in the last My turn group, prebuilt binary first in Try it, Morgen description link disclosed; demo data's SCOUT error is a retryable 429 from its own provider; media retaken; unused media removed.
 - Chat input: ↑ / ↓ bring back what you typed before (desktop and phone), like a shell: only with the caret on the first (↑) or last (↓) line, after the slash / `@` menu, and ↓ past the newest restores the half-written text. The list is what you typed to that agent (dashboard chat, broadcast, a shell's `adash tell`; not agent-to-agent messages or attachments), else what you typed to any agent; kept in `<state>/inputs.jsonl` (`GET /api/inputs?name=`).
 - Sleeping agents receive: `adash tell`, `adash ask`, `POST /api/agents/{name}/send` and `/api/ask` wake a sleeping target (by name, identity or the terminal handle it had) on its session, wait up to 120 s for its input box, then deliver (`waking BRIEF… sent to BRIEF`); `--no-wake` (`noWake: true`) refuses instead. A closed agent that is not asleep is still an error, now with the `adash reopen '<session>'` line. `adash ls --json` lists sleeping agents under `asleep` (`state: "asleep"`).
 - UI language: a first visit without a saved choice follows the browser's language (Korean → Korean, anything else → English); the language the dashboard last used is kept in `<state>/ui_lang`, so automatic retries after a service restart write `continue` / `계속 진행해` in it.

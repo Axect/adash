@@ -24,22 +24,24 @@ adash puts every coding agent that needs you (an open question, a provider error
 
 ## Try it in 30 seconds
 
-For the quickest demo, download a prebuilt Linux or macOS binary (x86_64, aarch64) from [Releases](https://github.com/Axect/adash/releases) and run `adash demo`. To build from source, use Rust 1.87 or newer, a C toolchain and OpenSSL development files discoverable by the build (typically through `pkg-config`):
+Download a prebuilt Linux or macOS binary (x86_64, aarch64) from [Releases](https://github.com/Axect/adash/releases), unpack it and run the demo:
 
 ```sh
-cargo install adash --locked
-adash demo            # http://127.0.0.1:7879, built-in sample data with simulated activity
+./adash demo                  # http://127.0.0.1:7879, built-in sample data with simulated activity
+cargo install adash --locked  # or build from source instead; compiles for a few minutes
 ```
+
+Building from source needs Rust 1.87 or newer, a C toolchain and OpenSSL development files discoverable by the build (typically through `pkg-config`).
 
 The demo needs neither tmux nor an installed agent; it reads nothing from your machine and sends nothing anywhere.
 
 ## The core loop
 
-1. **Queue.** My turn ranks the agents waiting on you: open questions, then provider errors, then unread answers whose prompt cache is estimated to expire within 2 minutes, then other unread answers, then other waits (held agent-to-agent relays, deliveries blocked by a draft, approval or sign-in prompts); within each group, board order. Snoozed agents and agents whose subagents still work stay out of My turn. (`adash ls` and `/api/state` `queue` also hold your tasks and review threads, ordered by open question, ★ score, then wait time.)
-2. **Answer or retry in the browser.** Pick an option on the question card or type a reply; a provider error has a one-click retry.
+1. **Queue.** My turn ranks the agents waiting on you: open questions, then provider errors, then unread answers whose prompt cache is estimated to expire within 2 minutes, then other unread answers, then other waits (held agent-to-agent relays, deliveries blocked by a draft, a harness's own approval or sign-in screen that you answer in its terminal; an `ask` permission request is a question and comes first); within each group, board order. Snoozed agents and agents whose subagents still work stay out of My turn. (`adash ls` and `/api/state` `queue` also hold your tasks and review threads, ordered by open question, ★ score, then wait time.)
+2. **Answer or retry in the browser.** Pick an option on the question card or type a reply; a provider error has a one-click **Retry** (omp's F5, the retry message for the other harnesses); **Continue** only puts the retry message in the input box for you to edit and send.
 3. **Next.** `]` and `[` move to the next and previous agent in the queue; `e` marks an answer read.
 
-![The board with questions and errors at the top](docs/media/board-light-1600.png)
+![The board: agents grouped by project, a 24-hour timeline, and each agent's current state](docs/media/board-light-1600.png)
 
 *The board: agents by project on the left, what each did over the last 24 hours in the middle, its current state on the right.*
 
@@ -121,7 +123,7 @@ See [docs/configuration.md](docs/configuration.md) for every setting.
 
 ## Privacy
 
-adash binds to `127.0.0.1` and keeps its data on your machine. Its own network use is limited to provider reachability checks (HEAD/GET to provider API hosts, no credentials), usage queries run through your installed harnesses, the Morgen or ClickUp task API when **My tasks** uses one (your API key or token, sent only to `api.morgen.so` / `api.clickup.com`; with ClickUp, an attached agent's host, terminal handle and, when it finishes a turn or hits an error, up to 1,500 characters of its last message or error text are posted as task comments that anyone who can read the task sees), and, if you set it up, phone access through `tailscale serve` with Web Push to approved phones. It types only into agents in its own tmux server: when you send something, when a thread between agents you started delivers, and through the defaults above. Your agents keep their own network behavior. See [docs/security.md](docs/security.md).
+adash binds to `127.0.0.1` and keeps its data on your machine. Its own network use is limited to provider reachability checks (HEAD/GET to provider API hosts, no credentials), usage queries run through your installed harnesses, the Morgen or ClickUp task API when **My tasks** uses one (your API key or token, sent only to `api.morgen.so` / `api.clickup.com`; with Morgen, an attached agent's host and terminal handle are written into the task description; with ClickUp, an attached agent's host, terminal handle and, when it finishes a turn or hits an error, up to 1,500 characters of its last message or error text are posted as task comments that anyone who can read the task sees), and, if you set it up, phone access through `tailscale serve` with Web Push to approved phones. It types only into agents in its own tmux server: when you send something, when a thread between agents you started delivers, and through the defaults above. Your agents keep their own network behavior. See [docs/security.md](docs/security.md).
 
 ## More
 

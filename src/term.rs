@@ -263,18 +263,26 @@ pub fn create(cwd: &Path, project: &str, title: &str, command: Option<&str>, han
     let name = if title.trim().is_empty() { "shell" } else { title.trim() };
     let has = tmux(&["has-session", "-t", &format!("={sess}")]).is_ok();
     let tsess = format!("={sess}:");
-    let pane = if has {
+    let window = || {
         let mut a = vec!["new-window", "-d", "-P", "-F", "#{pane_id}", "-t", &tsess, "-n", name, "-c", &cwd_s, "-e", &env];
         if silence {
             a.extend(["-e", omp_env.as_str()]);
         }
-        tmux(&a)?
+        tmux(&a)
+    };
+    let pane = if has {
+        window()?
     } else {
         let mut a = vec!["new-session", "-d", "-P", "-F", "#{pane_id}", "-s", &sess, "-n", name, "-c", &cwd_s, "-e", &env];
         if silence {
             a.extend(["-e", omp_env.as_str()]);
         }
-        tmux(&a)?
+        match tmux(&a) {
+            Ok(p) => p,
+            // another `term new` for the same project created the session a moment ago
+            Err(e) if duplicate_session(&e) => window()?,
+            Err(e) => return Err(e),
+        }
     };
     let pane = pane.trim().to_string();
     tmux(&["set-option", "-p", "-t", &pane, "@adash_handle", &h])?;
@@ -285,6 +293,10 @@ pub fn create(cwd: &Path, project: &str, title: &str, command: Option<&str>, han
         type_line(&pane, &c)?;
     }
     Ok(h)
+}
+
+fn duplicate_session(err: &str) -> bool {
+    err.contains("duplicate session")
 }
 
 /// Close a terminal (kills what runs in it).

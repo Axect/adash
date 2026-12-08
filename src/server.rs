@@ -301,9 +301,17 @@ fn ui_lang_file(dir: &std::path::Path) -> std::path::PathBuf {
     dir.join("ui_lang")
 }
 
-/// The UI language saved in `dir` (English when the file says `en`).
+/// The UI language saved in `dir` (English when the file says `en`); none saved: the system
+/// locale (Korean → Korean, else English).
 fn load_ui_lang(dir: &std::path::Path) -> bool {
-    std::fs::read_to_string(ui_lang_file(dir)).is_ok_and(|s| s.trim() == "en")
+    match std::fs::read_to_string(ui_lang_file(dir)) {
+        Ok(s) => s.trim() == "en",
+        Err(_) => !locale_is_ko(["LC_ALL", "LC_MESSAGES", "LANG"].iter().find_map(|k| std::env::var(k).ok().filter(|v| !v.is_empty())).as_deref()),
+    }
+}
+
+fn locale_is_ko(l: Option<&str>) -> bool {
+    l.is_some_and(|l| l.starts_with("ko"))
 }
 
 /// Record the UI language a browser uses; the file is written only when it changes.
@@ -4597,7 +4605,7 @@ mod retry_tests {
     #[test]
     fn ui_language_survives_a_restart() {
         let d = std::env::temp_dir().join(format!("adash-uilang-{}", std::process::id()));
-        assert!(!super::load_ui_lang(&d), "no file: Korean");
+        assert!(super::locale_is_ko(Some("ko_KR.UTF-8")) && !super::locale_is_ko(Some("en_US.UTF-8")) && !super::locale_is_ko(None));
         let flag = std::sync::atomic::AtomicBool::new(false);
         super::note_ui_lang(&d, &flag, true);
         assert!(super::load_ui_lang(&d));

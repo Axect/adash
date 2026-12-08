@@ -4930,26 +4930,20 @@
 "text": "Fix the figure axis labels"
 },
 {
-"ts": 1793152777000,
+"ts": 1793140000000,
 "kind": "human",
 "text": "Read the brief and start",
 "askAnswer": [
 {
-"question": "Which channels should I retrain?",
+"question": "Which calibration should I use?",
 "picked": [
-"Band A",
-"Band B"
+"v3"
 ]
-},
-{
-"question": "W&B project name?",
-"picked": [],
-"text": "retrain-v2"
 }
 ]
 }
 ],
-"lastHumanAt": 1793152777000
+"lastHumanAt": 1793140000000
 },
 {
 "name": "MODELER",
