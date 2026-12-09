@@ -31,9 +31,17 @@ pub struct Probe {
     pub since: i64,
 }
 
+/// A state a provider must hold before it counts (a flap shorter than this is not shown or
+/// acted on).
+pub const HOLD_MS: i64 = 30_000;
+
 #[derive(Default)]
 pub struct Net {
     pub probes: HashMap<String, Probe>,
+    /// provider → (state seen, first seen) while it differs from the shown state
+    pub pending: HashMap<String, (&'static str, i64)>,
+    /// provider → times its shown state changed (the last hour)
+    pub flips: HashMap<String, Vec<i64>>,
     pub since: i64,
     /// test-only: provider → URL override (unroutable address); notifications/retries off
     pub test_override: HashMap<String, String>,
@@ -99,11 +107,31 @@ fn probe_one(provider: &str, url: &str, env: &[(String, String)]) -> Probe {
 /// (provider, old state, new state, when it left "ok" before this round; 0 if it was ok)
 pub type Change = (String, &'static str, &'static str, i64);
 
-/// Merge a round of probes; returns the state changes (first round: none).
+/// Merge a round of probes; returns the state changes (first round: none). A new state counts
+/// only once it has held for `HOLD_MS`; until then the provider keeps its shown state (its
+/// latency, error and check time are updated).
 pub fn apply(net: &mut Net, round: Vec<Probe>) -> Vec<Change> {
     let mut changes = vec![];
     for mut p in round {
         let prev = net.probes.get(&p.provider).cloned();
+        if let Some(o) = &prev {
+            if o.state != p.state {
+                let first = match net.pending.get(&p.provider) {
+                    Some((s, t)) if *s == p.state => *t,
+                    _ => p.checked_at,
+                };
+                if p.checked_at - first < HOLD_MS {
+                    net.pending.insert(p.provider.clone(), (p.state, first));
+                    let mut keep = o.clone();
+                    keep.checked_at = p.checked_at;
+                    net.probes.insert(p.provider.clone(), keep);
+                    continue;
+                }
+                // it held: count it from when it was first seen
+                p.checked_at = first.max(o.checked_at.min(first));
+            }
+        }
+        net.pending.remove(&p.provider);
         p.since = match (&prev, p.state) {
             (_, "ok") => 0,
             (Some(o), _) if o.state != "ok" => o.since,
@@ -112,6 +140,9 @@ pub fn apply(net: &mut Net, round: Vec<Probe>) -> Vec<Change> {
         if let Some(o) = &prev {
             if o.state != p.state {
                 changes.push((p.provider.clone(), o.state, p.state, o.since));
+                let f = net.flips.entry(p.provider.clone()).or_default();
+                f.retain(|t| p.checked_at - t < 3_600_000);
+                f.push(p.checked_at);
             }
         }
         net.probes.insert(p.provider.clone(), p);
@@ -164,7 +195,11 @@ pub fn view() -> Value {
     json!({
         "state": overall(&n),
         "since": (n.since > 0).then_some(n.since),
-        "providers": ps.iter().map(|p| json!({"provider": p.provider, "state": p.state, "latencyMs": p.latency_ms, "checkedAt": p.checked_at, "error": p.error, "since": (p.since > 0).then_some(p.since)})).collect::<Vec<_>>(),
+        "providers": ps.iter().map(|p| {
+            let now = now_ms();
+            let flips = n.flips.get(&p.provider).map_or(0, |f| f.iter().filter(|t| now - **t < 3_600_000).count());
+            json!({"provider": p.provider, "state": p.state, "latencyMs": p.latency_ms, "checkedAt": p.checked_at, "error": p.error, "since": (p.since > 0).then_some(p.since), "changesLastHour": flips})
+        }).collect::<Vec<_>>(),
         "test": !n.test_override.is_empty(),
     })
 }
@@ -237,9 +272,11 @@ pub fn network_class(status: Option<i64>, message: &str) -> bool {
         .any(|k| m.contains(k))
 }
 
-/// Next probe interval: 10 s while anything is down/blocked, else 30 s.
+/// Next probe interval: 10 s while anything is down/blocked or a change is being confirmed,
+/// else 30 s.
 pub fn interval_s() -> u64 {
-    if overall(&NET.plock()) == "ok" {
+    let n = NET.plock();
+    if overall(&n) == "ok" && n.pending.is_empty() {
         30
     } else {
         10
@@ -276,17 +313,39 @@ mod tests {
     #[test]
     fn transitions_and_overall_state() {
         let mut n = Net::default();
+        let h = HOLD_MS;
         assert!(apply(&mut n, vec![probe("anthropic", "ok", 1), probe("openai", "ok", 1)]).is_empty());
-        let ch = apply(&mut n, vec![probe("anthropic", "ok", 2), probe("openai", "blocked", 2)]);
+        assert!(apply(&mut n, vec![probe("anthropic", "ok", 2), probe("openai", "blocked", 2)]).is_empty());
+        let ch = apply(&mut n, vec![probe("anthropic", "ok", 2 + h), probe("openai", "blocked", 2 + h)]);
         assert_eq!(ch, vec![("openai".to_string(), "ok", "blocked", 0)]);
         assert_eq!(overall(&n), "partial");
         assert_eq!(n.probes["openai"].since, 2);
-        apply(&mut n, vec![probe("anthropic", "down", 3), probe("openai", "down", 3)]);
+        apply(&mut n, vec![probe("anthropic", "down", 3 * h), probe("openai", "down", 3 * h)]);
+        apply(&mut n, vec![probe("anthropic", "down", 4 * h), probe("openai", "down", 4 * h)]);
         assert_eq!((overall(&n), n.probes["openai"].since), ("down", 2), "since stays at the first failure");
-        let ch = apply(&mut n, vec![probe("anthropic", "ok", 4), probe("openai", "ok", 4)]);
+        apply(&mut n, vec![probe("anthropic", "ok", 5 * h), probe("openai", "ok", 5 * h)]);
+        let ch = apply(&mut n, vec![probe("anthropic", "ok", 6 * h), probe("openai", "ok", 6 * h)]);
         assert_eq!(ch.len(), 2);
         assert!(ch.contains(&("openai".to_string(), "down", "ok", 2)), "recovery carries when it went down");
         assert_eq!((overall(&n), n.since), ("ok", 0));
+    }
+
+    // 2026-12-09: ~2,000 state changes in 30 days, most shorter than one probe; a state counts
+    // after it held 30 s
+    #[test]
+    fn short_flaps_do_not_count() {
+        let mut n = Net::default();
+        apply(&mut n, vec![probe("anthropic", "ok", 0)]);
+        assert!(apply(&mut n, vec![probe("anthropic", "down", 30_000)]).is_empty());
+        assert_eq!(n.probes["anthropic"].state, "ok", "shown state unchanged while unconfirmed");
+        assert!(apply(&mut n, vec![probe("anthropic", "ok", 40_000)]).is_empty(), "back before the hold: no change at all");
+        assert!(n.pending.is_empty());
+        assert!(apply(&mut n, vec![probe("anthropic", "down", 50_000)]).is_empty());
+        assert!(apply(&mut n, vec![probe("anthropic", "down", 60_000)]).is_empty());
+        let ch = apply(&mut n, vec![probe("anthropic", "down", 80_000)]);
+        assert_eq!(ch, vec![("anthropic".to_string(), "ok", "down", 0)]);
+        assert_eq!(n.probes["anthropic"].since, 50_000, "down since it was first seen");
+        assert_eq!(n.flips["anthropic"].len(), 1);
     }
 
     #[test]

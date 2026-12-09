@@ -75,7 +75,11 @@ fn on_network_changes(sh: &Shared, changes: &[crate::network::Change], test_roun
     let lost: Vec<&str> = changes.iter().filter(|c| c.2 != "ok").map(|c| crate::network::display(&c.0)).collect();
     if !lost.is_empty() {
         let all: Vec<&str> = crate::network::NET.plock().probes.values().filter(|p| p.state != "ok").map(|p| crate::network::display(&p.provider)).collect();
-        crate::notify::send(&format!("네트워크 끊김: {} 접속 불가 (VPN 확인)", all.join("·")), "자동 전송은 접속이 돌아올 때까지 보류합니다.", None);
+        crate::notify::send(
+            &format!("네트워크 끊김: {} 접속 불가 (VPN 확인)", all.join("·")),
+            "이 제공자를 쓰는 에이전트의 자동 전송만 접속이 돌아올 때까지 보류합니다.",
+            None,
+        );
     }
     let back: Vec<(String, i64)> = changes.iter().filter(|c| c.2 == "ok" && c.1 != "ok").map(|c| (c.0.clone(), c.3)).collect();
     if back.is_empty() {

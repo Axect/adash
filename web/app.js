@@ -1012,8 +1012,8 @@
   }
   function netDetails() {
     const n = state?.network || {};
-    const rows = (n.providers || []).map((p) => `<tr><td>${esc(provLabel(p.provider))}</td><td class="ns-${esc(p.state)}">${esc(NET_KO[p.state] || p.state)}</td><td>${p.latencyMs != null ? `${p.latencyMs}ms` : "–"}</td><td>${p.checkedAt ? hhmm(p.checkedAt) : "–"}</td><td class="muted small">${esc(String(p.error || ""))}</td></tr>`).join("");
-    dialog(`<h3>네트워크 상태</h3><p class="muted small">${n.since ? `${new Date(n.since).toLocaleString("ko-KR")}부터 · ` : ""}접속할 수 없는 제공자의 에이전트에는 자동 전송(답변 전달·magi·이름 요청·자동 재시도)을 보내지 않고 대기합니다.</p><table class="net-tbl"><thead><tr><th>제공자</th><th>상태</th><th>지연</th><th>확인 시각</th><th>오류</th></tr></thead><tbody>${rows || `<tr><td colspan="5" class="muted">정보 없음</td></tr>`}</tbody></table>`, "지금 다시 확인", async () => {
+    const rows = (n.providers || []).map((p) => `<tr><td>${esc(provLabel(p.provider))}</td><td class="ns-${esc(p.state)}">${esc(NET_KO[p.state] || p.state)}</td><td>${p.latencyMs != null ? `${p.latencyMs}ms` : "–"}</td><td>${p.checkedAt ? hhmm(p.checkedAt) : "–"}</td><td class="muted small">${esc(String(p.error || ""))}${p.changesLastHour > 1 ? ` <span class="ns-flap">${esc(L2(`1시간에 ${p.changesLastHour}번 바뀜`, `${p.changesLastHour} changes in the last hour`))}</span>` : ""}</td></tr>`).join("");
+    dialog(`<h3>네트워크 상태</h3><p class="muted small">${n.since ? `${new Date(n.since).toLocaleString("ko-KR")}부터 · ` : ""}접속할 수 없는 제공자의 에이전트에만 자동 전송(답변 전달·magi·이름 요청·자동 재시도)을 보내지 않고 대기합니다. 30초 넘게 이어진 변화만 반영합니다.</p><table class="net-tbl"><thead><tr><th>제공자</th><th>상태</th><th>지연</th><th>확인 시각</th><th>오류</th></tr></thead><tbody>${rows || `<tr><td colspan="5" class="muted">정보 없음</td></tr>`}</tbody></table>`, "지금 다시 확인", async () => {
       try { await api("POST", "/api/network/check", {}, { quiet: true }); toast("다시 확인했습니다", 2000); } catch (e) { toast(`확인 실패: ${e.message}`); }
       if (!FIXTURE) refresh(); else render();
     });
