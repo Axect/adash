@@ -23,6 +23,16 @@ pub struct Pending {
     /// the target has been seen working since the send
     #[serde(default)]
     pub seen_working: bool,
+    /// hash of the target's last answer when the message was sent: that answer is never the report
+    #[serde(default)]
+    pub baseline: u64,
+}
+
+pub fn answer_hash(text: &str) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    text.trim().hash(&mut h);
+    h.finish()
 }
 
 fn path() -> PathBuf {
@@ -76,9 +86,12 @@ pub fn due(p: &mut Pending, target: Option<&Agent>, now: i64) -> Option<bool> {
         p.seen_working = true;
         return None;
     }
-    // the turn the message started has ended: a state entered after the send, after work
-    let ended = matches!(a.state.as_str(), "done" | "idle" | "asking" | "error") && a.state_since > p.sent_at && (p.seen_working || a.state != "idle");
-    ended.then_some(true)
+    // only the turn the message started: the target worked after the send and has stopped since,
+    // with an answer other than the one it had when the message was sent (2026-12-09: the old
+    // answer went back as "(asking)" before the message was read)
+    let ended = matches!(a.state.as_str(), "done" | "idle" | "asking" | "error") && a.state_since > p.sent_at && p.seen_working;
+    let new_answer = answer_hash(&a.last_message) != p.baseline || a.state != "done" && a.state != "idle";
+    (ended && new_answer).then_some(true)
 }
 
 /// One pass (background round): deliver the reports whose turn ended. `send` delivers a text
@@ -112,18 +125,39 @@ mod tests {
 
     #[test]
     fn the_report_waits_for_the_turn_the_message_started() {
-        let mut p = Pending { identity: "/s/w".into(), target: "WORKER".into(), to: "LEAD".into(), sent_at: 1000, seen_working: false };
+        let mut p =
+            Pending { identity: "/s/w".into(), target: "WORKER".into(), to: "LEAD".into(), sent_at: 1000, seen_working: false, baseline: answer_hash("old") };
         // still showing the old answer: wait
         assert_eq!(due(&mut p, Some(&agent("done", 500, "old")), 2000), None);
         assert_eq!(due(&mut p, Some(&agent("working", 1500, "")), 2000), None);
         assert!(p.seen_working);
         assert_eq!(due(&mut p, Some(&agent("done", 3000, "new")), 4000), Some(true));
-        // a question or an error also ends it
+        // a question or an error after work also ends it
         let mut q = Pending { seen_working: false, ..p.clone() };
+        assert_eq!(due(&mut q, Some(&agent("working", 1100, "")), 1150), None);
         assert_eq!(due(&mut q, Some(&agent("asking", 1200, "")), 2000), Some(true));
         // target gone: wait; a day later: drop
         assert_eq!(due(&mut q, None, 2000), None);
         assert_eq!(due(&mut q, None, 1000 + KEEP_MS + 1), Some(false));
+    }
+
+    // 2026-12-09: the target showed "asking" right after the send, before reading the message;
+    // its previous answer went back as the report
+    #[test]
+    fn the_answer_before_the_message_is_never_reported() {
+        let mut p = Pending {
+            identity: "/s/w".into(),
+            target: "WORKER".into(),
+            to: "LEAD".into(),
+            sent_at: 1000,
+            seen_working: false,
+            baseline: answer_hash("feature 4 done"),
+        };
+        assert_eq!(due(&mut p, Some(&agent("asking", 1100, "feature 4 done")), 1200), None, "no work seen since the send");
+        assert_eq!(due(&mut p, Some(&agent("done", 1300, "feature 4 done")), 1400), None);
+        assert_eq!(due(&mut p, Some(&agent("working", 1500, "")), 1600), None);
+        assert_eq!(due(&mut p, Some(&agent("done", 1700, "feature 4 done")), 1800), None, "same answer as before the send");
+        assert_eq!(due(&mut p, Some(&agent("done", 1900, "features 5-7 done")), 2000), Some(true));
     }
 
     #[test]

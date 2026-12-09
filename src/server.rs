@@ -4225,6 +4225,7 @@ fn api(sh: &Shared, method: &Method, segs: &[&str], body: &str, query: &str) -> 
                                     to: from.to_string(),
                                     sent_at: now_ms(),
                                     seen_working: false,
+                                    baseline: crate::reports::answer_hash(&t.last_message),
                                 });
                                 v["report"] = json!(true);
                             }

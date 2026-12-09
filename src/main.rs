@@ -11,6 +11,7 @@ mod commands;
 mod config;
 mod decisions;
 mod demo;
+mod digest;
 mod fun;
 mod harness;
 mod history;
@@ -78,6 +79,7 @@ const USAGE: &str = "adash — agent dashboard (tmux backend)
   adash ask <TARGET> \"request\" [--file brief.md] [--from NAME] [--thread ID] [--wait [--timeout 30m]] [--magi-run ID --kind review|propose --mode accept|discuss|propose] [--no-wake]
   adash reply <THREAD> [--wait] [--timeout 30m]   print a thread's reply (marks it delivered; no terminal injection)
   adash review start FILE [--reviewers A,B] [--cwd DIR] [--note TEXT] | next ID | show ID | ls [--json]   review rounds (peer-agent-review delivery; verdict 수락/수정 필요 + numbered findings)
+  adash digest [--since 24h] [--stuck-hours 3] [--json]   finished agents, open questions, decisions waiting, errors, long-working agents
   adash threads [--json]
   adash thread register --from H --to NAME --marker M --brief F --kind review|propose [--mode m]   (peer_review/magi hook)
   adash thread answered --marker M [--answer FILE | < stdin]
@@ -673,6 +675,8 @@ fn run() -> Res<()> {
             "extra",
             "reviewers",
             "note",
+            "since",
+            "stuck-hours",
         ],
     );
     match cmd.as_str() {
@@ -957,6 +961,20 @@ fn run() -> Res<()> {
             }
             let r = pull_reply(&id)?.ok_or_else(|| format!("{id}: no reply yet (use --wait)"))?;
             print!("{r}");
+            Ok(())
+        }
+        "digest" => {
+            // adash digest [--since 24h] [--stuck-hours 3] [--json]
+            let window = digest::parse_since(&a.get("since").unwrap_or_else(|| "24h".into()))?;
+            let stuck = a.get("stuck-hours").map(|h| h.parse::<f64>().map_err(|_| format!("bad --stuck-hours {h}"))).transpose()?.unwrap_or(3.0);
+            let (_, snap) = collect_now()?;
+            let asleep: Vec<Value> = sleep::Store::load().asleep.into_values().collect();
+            let d = digest::build(&snap, &asleep, now_ms(), window, (stuck * 3_600_000.0) as i64);
+            if a.has("json") {
+                println!("{}", serde_json::to_string_pretty(&d).unwrap());
+            } else {
+                print!("{}", digest::text(&d));
+            }
             Ok(())
         }
         "review" => {
