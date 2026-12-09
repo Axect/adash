@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Decisions: an item whose label ends with "(복수 선택)" or "(choose any)" takes several options (`decisions[].multi`, the mark is dropped from the label). Its options are toggle chips with an "other" field and a **Done** button (disabled until something is picked) that writes `n. A, B` into the input box like a single pick; **Answer all** and the numbered lines work as before, on desktop and phone.
 - Sleeping agents no longer loop between sleep and wake. A thread wakes its agent only when it has something to hand over (a queued request, a reply to relay), and only once; a delivered peer review (`external`) woke its reviewer every 30 minutes before (one agent 430 times in 30 days). A wake restarts the agent's idle clock, and an agent put to sleep three times within an hour stays awake for a day with a desktop notification and a dashboard notice (`/api/sleep` `looping`).
 - Remote peers on macOS: a peer that closes the socket before adash sets its timeouts counts as offline, not as an error (macOS answers EINVAL there).
 

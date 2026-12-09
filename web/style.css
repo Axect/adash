@@ -1198,3 +1198,7 @@ body.mobile .ask-card.ask-dock .ask-text { min-height: 44px; font-size: 16px; }
 #overlay.ov-remote :is([data-act="focus"], [data-pop="pop-review"], [data-act="magi"], [data-pop="pop-snooze"], [data-pop="pop-name"], #term-keys, #att-btn) { display: none !important; }
 /* with a chat open the bottom-left corner is the composer's Attach button: toasts go to the top centre */
 body:has(#overlay:not([hidden])) #toast { left: 50%; bottom: auto; top: 14px; transform: translateX(-50%); }
+.dc-multi-tag { margin-right: 6px; }
+.dc-other { height: 22px; width: 12em; margin: 2px 4px 2px 0; font-size: .9em; }
+.dc-done { height: 22px; margin: 2px 0; font-size: .9em; }
+body.mobile .dc-other, body.mobile .dc-done { min-height: 44px; font-size: 15px; width: auto; }

@@ -159,6 +159,16 @@
     },
     {
      "id": "d3",
+     "text": "Figures to redraw",
+     "options": [
+      "Fig. 2",
+      "Fig. 5",
+      "Fig. 7"
+     ],
+     "multi": true
+    },
+    {
+     "id": "d4",
      "text": "Keep the number of Eq. (12)?",
      "options": []
     }

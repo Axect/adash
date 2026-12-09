@@ -3627,7 +3627,31 @@
     const tog = `<button class="dc-fold" data-act="dec-fold" aria-expanded="${!folded}" title="${esc(folded ? L2("펼치기", "Expand") : L2("접기", "Collapse"))}">${folded ? "▸" : "▾"}</button>`;
     if (folded) { H("#decision-card").innerHTML = `<div class="dc-head" data-act="dec-fold">${tog}<span class="dc-tag">${L2("정하실 것", "Decisions")} ${ds.length}</span><span class="dc-sum">${esc(first)}</span>${ds.length > 1 ? `<span class="dc-more">+${ds.length - 1}</span>` : ""}${pk}</div>`; return; }
     H("#decision-card").innerHTML = `<div class="dc-head">${tog}<span class="dc-tag">${L2("정하실 것", "Decisions")} ${ds.length}</span>${pk}<span class="muted small dc-hint">${L2("항목이나 선택지를 누르면 입력창에 번호와 함께 채워집니다", "Tap an item or option to fill the composer with its number")}</span><span class="spacer"></span><button data-act="dec-all">${L2("모두 답하기", "Answer all")}</button></div>
-      <ol class="dc-list">${ds.map((d, i) => { const n = i + 1, c = composerItem(n); return `<li class="${c ? "done" : ""}"><button class="dc-item" data-act="dec-item" data-n="${n}">${mdit.renderInline(String(d.text || ""))}</button>${(d.options || []).map((o) => `<button class="dc-opt${c === o ? " on" : ""}" data-act="dec-opt" data-n="${n}" data-o="${esc(o)}">${esc(o)}</button>`).join("")}</li>`; }).join("")}</ol>`;
+      <ol class="dc-list">${ds.map((d, i) => { const n = i + 1, c = composerItem(n); return `<li class="${c ? "done" : ""}"><button class="dc-item" data-act="dec-item" data-n="${n}">${mdit.renderInline(String(d.text || ""))}</button>${d.multi ? decMultiHtml(d, n) : (d.options || []).map((o) => `<button class="dc-opt${c === o ? " on" : ""}" data-act="dec-opt" data-n="${n}" data-o="${esc(o)}">${esc(o)}</button>`).join("")}</li>`; }).join("")}</ol>`;
+  }
+  // Multi-choice decisions ("(복수 선택)" / "(choose any)"): toggle chips and an "other" field, then
+  // "Done" writes "n. A, B, other" into the composer like a single pick. Picks start from that line.
+  const decPend = new Map();
+  function decPicks(n, d) {
+    const k = `${ov.name}#${n}#${d.text}#${d.options.join("/")}`;
+    if (!decPend.has(k)) {
+      const parts = (composerItem(n) || "").split(/,\s*/).map((x) => x.trim()).filter(Boolean);
+      decPend.set(k, { on: new Set(parts.filter((p) => d.options.includes(p))), other: parts.filter((p) => !d.options.includes(p)).join(", ") });
+    }
+    return decPend.get(k);
+  }
+  function decMultiHtml(d, n) {
+    const p = decPicks(n, d), count = p.on.size + (p.other.trim() ? 1 : 0);
+    return `<span class="dc-multi-tag muted small">${L2("여러 개 선택", "choose any")}</span>` +
+      d.options.map((o) => `<button class="dc-opt multi${p.on.has(o) ? " on" : ""}" data-act="dec-tog" data-n="${n}" data-o="${esc(o)}" aria-pressed="${p.on.has(o)}">${p.on.has(o) ? "☑" : "☐"} ${esc(o)}</button>`).join("") +
+      `<input class="dc-other" data-n="${n}" placeholder="${esc(L2("기타 (직접 입력)", "Other (type)"))}" value="${esc(p.other)}">` +
+      `<button class="dc-done primary" data-act="dec-done" data-n="${n}"${count ? "" : " disabled"}>${esc(L2(`선택 완료${count ? ` (${count})` : ""}`, `Done${count ? ` (${count})` : ""}`))}</button>`;
+  }
+  function decMultiDone(n) {
+    const d = decisionsOf(agentBy(ov.name))[n - 1]; if (!d) return;
+    const p = decPicks(n, d), vals = [...d.options.filter((o) => p.on.has(o)), ...(p.other.trim() ? [p.other.trim()] : [])];
+    if (!vals.length) return;
+    setComposerItem(n, vals.join(", "));
   }
   function toggleDecFold() { const c = $("#decision-card"); if (!c.dataset.key) return; setDecFold(c.dataset.key, !c.classList.contains("folded")); renderDecisions(); }
   function answerAllDecisions() {
@@ -5193,6 +5217,8 @@ html = `<dl class="kv"><dt>제목</dt><dd>${esc(a.title || "-")}</dd>
     }
     else if (a === "ask-skip-q") { const inp = $(`#ask-card .ask-text[data-q="${CSS.escape(b.dataset.q)}"]`); if (inp) { inp.value = SKIP_TEXT; askTextChanged(inp); } }
     else if (a === "dec-opt") setComposerItem(+b.dataset.n, b.dataset.o);
+    else if (a === "dec-tog") { const n = +b.dataset.n, d = decisionsOf(agentBy(ov.name))[n - 1]; if (d) { const p = decPicks(n, d); p.on.has(b.dataset.o) ? p.on.delete(b.dataset.o) : p.on.add(b.dataset.o); renderDecisions(); } }
+    else if (a === "dec-done") decMultiDone(+b.dataset.n);
     else if (a === "dec-item") setComposerItem(+b.dataset.n, composerItem(+b.dataset.n) || "");
     else if (a === "dec-all") answerAllDecisions();
     else if (a === "dec-fold") toggleDecFold();
@@ -5354,6 +5380,14 @@ html = `<dl class="kv"><dt>제목</dt><dd>${esc(a.title || "-")}</dd>
   chatCol.addEventListener("dragleave", (e) => { if (!chatCol.contains(e.relatedTarget)) chatCol.classList.remove("drop"); });
   chatCol.addEventListener("drop", (e) => { chatCol.classList.remove("drop"); if (!e.dataTransfer.files.length) return; e.preventDefault(); addFiles([...e.dataTransfer.files]); });
   // IME-safe: while a Korean syllable is being composed the menu keeps its state; it refilters on compositionend.
+  $("#decision-card").addEventListener("input", (e) => {
+    const inp = e.target.closest(".dc-other"); if (!inp) return;
+    const n = +inp.dataset.n, d = decisionsOf(agentBy(ov.name))[n - 1]; if (!d) return;
+    const p = decPicks(n, d); p.other = inp.value;
+    const count = p.on.size + (p.other.trim() ? 1 : 0), btn = inp.parentElement.querySelector(".dc-done");
+    if (btn) { btn.disabled = !count; btn.textContent = L2(`선택 완료${count ? ` (${count})` : ""}`, `Done${count ? ` (${count})` : ""}`); }
+  });
+  $("#decision-card").addEventListener("keydown", (e) => { const inp = e.target.closest(".dc-other"); if (inp && e.key === "Enter" && !e.isComposing) { e.preventDefault(); decMultiDone(+inp.dataset.n); } });
   $("#composer-text").addEventListener("input", (e) => { if (decisionsOf(agentBy(ov.name)).length) renderDecisions(); if (!e.isComposing) updateSlash(); updatePrefixWarn(); });
   $("#composer-text").addEventListener("compositionend", () => updateSlash());
   $("#composer-text").addEventListener("click", () => (slash.open ? updateSlash() : null));

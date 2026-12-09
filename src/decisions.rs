@@ -12,6 +12,23 @@ pub struct Decision {
     pub id: String,
     pub text: String,
     pub options: Vec<String>,
+    /// several options may be chosen (the label ended with "(복수 선택)" / "(choose any)")
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub multi: bool,
+}
+
+/// Label suffixes that allow several options (stripped from the label).
+const MULTI_MARKS: &[&str] = &["(복수 선택)", "(choose any)"];
+
+/// `label (복수 선택)` → (`label`, true).
+fn multi_mark(label: &str) -> (String, bool) {
+    let t = label.trim();
+    for m in MULTI_MARKS {
+        if t.len() >= m.len() && t.is_char_boundary(t.len() - m.len()) && t[t.len() - m.len()..].eq_ignore_ascii_case(m) {
+            return (t[..t.len() - m.len()].trim_end().to_string(), true);
+        }
+    }
+    (t.to_string(), false)
 }
 
 /// Accepted section titles (normalized: lowercase, no `#`/`*`, no trailing colon).
@@ -181,7 +198,8 @@ pub fn extract(msg: &str) -> Vec<Decision> {
         .enumerate()
         .map(|(k, t)| {
             let (text, options) = options_of(&t);
-            Decision { id: format!("d{}", k + 1), text, options }
+            let (text, multi) = if options.is_empty() { (text, false) } else { multi_mark(&text) };
+            Decision { id: format!("d{}", k + 1), text, options, multi }
         })
         .collect()
 }
@@ -211,6 +229,19 @@ pub fn settle(a: &mut crate::collect::Agent, btw_at: Option<i64>) {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn choose_any_marks_a_multi_choice_decision() {
+        let m = "## 정하실 것\n1. 이어서 만들 기능 (복수 선택): 완료 알림 / 검토 라운드 / 아침 요약\n2. Next features (choose any): A / B\n3. 메일 발송일: 10-31(토) / 11-02(월)\n4. 숫자 비율: 44 / 26 / 30 / 50 / 30 / 20";
+        let d = super::extract(m);
+        assert_eq!((d[0].text.as_str(), d[0].multi, d[0].options.len()), ("이어서 만들 기능", true, 3));
+        assert_eq!(d[0].options, ["완료 알림", "검토 라운드", "아침 요약"]);
+        assert_eq!((d[1].text.as_str(), d[1].multi), ("Next features", true));
+        assert_eq!((d[2].text.as_str(), d[2].multi, d[2].options.len()), ("메일 발송일", false, 2));
+        assert!(!d[3].multi);
+        // the mark without options is plain text
+        assert!(!super::extract("## Decisions\n1. pick some (choose any)")[0].multi);
+    }
+
     use super::*;
 
     #[test]
