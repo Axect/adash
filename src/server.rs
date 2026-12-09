@@ -3457,6 +3457,30 @@ fn api(sh: &Shared, method: &Method, segs: &[&str], body: &str, query: &str) -> 
             });
             Ok((202, json!({"ok": true})))
         }
+        // cleanup suggestions: agents asleep > 3 weeks (forget), projects untouched > 4 weeks (archive)
+        (Method::Get, ["api", "cleanup"]) => {
+            let (m, s, asleep, closed) = (Meta::load(), snap(), crate::sleep::Store::load().asleep, crate::lifecycle::load_store());
+            // every project known: settings, live, sleeping and closed agents
+            let mut names: std::collections::BTreeSet<String> = m.projects.keys().cloned().collect();
+            names.extend(s.agents.iter().map(|a| a.project.clone()));
+            names.extend(
+                asleep.values().chain(closed.as_object().into_iter().flatten().map(|(_, v)| v)).filter_map(|e| e["project"].as_str().map(String::from)),
+            );
+            let projects: Vec<(String, bool)> = names
+                .into_iter()
+                .filter(|n| !n.is_empty())
+                .map(|n| {
+                    let a = m.projects.get(&n).is_some_and(|p| p.archived);
+                    (n, a)
+                })
+                .collect();
+            Ok((200, crate::cleanup::suggest(&s, &asleep, &closed, &projects, now_ms())))
+        }
+        (Method::Post, ["api", "sleep", "forget"]) => {
+            let key = j["identity"].as_str().or(j["name"].as_str()).unwrap_or("");
+            let id = crate::sleep::forget(key).ok_or((404, format!("{key} is not asleep")))?;
+            Ok((200, json!({"ok": true, "identity": id})))
+        }
         (Method::Get, ["api", "health"]) => {
             // adash's own memory (VmRSS / VmHWM peak) and what its caches hold
             let st = std::fs::read_to_string("/proc/self/status").unwrap_or_default();

@@ -425,6 +425,8 @@
       const mine = (fixtureTx[name]?.messages || []).filter((m) => m.role === "user").map((m) => m.text);
       return { agent: mine, all: Object.values(fixtureTx).flatMap((t) => (t.messages || []).filter((m) => m.role === "user").map((m) => m.text)) };
     }
+    if (method === "GET" && path === "/api/cleanup") return { asleepDays: 21, projectDays: 28, agents: [{ identity: "id-OLD", name: "SURVEY-OLD", project: "galaxy-survey", days: 34 }], projects: [{ name: "climate-model", days: 41, live: 0 }] };
+    if (method === "POST" && (path === "/api/sleep/forget" || /\/api\/projects\/[^/]+\/archive$/.test(path))) return { ok: true };
     if (method === "GET" && path === "/api/reviews") return structuredClone(fixtureLaunch.reviews || []);
     if (method === "POST" && path.startsWith("/api/reviews")) return { ok: true };
     if (method === "GET" && path === "/api/launch/catalog") return structuredClone(fixtureLaunch.catalog);
@@ -2005,6 +2007,39 @@
       return `<div class="ld-repo"><div class="ld-rname">${title} <span class="muted">${r.parent ? esc(r.subPath || "") : ldIsGit(r) ? "git" : "폴더"}</span></div>${wts.map((w) => `<button type="button" class="ld-wt${ld.target === w.path ? " on" : ""}" data-ld-wt="${esc(w.path)}" title="${esc(w.path)}"><span>${esc(w.isMain ? r.name : ldBase(w.path))}</span><span class="muted">${w.branch ? esc(w.branch) : ""}${w.liveAgents ? ` · 에이전트 ${w.liveAgents}` : ""}</span></button>`).join("")}</div>`;
     }).join("") || `<p class="muted">일치하는 프로젝트 없음</p>`;
   }
+  // ---------- cleanup suggestions (GET /api/cleanup): close long-asleep agents, archive untouched projects ----------
+  async function openCleanup() {
+    let c;
+    try { c = await api("GET", "/api/cleanup"); } catch { return; }
+    const ag = c.agents || [], pr = c.projects || [];
+    const rows = [
+      ...ag.map((a, i) => `<tr data-cl="a${i}"><td data-no-i18n>${esc(a.name || "?")}</td><td class="muted small" data-no-i18n>${esc(a.project || "")}</td><td class="muted small">${esc(L2(`${a.days}일째 잠듦`, `asleep ${a.days} days`))}</td><td><button type="button" data-cl-a="${i}">${esc(L2("닫기", "Close"))}</button></td></tr>`),
+      ...pr.map((p, i) => `<tr data-cl="p${i}"><td data-no-i18n>${esc(p.name)}</td><td class="muted small">${esc(L2("프로젝트", "project"))}${p.live ? ` · ${esc(L2(`실행 중 ${p.live}`, `${p.live} live`))}` : ""}</td><td class="muted small">${esc(L2(`${p.days}일째 손대지 않음`, `untouched ${p.days} days`))}</td><td><button type="button" data-cl-p="${i}">${esc(L2("보관", "Archive"))}</button></td></tr>`),
+    ];
+    const act = async (kind, i) => {
+      if (kind === "a") await api("POST", "/api/sleep/forget", { identity: ag[i].identity });
+      else await api("POST", `/api/projects/${enc(pr[i].name)}/archive`, {});
+      const r = $(`#dlg-form [data-cl="${kind}${i}"]`); if (r) { r.classList.add("done"); r.querySelector("button").disabled = true; }
+    };
+    dialog(`<h3>${esc(L2("정리 제안", "Cleanup suggestions"))}</h3><p class="muted small">${esc(L2(`${c.asleepDays}일 넘게 잠든 에이전트는 닫고(세션은 남아 다시 열 수 있음), ${c.projectDays}일 넘게 손대지 않은 프로젝트는 보관합니다. 자동으로는 하지 않습니다.`, `Agents asleep over ${c.asleepDays} days can be closed (the session stays reopenable), projects untouched over ${c.projectDays} days archived. Nothing happens on its own.`))}</p>
+      ${rows.length ? `<table class="cl-tbl"><tbody>${rows.join("")}</tbody></table>` : `<p class="muted">${esc(L2("정리할 것이 없습니다", "Nothing to clean up"))}</p>`}`,
+      rows.length ? L2(`모두 적용 (${rows.length})`, `Apply all (${rows.length})`) : L2("닫기", "Close"), () => {
+        if (!rows.length) return;
+        dialog(`<h3>${esc(L2("모두 적용", "Apply all"))}</h3><p>${esc(L2(`에이전트 ${ag.length}개를 닫고 프로젝트 ${pr.length}개를 보관합니다.`, `Close ${ag.length} agents and archive ${pr.length} projects.`))}</p>`, L2("적용", "Apply"), async () => {
+          let n = 0;
+          for (let i = 0; i < ag.length; i++) { try { await api("POST", "/api/sleep/forget", { identity: ag[i].identity }); n++; } catch { /* next */ } }
+          for (let i = 0; i < pr.length; i++) { try { await api("POST", `/api/projects/${enc(pr[i].name)}/archive`, {}); n++; } catch { /* next */ } }
+          toast(L2(`${n}개 정리했습니다`, `${n} cleaned up`), 3000);
+          if (!FIXTURE) refresh();
+        });
+      });
+    $("#dlg-form").addEventListener("click", async (e) => {
+      const b = e.target.closest("[data-cl-a],[data-cl-p]"); if (!b) return;
+      e.preventDefault();
+      try { await act(b.dataset.clA != null ? "a" : "p", +(b.dataset.clA ?? b.dataset.clP)); } catch { /* toast shown */ }
+    });
+  }
+
   // ---------- review rounds (GET/POST /api/reviews, POST /api/reviews/{id}/next) ----------
   const VERDICT = { accept: ["수락", "Accept", "ok"], changes: ["수정 필요", "Changes needed", "bad"], unclear: ["판정 불명", "Unclear", "warn"] };
   async function openReviews() {
@@ -5851,6 +5886,7 @@ html = `<dl class="kv"><dt>제목</dt><dd>${esc(a.title || "-")}</dd>
     } catch { done(); }
   }
   $("#open-reports").addEventListener("click", openReports);
+  $("#open-cleanup").addEventListener("click", () => { $("#more-pop").hidden = true; openCleanup(); });
   $("#open-reviews").addEventListener("click", () => { $("#more-pop").hidden = true; openReviews(); });
   $("#launch-defaults").addEventListener("click", () => { $("#more-pop").hidden = true; openLaunchDefaults(); });
   $("#rp-close").addEventListener("click", () => closeReports());

@@ -337,6 +337,18 @@ pub fn wake(sh: &crate::server::Shared, key: &str, why: &str) -> Option<Result<S
     Some(r)
 }
 
+/// Close a sleeping agent for good (cleanup): it leaves the board; its session stays and
+/// `adash reopen` still finds it.
+pub fn forget(key: &str) -> Option<String> {
+    let _g = LOCK.plock();
+    let mut st = Store::load();
+    let (id, e) = st.find(key)?;
+    st.asleep.remove(&id);
+    st.save();
+    log("forget", e["name"].as_str().unwrap_or(key), json!({"identity": id}));
+    Some(id)
+}
+
 /// The board's view: `[{name, identity, project, agentType, model, idleSince, sleptAt, waking, pinned}]`
 /// plus the pinned identities.
 pub fn view() -> Value {

@@ -6,6 +6,7 @@ mod ask;
 mod auth;
 mod btw;
 mod claims;
+mod cleanup;
 mod collect;
 mod commands;
 mod config;

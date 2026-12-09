@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Cleanup suggestions (**⋯ → Cleanup suggestions**, `GET /api/cleanup`): agents asleep for more than 21 days (**Close**: off the board, the session stays reopenable; `POST /api/sleep/forget`) and projects untouched for more than 28 days (**Archive**), per row or **Apply all** after a confirmation. Never applied on its own.
 - `adash digest [--since 24h] [--stuck-hours 3] [--json]`: agents that finished in the window (one line of their last answer; those put to sleep since then too), open questions, decisions waiting, errors, and agents working longer than `--stuck-hours`. For a morning brief or a remote host reading this one.
 - Failed answers are handed over: when entering a question's answer fails (the box is not on the screen, the prompt cannot be driven, a read-back differs), the card shows the terminal screen (refreshed every 2 s) next to each answer as text, with **Type in terminal** (typed at the cursor, no Enter) and **Copy**. Demo: `?answer=fail`.
 - Network status: a provider's new state counts only after it held for 30 s (probes every 10 s while a change is being confirmed), so short flaps no longer change the pill, notify, hold sends or trigger retries; the details table shows how often a provider changed in the last hour; the "connection lost" notification says that only that provider's agents wait.

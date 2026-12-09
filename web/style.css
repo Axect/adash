@@ -1222,3 +1222,6 @@ body.mobile .dc-other, body.mobile .dc-done { min-height: 44px; font-size: 15px;
 .ho-v { white-space: pre-wrap; margin: 2px 0 4px; }
 .ho-row button { height: 24px; margin-right: 4px; }
 body.mobile .ho { grid-template-columns: 1fr; }
+.cl-tbl { width: 100%; border-collapse: collapse; }
+.cl-tbl td { padding: 4px 6px; border-top: 1px solid var(--border); }
+.cl-tbl tr.done td { opacity: .5; text-decoration: line-through; }

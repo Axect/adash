@@ -18,7 +18,7 @@ fn store_path() -> PathBuf {
     crate::util::state_dir().join("closed_agents.json")
 }
 
-fn load_store() -> Value {
+pub fn load_store() -> Value {
     std::fs::read_to_string(store_path()).ok().and_then(|s| serde_json::from_str(&s).ok()).filter(Value::is_object).unwrap_or_else(|| json!({}))
 }
 
