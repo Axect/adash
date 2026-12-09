@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Cleanup suggestions: a project known only from closed or sleeping agents can be archived; the list and the project actions now use the same set of projects (it was refused as "unknown project").
+
 ## 0.6.0 — 2026-12-10
 
 - Board performance when the window is resized: one redraw 60 ms after the last resize event (and only when the size changed) instead of a full redraw on every event; the Now column is fitted once per redraw with all widths read in one pass (it ran four times per event, alternating writes and reads); the time formatter is created once. On a 3,400-node board, 61 width changes went from 34,504 forced layouts and 12.9 s to about 220 layouts and 2–3 s. `scripts/perf_resize.mjs` repeats the measurement.
