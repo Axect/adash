@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.6.0 — 2026-12-10
 
 - Board performance when the window is resized: one redraw 60 ms after the last resize event (and only when the size changed) instead of a full redraw on every event; the Now column is fitted once per redraw with all widths read in one pass (it ran four times per event, alternating writes and reads); the time formatter is created once. On a 3,400-node board, 61 width changes went from 34,504 forced layouts and 12.9 s to about 220 layouts and 2–3 s. `scripts/perf_resize.mjs` repeats the measurement.
 - Cleanup suggestions (**⋯ → Cleanup suggestions**, `GET /api/cleanup`): agents asleep for more than 21 days (**Close**: off the board, the session stays reopenable; `POST /api/sleep/forget`) and projects untouched for more than 28 days (**Archive**), per row or **Apply all** after a confirmation. Never applied on its own.
