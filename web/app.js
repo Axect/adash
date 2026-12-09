@@ -421,6 +421,8 @@
       const mine = (fixtureTx[name]?.messages || []).filter((m) => m.role === "user").map((m) => m.text);
       return { agent: mine, all: Object.values(fixtureTx).flatMap((t) => (t.messages || []).filter((m) => m.role === "user").map((m) => m.text)) };
     }
+    if (method === "GET" && path === "/api/reviews") return structuredClone(fixtureLaunch.reviews || []);
+    if (method === "POST" && path.startsWith("/api/reviews")) return { ok: true };
     if (method === "GET" && path === "/api/launch/catalog") return structuredClone(fixtureLaunch.catalog);
     if (method === "PUT" && path === "/api/launch/defaults") {
       const a = fixtureLaunch.catalog.agents.find((x) => x.id === body.harness);
@@ -1999,6 +2001,33 @@
       return `<div class="ld-repo"><div class="ld-rname">${title} <span class="muted">${r.parent ? esc(r.subPath || "") : ldIsGit(r) ? "git" : "폴더"}</span></div>${wts.map((w) => `<button type="button" class="ld-wt${ld.target === w.path ? " on" : ""}" data-ld-wt="${esc(w.path)}" title="${esc(w.path)}"><span>${esc(w.isMain ? r.name : ldBase(w.path))}</span><span class="muted">${w.branch ? esc(w.branch) : ""}${w.liveAgents ? ` · 에이전트 ${w.liveAgents}` : ""}</span></button>`).join("")}</div>`;
     }).join("") || `<p class="muted">일치하는 프로젝트 없음</p>`;
   }
+  // ---------- review rounds (GET/POST /api/reviews, POST /api/reviews/{id}/next) ----------
+  const VERDICT = { accept: ["수락", "Accept", "ok"], changes: ["수정 필요", "Changes needed", "bad"], unclear: ["판정 불명", "Unclear", "warn"] };
+  async function openReviews() {
+    let list;
+    try { list = await api("GET", "/api/reviews"); } catch { return; }
+    const ans = (who, a) => {
+      const v = VERDICT[a.verdict], tag = v ? `<span class="rv-v ${v[2]}">${esc(L2(v[0], v[1]))}</span>` : `<span class="rv-v muted">${esc(a.status === "failed" ? L2("전달 실패", "not delivered") : L2("답 기다림", "waiting"))}</span>`;
+      const f = (a.findings || []).length ? `<details><summary>${esc(L2(`필수 지적 ${a.findings.length}개`, `${a.findings.length} required findings`))}</summary><ol>${a.findings.map((x) => `<li>${esc(x)}</li>`).join("")}</ol>${a.file ? `<div class="muted small">${esc(a.file)}</div>` : ""}</details>` : a.error ? `<div class="muted small">${esc(a.error)}</div>` : "";
+      return `<div class="rv-a"><b>${esc(who)}</b> ${tag}${f}</div>`;
+    };
+    const body = list.length ? list.map((r) => `<section class="rv"><div class="rv-h"><b data-no-i18n>${esc(r.file.split("/").pop())}</b> <span class="muted small" data-no-i18n>${esc(r.id)} · ${esc(r.reviewers.join(", "))}</span>${r.accepted ? `<span class="rv-v ok">${esc(L2("모두 수락", "all accepted"))}</span>` : ""}<span class="spacer"></span>${r.accepted ? "" : `<button type="button" data-rv-next="${esc(r.id)}">${esc(L2("다음 라운드", "Next round"))}</button>`}</div>
+      ${r.rounds.map((x) => `<div class="rv-r"><span class="muted small">${esc(L2(`라운드 ${x.n}`, `Round ${x.n}`))} · ${esc(new Date(x.startedAt).toLocaleString())}${x.commit ? ` · ${esc(x.commit)}` : ""}</span>${Object.entries(x.answers).map(([w, a]) => ans(w, a)).join("")}</div>`).join("")}</section>`).join("") : `<p class="muted">${esc(L2("아직 검토가 없습니다", "No reviews yet"))}</p>`;
+    dialog(`<h3>${esc(L2("검토 라운드", "Review rounds"))}</h3><div class="rv-list">${body}</div>
+      <details class="rv-new"><summary>${esc(L2("새 검토", "New review"))}</summary><label>${esc(L2("파일", "File"))}<input name="file" placeholder="~/work/project/README.md"></label><label>${esc(L2("검토자", "Reviewers"))}<input name="reviewers" value="fable, neon"></label><label>${esc(L2("요청 (선택)", "Note (optional)"))}<input name="note"></label></details>`,
+      L2("새 검토 시작", "Start review"), async (fd) => {
+        const raw = String(fd.get("file") || "").trim();
+        if (!raw) return;
+        try { await api("POST", "/api/reviews", { file: raw, reviewers: String(fd.get("reviewers") || "").split(",").map((x) => x.trim()).filter(Boolean), note: String(fd.get("note") || "") || null }); } catch { return; }
+        toast(L2("검토를 시작했습니다. 답은 1분마다 모읍니다", "Review started; answers are collected every minute"), 4000);
+      });
+    $("#dlg-form").addEventListener("click", async (e) => {
+      const b = e.target.closest("[data-rv-next]"); if (!b) return;
+      e.preventDefault(); b.disabled = true;
+      try { await api("POST", `/api/reviews/${enc(b.dataset.rvNext)}/next`, {}); toast(L2("다음 라운드를 보냈습니다", "Next round sent"), 3000); } catch { b.disabled = false; }
+    });
+  }
+
   // ---------- harness default models (PUT /api/launch/defaults → config.toml [launch.defaults]) ----------
   async function openLaunchDefaults() {
     let cat;
@@ -5772,6 +5801,7 @@ html = `<dl class="kv"><dt>제목</dt><dd>${esc(a.title || "-")}</dd>
     } catch { done(); }
   }
   $("#open-reports").addEventListener("click", openReports);
+  $("#open-reviews").addEventListener("click", () => { $("#more-pop").hidden = true; openReviews(); });
   $("#launch-defaults").addEventListener("click", () => { $("#more-pop").hidden = true; openLaunchDefaults(); });
   $("#rp-close").addEventListener("click", () => closeReports());
   $("#rp-make").addEventListener("click", () => makeReport());

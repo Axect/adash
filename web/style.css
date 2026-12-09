@@ -1202,3 +1202,14 @@ body:has(#overlay:not([hidden])) #toast { left: 50%; bottom: auto; top: 14px; tr
 .dc-other { height: 22px; width: 12em; margin: 2px 4px 2px 0; font-size: .9em; }
 .dc-done { height: 22px; margin: 2px 0; font-size: .9em; }
 body.mobile .dc-other, body.mobile .dc-done { min-height: 44px; font-size: 15px; width: auto; }
+.rv-list { max-height: 60vh; overflow: auto; }
+.rv { border-top: 1px solid var(--border); padding: 8px 0; }
+.rv-h { display: flex; align-items: center; gap: 8px; }
+.rv-r { margin: 6px 0 0 8px; }
+.rv-a { margin: 4px 0 0 8px; }
+.rv-a details { display: inline; margin-left: 6px; }
+.rv-a ol { margin: 4px 0 4px 18px; }
+.rv-v { font-size: var(--fs-s); padding: 0 6px; border-radius: 4px; border: 1px solid var(--border); }
+.rv-v.ok { color: var(--signal-ok-text, var(--success)); }
+.rv-v.bad { color: var(--signal-error-text); }
+.rv-new label { display: block; margin-top: 6px; }

@@ -465,5 +465,63 @@
     ]
    }
   ]
- }
+ },
+ "reviews": [
+  {
+   "id": "R20261209-101500",
+   "file": "/home/demo/work/adash-dev/README.md",
+   "cwd": "/home/demo/work/adash-dev",
+   "reviewers": [
+    "fable",
+    "neon"
+   ],
+   "createdAt": 1793140000000,
+   "accepted": false,
+   "rounds": [
+    {
+     "n": 1,
+     "brief": "",
+     "startedAt": 1793140000000,
+     "commit": "a1b2c3d",
+     "answers": {
+      "fable": {
+       "marker": "m",
+       "status": "answered",
+       "verdict": "changes",
+       "findings": [
+        "Try it: the archive unpacks into adash-v…/, not ./adash",
+        "Privacy: say the Morgen description holds the handle"
+       ],
+       "file": "/home/demo/.local/share/adash/reviews/R…/round1-fable.md"
+      },
+      "neon": {
+       "marker": "m",
+       "status": "answered",
+       "verdict": "accept",
+       "findings": []
+      }
+     }
+    },
+    {
+     "n": 2,
+     "brief": "",
+     "startedAt": 1793150000000,
+     "commit": "d4e5f6a",
+     "answers": {
+      "fable": {
+       "marker": "m",
+       "status": "sent",
+       "findings": []
+      },
+      "neon": {
+       "marker": "m",
+       "status": "answered",
+       "verdict": "accept",
+       "findings": []
+      }
+     }
+    }
+   ]
+  }
+ ]
 }

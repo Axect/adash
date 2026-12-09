@@ -2755,6 +2755,16 @@ fn background_round(sh: &Arc<Shared>, n: u32) {
     scan_btw(&snap);
     scan_sleep(sh, &snap);
     scan_reports(sh, &snap);
+    // review answers: once a minute, in the background
+    static COLLECTING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    if n.is_multiple_of(6) && !COLLECTING.swap(true, std::sync::atomic::Ordering::SeqCst) {
+        std::thread::spawn(|| {
+            for r in crate::reviews::Review::all().iter().filter(|r| r.rounds.last().is_some_and(|x| x.answers.values().any(|a| a.status == "sent"))) {
+                crate::reviews::collect(&r.id);
+            }
+            COLLECTING.store(false, std::sync::atomic::Ordering::SeqCst);
+        });
+    }
     scan_project_arrivals(sh, &snap);
     for mut st in crate::magi::RunState::load_all().into_iter().filter(|r| matches!(r.status.as_str(), "queued" | "held")) {
         // a run nobody delivered within a day is stale
@@ -3406,6 +3416,36 @@ fn api(sh: &Shared, method: &Method, segs: &[&str], body: &str, query: &str) -> 
         (Method::Get, ["api", "inputs"]) => {
             let id = q("name").and_then(|n| find(&snap().agents, &n).map(|a| a.identity.clone())).unwrap_or_default();
             Ok((200, crate::inputs::recall(&id)))
+        }
+        // review rounds: list (answers collected in the background), start, next round
+        (Method::Get, ["api", "reviews"]) => Ok((200, json!(crate::reviews::Review::all().iter().map(crate::reviews::view).collect::<Vec<_>>()))),
+        (Method::Post, ["api", "reviews"]) => {
+            let cwd = j["cwd"].as_str().filter(|c| !c.is_empty()).map(String::from).unwrap_or_else(|| {
+                std::path::Path::new(j["file"].as_str().unwrap_or("")).parent().map(|p| p.to_string_lossy().into_owned()).unwrap_or_default()
+            });
+            let reviewers: Vec<String> = j["reviewers"]
+                .as_array()
+                .map(|a| a.iter().filter_map(|x| x.as_str().map(String::from)).collect())
+                .unwrap_or_else(|| crate::reviews::DEFAULT_REVIEWERS.iter().map(|s| s.to_string()).collect());
+            let r = crate::reviews::create(j["file"].as_str().unwrap_or(""), &cwd, reviewers, j["note"].as_str().map(String::from)).map_err(|e| (400, e))?;
+            let id = r.id.clone();
+            std::thread::spawn(move || {
+                if let Err(e) = crate::reviews::start_round(&id) {
+                    eprintln!("adash: review {id}: {e}");
+                }
+            });
+            Ok((201, crate::reviews::view(&r)))
+        }
+        (Method::Post, ["api", "reviews", id, "next"]) => {
+            let id = id.to_string();
+            crate::reviews::Review::load(&id).ok_or((404, format!("unknown review {id}")))?;
+            std::thread::spawn(move || {
+                crate::reviews::collect(&id);
+                if let Err(e) = crate::reviews::start_round(&id) {
+                    eprintln!("adash: review {id}: {e}");
+                }
+            });
+            Ok((202, json!({"ok": true})))
         }
         (Method::Get, ["api", "health"]) => {
             // adash's own memory (VmRSS / VmHWM peak) and what its caches hold

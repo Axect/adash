@@ -27,6 +27,8 @@ pub struct Config {
     pub launch: Launch,
     pub restart: Restart,
     pub retry: RetryCfg,
+    #[serde(skip_serializing_if = "ReviewCfg::is_default")]
+    pub review: ReviewCfg,
     pub sleep: Sleep,
     pub theme: ThemeDefaults,
     pub tasks: Tasks,
@@ -157,6 +159,20 @@ fn id<'de, D: serde::Deserializer<'de>>(d: D) -> Result<String, D::Error> {
 
 fn ids<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Vec<String>, D::Error> {
     Ok(Vec::<Id>::deserialize(d)?.into_iter().map(Id::text).filter(|s| !s.is_empty()).collect())
+}
+
+/// Review rounds (`adash review`).
+#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
+#[serde(default, rename_all = "camelCase")]
+pub struct ReviewCfg {
+    /// the peer-agent-review script that delivers briefs; unset: found under the harnesses' skills
+    pub script: Option<String>,
+}
+
+impl ReviewCfg {
+    fn is_default(&self) -> bool {
+        *self == ReviewCfg::default()
+    }
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, Default)]
@@ -317,6 +333,7 @@ impl Default for Config {
             launch: Launch::default(),
             restart: Restart::default(),
             retry: RetryCfg::default(),
+            review: ReviewCfg::default(),
             sleep: Sleep::default(),
             theme: ThemeDefaults::default(),
             tasks: Tasks::default(),
@@ -739,6 +756,7 @@ pub fn schema() -> serde_json::Value {
             "mobile": {"type": "object", "additionalProperties": false, "properties": {"tailscale": {"type": "boolean"}}},
             "launch": {"type": "object", "additionalProperties": false, "properties": {"autoTrust": {"type": "boolean"}, "defaults": {"type": "object", "description": "model and effort the launch dialogs start with, per harness (omp, claude, codex, antigravity)", "additionalProperties": {"type": "object", "additionalProperties": false, "properties": {"model": s("model id from the launch catalog"), "effort": s("effort level")}}}}},
             "restart": {"type": "object", "additionalProperties": false, "properties": {"autoOutdated": {"type": "boolean"}}},
+            "review": {"type": "object", "additionalProperties": false, "properties": {"script": s("peer-agent-review script that delivers review briefs (default: found under ~/.claude, ~/.agents or ~/.omp skills)")}},
             "retry": {"type": "object", "additionalProperties": false, "properties": {"message": s("message that retries harnesses without a retry key; unset = \"continue\" (English UI) / \"계속 진행해\" (Korean UI)")}},
             "sleep": {"type": "object", "additionalProperties": false, "properties": {"enabled": {"type": "boolean"}, "afterHours": {"type": "integer", "minimum": 1}, "perRound": {"type": "integer", "minimum": 0}}},
             "theme": {"type": "object", "additionalProperties": false, "properties": {"dark": s("theme for dark mode (default dark, adash dark)"), "light": s("theme for light mode (default catppuccin-latte)")}},

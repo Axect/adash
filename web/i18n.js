@@ -62,7 +62,7 @@ window.adashPickLang = (saved, langs) => (saved === "en" || saved === "ko" ? sav
     "검토 요청 목록": "Review requests", "에이전트끼리 주고받은 검토·제안 요청과 진행 상태": "Review/propose requests between agents and their status",
     "내 할 일": "My tasks", "나만 할 수 있는 일 (전화, 서류 제출 등) · 에이전트 작업 아님": "Things only I can do (calls, paperwork) · not agent work",
     "프로젝트 설정": "Project settings", "프로젝트별 목표·마감·우선순위 점수 (impact·leverage·cost)": "Per-project goal, deadline, priority score (impact·leverage·cost)",
-    "보고서": "Reports", "하네스 기본 모델": "Harness default models", "새 세션·에이전트 붙이기 창이 처음 고를 모델과 effort": "Model and effort the new-session and attach dialogs start with", "주간·월간 사용 보고서 보기·만들기": "View or create weekly/monthly usage reports", "이름 묻기": "Ask names",
+    "보고서": "Reports", "검토 라운드": "Review rounds", "파일 하나를 검토자들이 라운드마다 판정 (수락·수정 필요)": "Reviewers judge one file round after round (accept / changes needed)", "하네스 기본 모델": "Harness default models", "새 세션·에이전트 붙이기 창이 처음 고를 모델과 effort": "Model and effort the new-session and attach dialogs start with", "주간·월간 사용 보고서 보기·만들기": "View or create weekly/monthly usage reports", "이름 묻기": "Ask names",
     "이름이 모호한 에이전트들에게 이름을 물어봄": "Ask agents with ambiguous names to name themselves", "표시 설정": "Display settings", "글꼴·글자 크기·곧 식음 기준": "Font, text size, cooling threshold",
     "필터·정렬·연결 보기": "Filter, sort, links", "에이전트·프로젝트로 이동, ?로 대화 검색": "Jump to agent/project; ? searches chats", "에이전트": "Agents", "현재": "Now", "지금": "now",
     "오프라인 접기": "Hide offline", "종료된 에이전트 (같은 이름의 이전 세션 포함) · 펼치면 표시": "Ended agents (incl. earlier same-name sessions) · expand to show", "병목": "Bottleneck",

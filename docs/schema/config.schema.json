@@ -189,6 +189,16 @@
       },
       "type": "object"
     },
+    "review": {
+      "additionalProperties": false,
+      "properties": {
+        "script": {
+          "description": "peer-agent-review script that delivers review briefs (default: found under ~/.claude, ~/.agents or ~/.omp skills)",
+          "type": "string"
+        }
+      },
+      "type": "object"
+    },
     "sleep": {
       "additionalProperties": false,
       "properties": {
