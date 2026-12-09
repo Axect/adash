@@ -165,8 +165,12 @@ fn ids<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Vec<String>, D::Error> 
 #[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
 #[serde(default, rename_all = "camelCase")]
 pub struct ReviewCfg {
-    /// the peer-agent-review script that delivers briefs; unset: found under the harnesses' skills
+    /// the delivery script for briefs (peer-agent-review interface); unset: found under the harnesses' skills
     pub script: Option<String>,
+    /// reviewers used when `--reviewers` is not given (none: it must be given)
+    pub reviewers: Vec<String>,
+    /// reviewer names refused (case-insensitive substrings)
+    pub deny: Vec<String>,
 }
 
 impl ReviewCfg {
@@ -756,7 +760,7 @@ pub fn schema() -> serde_json::Value {
             "mobile": {"type": "object", "additionalProperties": false, "properties": {"tailscale": {"type": "boolean"}}},
             "launch": {"type": "object", "additionalProperties": false, "properties": {"autoTrust": {"type": "boolean"}, "defaults": {"type": "object", "description": "model and effort the launch dialogs start with, per harness (omp, claude, codex, antigravity)", "additionalProperties": {"type": "object", "additionalProperties": false, "properties": {"model": s("model id from the launch catalog"), "effort": s("effort level")}}}}},
             "restart": {"type": "object", "additionalProperties": false, "properties": {"autoOutdated": {"type": "boolean"}}},
-            "review": {"type": "object", "additionalProperties": false, "properties": {"script": s("peer-agent-review script that delivers review briefs (default: found under ~/.claude, ~/.agents or ~/.omp skills)")}},
+            "review": {"type": "object", "additionalProperties": false, "properties": {"script": s("delivery script for review briefs, peer-agent-review interface (default: found under ~/.claude, ~/.agents or ~/.omp skills)"), "reviewers": {"type": "array", "items": {"type": "string"}, "description": "reviewers used when --reviewers is not given (default none)"}, "deny": {"type": "array", "items": {"type": "string"}, "description": "reviewer names refused, case-insensitive substrings (default none)"}}},
             "retry": {"type": "object", "additionalProperties": false, "properties": {"message": s("message that retries harnesses without a retry key; unset = \"continue\" (English UI) / \"계속 진행해\" (Korean UI)")}},
             "sleep": {"type": "object", "additionalProperties": false, "properties": {"enabled": {"type": "boolean"}, "afterHours": {"type": "integer", "minimum": 1}, "perRound": {"type": "integer", "minimum": 0}}},
             "theme": {"type": "object", "additionalProperties": false, "properties": {"dark": s("theme for dark mode (default dark, adash dark)"), "light": s("theme for light mode (default catppuccin-latte)")}},

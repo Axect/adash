@@ -3436,7 +3436,7 @@ fn api(sh: &Shared, method: &Method, segs: &[&str], body: &str, query: &str) -> 
             let reviewers: Vec<String> = j["reviewers"]
                 .as_array()
                 .map(|a| a.iter().filter_map(|x| x.as_str().map(String::from)).collect())
-                .unwrap_or_else(|| crate::reviews::DEFAULT_REVIEWERS.iter().map(|s| s.to_string()).collect());
+                .unwrap_or_else(crate::reviews::default_reviewers);
             let r = crate::reviews::create(j["file"].as_str().unwrap_or(""), &cwd, reviewers, j["note"].as_str().map(String::from)).map_err(|e| (400, e))?;
             let id = r.id.clone();
             std::thread::spawn(move || {

@@ -192,8 +192,22 @@
     "review": {
       "additionalProperties": false,
       "properties": {
+        "deny": {
+          "description": "reviewer names refused, case-insensitive substrings (default none)",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "reviewers": {
+          "description": "reviewers used when --reviewers is not given (default none)",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
         "script": {
-          "description": "peer-agent-review script that delivers review briefs (default: found under ~/.claude, ~/.agents or ~/.omp skills)",
+          "description": "delivery script for review briefs, peer-agent-review interface (default: found under ~/.claude, ~/.agents or ~/.omp skills)",
           "type": "string"
         }
       },

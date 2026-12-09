@@ -9,8 +9,10 @@ use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-/// Default reviewers (targets of `~/.config/peer-agent-review/targets.json`).
-pub const DEFAULT_REVIEWERS: &[&str] = &["fable", "neon"];
+/// `[review] reviewers`: the reviewers used when none are named (targets of the delivery script).
+pub fn default_reviewers() -> Vec<String> {
+    crate::config::get().review.reviewers.clone()
+}
 
 #[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
 #[serde(default, rename_all = "camelCase")]
@@ -157,16 +159,17 @@ pub fn script() -> Option<PathBuf> {
     .find(|p| p.exists())
 }
 
-/// Reviewers allowed here: never a Codex / OpenAI target.
-pub fn check_reviewers(v: &[String]) -> Result<(), String> {
+/// Reviewers must be named (`--reviewers` or `[review] reviewers`) and contain no `[review] deny`
+/// substring (case-insensitive).
+pub fn check_reviewers(v: &[String], deny: &[String]) -> Result<(), String> {
+    if v.is_empty() {
+        return Err("no reviewers: pass --reviewers or set [review] reviewers".into());
+    }
     for r in v {
         let l = r.to_lowercase();
-        if ["codex", "astra", "sol", "luna", "gpt"].iter().any(|b| l.contains(b)) {
-            return Err(format!("reviewer {r} is not allowed (Codex / OpenAI targets are not used for reviews)"));
+        if let Some(d) = deny.iter().find(|d| !d.is_empty() && l.contains(&d.to_lowercase())) {
+            return Err(format!("reviewer {r} is refused by [review] deny ({d})"));
         }
-    }
-    if v.is_empty() {
-        return Err("no reviewers".into());
     }
     Ok(())
 }
@@ -250,7 +253,7 @@ pub fn collect(id: &str) -> Option<Review> {
 
 /// A new review (no round yet).
 pub fn create(file: &str, cwd: &str, reviewers: Vec<String>, note: Option<String>) -> Result<Review, String> {
-    check_reviewers(&reviewers)?;
+    check_reviewers(&reviewers, &crate::config::get().review.deny)?;
     let home = crate::util::home();
     let file = file.strip_prefix("~/").map(|r| home.join(r).to_string_lossy().into_owned()).unwrap_or_else(|| file.to_string());
     let cwd = cwd.strip_prefix("~/").map(|r| home.join(r).to_string_lossy().into_owned()).unwrap_or_else(|| cwd.to_string());
@@ -287,22 +290,24 @@ mod tests {
     }
 
     #[test]
-    fn codex_targets_are_refused() {
-        assert!(check_reviewers(&["fable".into(), "neon".into()]).is_ok());
-        assert!(check_reviewers(&["astra".into()]).is_err());
-        assert!(check_reviewers(&["codex".into()]).is_err());
-        assert!(check_reviewers(&[]).is_err());
+    fn reviewers_follow_the_config_deny_list() {
+        let deny = vec!["codex".to_string(), "Sol".to_string()];
+        assert!(check_reviewers(&["alpha".into(), "beta".into()], &deny).is_ok());
+        assert!(check_reviewers(&["my-codex".into()], &deny).is_err());
+        assert!(check_reviewers(&["sol-2".into()], &deny).is_err(), "case-insensitive substring");
+        assert!(check_reviewers(&["codex".into()], &[]).is_ok(), "nothing is refused by default");
+        assert!(check_reviewers(&[], &deny).is_err(), "reviewers must be named");
     }
 
     #[test]
     fn the_next_brief_carries_the_last_findings() {
-        let mut r = Review { id: "R1".into(), file: "/w/README.md".into(), cwd: "/nonexistent".into(), reviewers: vec!["fable".into()], ..Default::default() };
+        let mut r = Review { id: "R1".into(), file: "/w/README.md".into(), cwd: "/nonexistent".into(), reviewers: vec!["alpha".into()], ..Default::default() };
         assert!(brief(&r, 1).contains("`수락`"));
         let mut round = Round { n: 1, ..Default::default() };
-        round.answers.insert("fable".into(), Answer { verdict: Some("changes".into()), findings: vec!["fix path".into()], ..Default::default() });
+        round.answers.insert("alpha".into(), Answer { verdict: Some("changes".into()), findings: vec!["fix path".into()], ..Default::default() });
         r.rounds.push(round);
         let b = brief(&r, 2);
-        assert!(b.contains("## Round 1 findings") && b.contains("### fable: changes") && b.contains("1. fix path"));
+        assert!(b.contains("## Round 1 findings") && b.contains("### alpha: changes") && b.contains("1. fix path"));
         assert!(!r.accepted());
     }
 }

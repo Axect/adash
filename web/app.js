@@ -2014,11 +2014,12 @@
     const body = list.length ? list.map((r) => `<section class="rv"><div class="rv-h"><b data-no-i18n>${esc(r.file.split("/").pop())}</b> <span class="muted small" data-no-i18n>${esc(r.id)} · ${esc(r.reviewers.join(", "))}</span>${r.accepted ? `<span class="rv-v ok">${esc(L2("모두 수락", "all accepted"))}</span>` : ""}<span class="spacer"></span>${r.accepted ? "" : `<button type="button" data-rv-next="${esc(r.id)}">${esc(L2("다음 라운드", "Next round"))}</button>`}</div>
       ${r.rounds.map((x) => `<div class="rv-r"><span class="muted small">${esc(L2(`라운드 ${x.n}`, `Round ${x.n}`))} · ${esc(new Date(x.startedAt).toLocaleString())}${x.commit ? ` · ${esc(x.commit)}` : ""}</span>${Object.entries(x.answers).map(([w, a]) => ans(w, a)).join("")}</div>`).join("")}</section>`).join("") : `<p class="muted">${esc(L2("아직 검토가 없습니다", "No reviews yet"))}</p>`;
     dialog(`<h3>${esc(L2("검토 라운드", "Review rounds"))}</h3><div class="rv-list">${body}</div>
-      <details class="rv-new"><summary>${esc(L2("새 검토", "New review"))}</summary><label>${esc(L2("파일", "File"))}<input name="file" placeholder="~/work/project/README.md"></label><label>${esc(L2("검토자", "Reviewers"))}<input name="reviewers" value="fable, neon"></label><label>${esc(L2("요청 (선택)", "Note (optional)"))}<input name="note"></label></details>`,
+      <details class="rv-new"><summary>${esc(L2("새 검토", "New review"))}</summary><label>${esc(L2("파일", "File"))}<input name="file" placeholder="~/work/project/README.md"></label><label>${esc(L2("검토자", "Reviewers"))}<input name="reviewers" placeholder="${esc(L2("비우면 [review] reviewers", "empty: [review] reviewers"))}"></label><label>${esc(L2("요청 (선택)", "Note (optional)"))}<input name="note"></label></details>`,
       L2("새 검토 시작", "Start review"), async (fd) => {
         const raw = String(fd.get("file") || "").trim();
         if (!raw) return;
-        try { await api("POST", "/api/reviews", { file: raw, reviewers: String(fd.get("reviewers") || "").split(",").map((x) => x.trim()).filter(Boolean), note: String(fd.get("note") || "") || null }); } catch { return; }
+        const rv = String(fd.get("reviewers") || "").split(",").map((x) => x.trim()).filter(Boolean);
+        try { await api("POST", "/api/reviews", { file: raw, ...(rv.length ? { reviewers: rv } : {}), note: String(fd.get("note") || "") || null }); } catch { return; }
         toast(L2("검토를 시작했습니다. 답은 1분마다 모읍니다", "Review started; answers are collected every minute"), 4000);
       });
     $("#dlg-form").addEventListener("click", async (e) => {

@@ -77,7 +77,7 @@ const USAGE: &str = "adash — agent dashboard (tmux backend)
   adash tell <TARGET> \"text\" [--force] [--no-wake] [--report]   untracked message (delivery gate; --force skips the input-box check and steers a working agent; a sleeping target is woken first unless --no-wake; --report sends the target's answer back to you when its turn ends)
   adash ask <TARGET> \"request\" [--file brief.md] [--from NAME] [--thread ID] [--wait [--timeout 30m]] [--magi-run ID --kind review|propose --mode accept|discuss|propose] [--no-wake]
   adash reply <THREAD> [--wait] [--timeout 30m]   print a thread's reply (marks it delivered; no terminal injection)
-  adash review start FILE [--reviewers fable,neon] [--cwd DIR] [--note TEXT] | next ID | show ID | ls [--json]   review rounds (peer-agent-review delivery; verdict 수락/수정 필요 + numbered findings)
+  adash review start FILE [--reviewers A,B] [--cwd DIR] [--note TEXT] | next ID | show ID | ls [--json]   review rounds (peer-agent-review delivery; verdict 수락/수정 필요 + numbered findings)
   adash threads [--json]
   adash thread register --from H --to NAME --marker M --brief F --kind review|propose [--mode m]   (peer_review/magi hook)
   adash thread answered --marker M [--answer FILE | < stdin]
@@ -960,13 +960,13 @@ fn run() -> Res<()> {
             Ok(())
         }
         "review" => {
-            // adash review start FILE [--reviewers fable,neon] [--cwd DIR] [--note TEXT] | next ID | ls [--json] | show ID
+            // adash review start FILE [--reviewers A,B] [--cwd DIR] [--note TEXT] | next ID | ls [--json] | show ID
             let sub = a.pos.first().map(String::as_str).unwrap_or("ls");
             match sub {
                 "start" => {
-                    let file = a.pos.get(1).ok_or("usage: adash review start FILE [--reviewers fable,neon] [--cwd DIR] [--note TEXT]")?;
+                    let file = a.pos.get(1).ok_or("usage: adash review start FILE [--reviewers A,B] [--cwd DIR] [--note TEXT]")?;
                     let cwd = a.get("cwd").unwrap_or_else(|| std::env::current_dir().map(|d| d.to_string_lossy().into_owned()).unwrap_or_default());
-                    let reviewers: Vec<String> = a.get("reviewers").map(|r| r.split(',').map(|x| x.trim().to_string()).filter(|x| !x.is_empty()).collect()).unwrap_or_else(|| reviews::DEFAULT_REVIEWERS.iter().map(|s| s.to_string()).collect());
+                    let reviewers: Vec<String> = a.get("reviewers").map(|r| r.split(',').map(|x| x.trim().to_string()).filter(|x| !x.is_empty()).collect()).unwrap_or_else(reviews::default_reviewers);
                     let r = reviews::create(file, &cwd, reviewers, a.get("note"))?;
                     let r = reviews::start_round(&r.id)?;
                     println!("{}", serde_json::to_string_pretty(&reviews::view(&r)).unwrap());
