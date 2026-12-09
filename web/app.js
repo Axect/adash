@@ -749,7 +749,17 @@
     refresh().then(() => { refreshHistory(); refreshCapacity(false); });
     setInterval(() => refreshCapacity(false), 60000);
     setInterval(refreshHistory, 15000);
-    window.addEventListener("resize", () => { if (state) render(); });
+    // One resize path: a burst of resize events redraws once, 60 ms after the last one, and only
+    // when the viewport size really changed (lanes, Now column and summary are refitted by render).
+    let rsT = 0, rsW = innerWidth, rsH = innerHeight;
+    window.addEventListener("resize", () => {
+      clearTimeout(rsT);
+      rsT = setTimeout(() => {
+        if (innerWidth === rsW && innerHeight === rsH) return;
+        rsW = innerWidth; rsH = innerHeight;
+        if (state) render();
+      }, 60);
+    });
     setInterval(() => { if (ov.open && ov.name) { pollTranscript(); } }, 2000);
     setInterval(tickCountdowns, 1000);
     setInterval(renderWorkLine, 1000);
@@ -1356,7 +1366,8 @@
     } catch { /* api() already toasted the error */ }
   }
 
-  const hhmm = (t) => new Date(t).toLocaleTimeString("ko-KR", { hour: "2-digit", minute: "2-digit", hour12: false });
+  const HHMM = new Intl.DateTimeFormat("ko-KR", { hour: "2-digit", minute: "2-digit", hour12: false });
+  const hhmm = (t) => HHMM.format(new Date(t));
   const durTxt = (ms) => fmtMin(ms / 60000) || "0분";
   const ago = (t) => `${fmtMin(Math.max(0, (now() - t) / 60000)) || "0분"} 전`;
   const SEG_KO = { asking: "질문", working: "작업 중", waiting: "대기", snoozed: "미룸", idle: "유휴", asleep: "잠듦", offline: "오프라인", error: "오류" };
@@ -1570,38 +1581,53 @@
     // Last resort: 질문 / 오류 keep only their coloured counts (labels stay in the tooltip).
     if (over()) el.classList.add("tight");
   }
-  // Re-measure after the i18n layer has swapped in the (longer) English text, which happens after this render.
-  const refit = () => requestAnimationFrame(() => { fitInfoRows(); fitSummary(); });
   // The summary's room changes when the capacity readout or the network pill loads after render.
-  { const ro = new ResizeObserver(() => requestAnimationFrame(fitSummary)); ro.observe($(".top")); ro.observe($("#summary")); ro.observe($("#capacity")); }
-  window.addEventListener("resize", refit);
+  { let q = 0; const ro = new ResizeObserver(() => { if (!q) q = requestAnimationFrame(() => { q = 0; fitSummary(); }); }); ro.observe($(".top")); ro.observe($("#summary")); ro.observe($("#capacity")); }
   // Now column (v40.2). 1) Measure every item at its natural width (".measure": nothing shrinks) and fold the
   // optional marks, highest data-p first (magi → progress → cache → draft → held → decisions), until the row fits.
   // 2) Release: only the auxiliary text (.st-a: elapsed time, tool name) may shrink with "…"; the core state, the
   // error code and ↻ keep their width (the status container's min-width is pinned to its core part).
+  // Batched: every row is put in measuring state first (writes), then all widths are read in one
+  // pass, then the folds are written; a row whose content and width did not change keeps its fold.
+  const fitMemo = new WeakMap();
   function fitInfoRows() {
-    for (const row of document.querySelectorAll("#lane-info .lrow[data-agent]")) {
-      const items = [...row.querySelectorAll("[data-p]")], more = row.querySelector(".c-more"), st = row.querySelector(".st-txt");
-      if (st) st.style.minWidth = "";
-      row.classList.add("measure");
-      items.forEach((el) => { el.hidden = false; });
-      more.hidden = true;
-      const fits = () => row.scrollWidth <= row.clientWidth + 0.5;
-      if (!fits()) {
-        const order = items.filter((el) => +el.dataset.p > 0).sort((x, y) => +y.dataset.p - +x.dataset.p);
+    const rows = [...document.querySelectorAll("#lane-info .lrow[data-agent]")].map((row) => ({ row, items: [...row.querySelectorAll("[data-p]")], more: row.querySelector(".c-more"), st: row.querySelector(".st-txt") }));
+    const todo = rows.filter((r) => { const m = fitMemo.get(r.row); return !m || m.w !== r.row.clientWidth; });
+    if (!todo.length) return;
+    // write
+    for (const r of todo) {
+      if (r.st) r.st.style.minWidth = "";
+      r.row.classList.add("measure");
+      r.items.forEach((el) => { el.hidden = false; });
+      r.more.hidden = true;
+    }
+    // read
+    for (const r of todo) {
+      r.cw = r.row.clientWidth; r.sw = r.row.scrollWidth;
+      r.gap = parseFloat(getComputedStyle(r.row).columnGap) || 0;
+      r.iw = r.items.map((el) => el.offsetWidth);
+      if (r.st) { const core = r.st.querySelector(".st-c"); r.stMin = core ? Math.ceil(core.offsetWidth + Math.max(0, r.st.offsetWidth - [...r.st.children].reduce((w, c) => w + c.offsetWidth, 0))) : 0; }
+    }
+    // decide and write
+    const MORE_W = 30;
+    for (const r of todo) {
+      let over = r.sw - r.cw - 0.5;
+      if (over > 0) {
+        const order = r.items.map((el, k) => ({ el, w: r.iw[k] })).filter((x) => +x.el.dataset.p > 0).sort((x, y) => +y.el.dataset.p - +x.el.dataset.p);
         let n = 0;
-        for (const el of order) {
-          el.hidden = true; n++;
-          more.hidden = false; more.textContent = `+${n}`;
-          if (fits()) break;
+        over += MORE_W + r.gap;
+        for (const x of order) {
+          if (over <= 0) break;
+          x.el.hidden = true; n++; over -= x.w + r.gap;
         }
-        more.dataset.tip = items.map((el) => el.dataset.tip).filter(Boolean).join("\n\n");
+        if (n) { r.more.hidden = false; r.more.textContent = `+${n}`; }
+        r.more.dataset.tip = r.items.map((el) => el.dataset.tip).filter(Boolean).join("\n\n");
       }
-      if (st) { const core = st.querySelector(".st-c"); const pad = st.offsetWidth - [...st.children].reduce((w, c) => w + c.offsetWidth, 0); st.style.minWidth = core ? `${Math.ceil(core.offsetWidth + Math.max(0, pad))}px` : "0px"; }
-      row.classList.remove("measure");
+      if (r.st && r.stMin) r.st.style.minWidth = `${r.stMin}px`;
+      r.row.classList.remove("measure");
+      fitMemo.set(r.row, { w: r.cw });
     }
   }
-  window.addEventListener("resize", () => requestAnimationFrame(fitInfoRows));
   function renderLanes() {
     const { rows, from, now } = model;
     const W = Math.max(50, $("#lane-time").clientWidth);
@@ -1826,7 +1852,9 @@
     renderBoardEmpty();
     H("#lane-info").innerHTML = R.join("");
     renderHiddenProj();
-    fitInfoRows(); refit();
+    // after the i18n observer (a microtask queued by the mutation above) swapped in English text,
+    // in the same task: no extra frame between drawing and fitting
+    queueMicrotask(() => { fitInfoRows(); fitSummary(); });
   }
 
   // Empty / degraded board states (v40): first run (no agents at all) and a filter with nothing to show.

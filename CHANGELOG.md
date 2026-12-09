@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Board performance when the window is resized: one redraw 60 ms after the last resize event (and only when the size changed) instead of a full redraw on every event; the Now column is fitted once per redraw with all widths read in one pass (it ran four times per event, alternating writes and reads); the time formatter is created once. On a 3,400-node board, 61 width changes went from 34,504 forced layouts and 12.9 s to about 220 layouts and 2–3 s. `scripts/perf_resize.mjs` repeats the measurement.
 - Cleanup suggestions (**⋯ → Cleanup suggestions**, `GET /api/cleanup`): agents asleep for more than 21 days (**Close**: off the board, the session stays reopenable; `POST /api/sleep/forget`) and projects untouched for more than 28 days (**Archive**), per row or **Apply all** after a confirmation. Never applied on its own.
 - `adash digest [--since 24h] [--stuck-hours 3] [--json]`: agents that finished in the window (one line of their last answer; those put to sleep since then too), open questions, decisions waiting, errors, and agents working longer than `--stuck-hours`. For a morning brief or a remote host reading this one.
 - Failed answers are handed over: when entering a question's answer fails (the box is not on the screen, the prompt cannot be driven, a read-back differs), the card shows the terminal screen (refreshed every 2 s) next to each answer as text, with **Type in terminal** (typed at the cursor, no Enter) and **Copy**. Demo: `?answer=fail`.
