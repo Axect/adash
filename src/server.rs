@@ -1698,6 +1698,12 @@ fn decisions_from_transcript(sh: &Shared, snap: &mut Snapshot) {
 }
 
 fn attach_drafts(sh: &Shared, snap: &mut Snapshot) {
+    // answers that name commits: checked against git in the agent's folder (cached per answer)
+    for a in snap.agents.iter_mut().filter(|a| matches!(a.state.as_str(), "done" | "idle" | "asking")) {
+        if let Some(cwd) = a.cwd.clone().or_else(|| (!a.worktree_path.is_empty()).then(|| a.worktree_path.clone().into())) {
+            a.commit_check = crate::claims::cached(&cwd, &a.last_message);
+        }
+    }
     let d = sh.drafts.plock();
     let au = sh.auth.plock();
     let qd = sh.queued.plock();

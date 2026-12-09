@@ -34,7 +34,18 @@
    "note": "",
    "role": "Backend collector",
    "ambiguous": false,
-   "ask": null
+   "ask": null,
+   "commitCheck": {
+    "missing": [],
+    "untouched": [
+     {
+      "file": "CHANGELOG",
+      "commits": [
+       "e8b0bd1"
+      ]
+     }
+    ]
+   }
   },
   {
    "name": "FRONTEND",

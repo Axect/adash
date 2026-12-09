@@ -1213,3 +1213,5 @@ body.mobile .dc-other, body.mobile .dc-done { min-height: 44px; font-size: 15px;
 .rv-v.ok { color: var(--signal-ok-text, var(--success)); }
 .rv-v.bad { color: var(--signal-error-text); }
 .rv-new label { display: block; margin-top: 6px; }
+.claim-note { display: flex; gap: 8px; align-items: baseline; margin: 4px 12px; padding: 4px 8px; border: 1px solid var(--signal-warn-border, var(--border)); border-radius: 6px; font-size: var(--fs-s); color: var(--info-warn); }
+.claim-tag { font-weight: 600; white-space: nowrap; }

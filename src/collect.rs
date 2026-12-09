@@ -52,6 +52,9 @@ pub struct Agent {
     pub subagents: Option<Value>,
     /// unsent text in the agent's own input box: {text, readable, source, seenAt} (scanned ~10 s)
     pub draft: Option<Value>,
+    /// its last answer names commits or changed files git does not confirm: {missing, untouched}
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub commit_check: Option<Value>,
     /// login prompt on the agent's screen (state "auth"): {reason, phrase, url?, code?, since}
     pub auth: Option<Value>,
     /// input the harness holds until its turn ends: {phrase, sendNowKey, since}
@@ -338,6 +341,7 @@ impl Collector {
                     rss_mb: None,
                     subagents: None,
                     draft: None,
+                    commit_check: None,
                     auth: None,
                     queued: None,
                     outdated: None,

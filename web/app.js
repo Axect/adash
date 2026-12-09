@@ -3566,7 +3566,7 @@
     $(".tabs [data-tab=threads]").textContent = `검토 요청${nThreads ? ` (${nThreads})` : ""}`;
     $(".tabs [data-tab=tasks]").textContent = `내 할 일${nTasks ? ` (${nTasks})` : ""}`;
     $("#composer").hidden = !ov.name;
-    renderInfo(); renderThreads(); renderTasks(); renderWorkLine(); renderHeld(); renderAskCard(); renderAuthCard(); renderRelayCard(); renderMagiStrip(); renderDecisions(); renderDraftStrip(); renderQueuedStrip(); updatePrefixWarn(); renderBtwNote();
+    renderInfo(); renderThreads(); renderTasks(); renderWorkLine(); renderHeld(); renderAskCard(); renderAuthCard(); renderRelayCard(); renderMagiStrip(); renderDecisions(); renderClaimNote(); renderDraftStrip(); renderQueuedStrip(); updatePrefixWarn(); renderBtwNote();
     if (!ov.name) { H("#chat-log").innerHTML = `<p class="muted">보드에서 에이전트를 고르면 대화가 여기에 열립니다.</p>`; }
   }
   // ---------- triage: ack, next unread (A2) ----------
@@ -4723,6 +4723,17 @@ html = `<dl class="kv"><dt>제목</dt><dd>${esc(a.title || "-")}</dd>
     }
   }
   // Above the composer while a btw is open: normal messages wait until it is closed.
+  // The last answer names commits or changed files that git does not confirm (agent.commitCheck).
+  function renderClaimNote() {
+    const el = $("#claim-note"), c = ov.open && ov.name ? agentBy(ov.name)?.commitCheck : null;
+    el.hidden = !c;
+    if (!c) return;
+    const parts = [
+      ...(c.missing || []).map((id) => L2(`커밋 ${id} 이(가) 이 폴더의 git에 없습니다`, `commit ${id} is not in this folder's git`)),
+      ...(c.untouched || []).map((u) => L2(`${u.file} 은(는) ${u.commits.join(", ")} 에서 바뀌지 않았습니다`, `${u.file} is not changed in ${u.commits.join(", ")}`)),
+    ];
+    H("#claim-note").innerHTML = `<span class="claim-tag">⚠ ${esc(L2("보고와 git이 다름", "Report vs git"))}</span><span data-no-i18n>${esc(parts.join(" · "))}</span>`;
+  }
   function renderBtwNote() {
     const el = $("#btw-note"), a = ov.open && ov.name ? agentBy(ov.name) : null, open = !!a?.btw?.open;
     el.hidden = !open;

@@ -5,6 +5,7 @@ mod analytics;
 mod ask;
 mod auth;
 mod btw;
+mod claims;
 mod collect;
 mod commands;
 mod config;
