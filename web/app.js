@@ -405,6 +405,10 @@
       else Object.assign(r, { status: "delivered", phase: "delivered", heldReason: null, deliveredAt: Date.now() });
       return structuredClone(r);
     }
+    // ?answer=fail: an answer that could not be entered (the hand-over panel)
+    if (method === "POST" && /\/api\/agents\/[^/]+\/answer$/.test(path) && new URLSearchParams(location.search).get("answer") === "fail") return { jobId: "fx-fail" };
+    if (method === "GET" && path === "/api/answers/fx-fail") return { state: "failed", k: 1, n: 2, reason: L2("질문 상자가 화면에 없습니다", "the question box is not on the screen"), body: null };
+    if (method === "GET" && /\/api\/agents\/[^/]+\/screen$/.test(path)) return { text: "╭─ Ask · 1/2 ─────────────────────────╮\n│ Which channels should I retrain?  │\n│ ☐ Band A  ☐ Survey A  ☐ Band B     │\n╰────────────────────────────────────╯\n> " };
     if (method === "POST" && path === "/api/broadcast") return { results: body.targets.map((n, i) => (i % 3 === 2 ? { name: n, delivered: false, held: "possible_draft" } : { name: n, delivered: true, mode: "line" })) };
     if (method === "GET" && path.startsWith("/api/search")) {
       const q = new URLSearchParams(path.split("?")[1]).get("q") || "";
@@ -4064,7 +4068,35 @@
     if (j.state === "done" && j.mismatch?.length) return `<div class="aj warn"><b>${esc(L2("답이 다르게 들어갔습니다", "An answer was recorded differently"))}: ${esc(j.mismatch.map((m) => m.label || m.id).join(", "))}</b>${j.mismatch.map((m) => `<div class="muted small">${esc(m.label || m.id)} · ${esc(L2("보낸 값", "sent"))}: ${esc(m.sent)} · ${esc(L2("기록", "recorded"))}: ${esc(m.recorded)}</div>`).join("")}<div class="aj-act"><button data-act="aj-fix" data-name="${esc(j.name)}">${esc(L2("정정 메시지 초안", "Draft a correction"))}</button><button data-act="aj-dismiss" data-name="${esc(j.name)}">${esc(L2("닫기", "Dismiss"))}</button></div></div>`;
     if (j.state === "done") return `<div class="aj done"><b>${j.verified === false ? "답을 넣었습니다 · 반영은 확인하지 못함" : "답을 넣었습니다 ✓"}</b>${prog ? `<span class="muted small">${prog}</span>` : ""}${j.verified === false ? `<div class="muted small">터미널에서 한 번 확인해 주세요.</div><div class="aj-act"><button data-act="focus" data-name="${esc(j.name)}">터미널 열기</button><button data-act="aj-close">닫기</button></div>` : ""}</div>`;
     if (j.state === "unknown") return `<div class="aj warn"><b>진행 상태를 확인하지 못했습니다</b><div class="muted small">답이 들어갔을 수 있습니다. 다시 보내기 전에 터미널에서 확인하세요.${j.reason ? ` (${esc(j.reason)})` : ""}</div><div class="aj-act"><button data-act="focus" data-name="${esc(j.name)}">터미널 열기</button><button data-act="aj-close">닫기</button></div></div>`;
-    return `<div class="aj failed"><b>답을 넣지 못했습니다${prog ? ` (${prog}에서 멈춤)` : ""}</b><div class="muted small">${esc(j.reason || "이유 없음")}</div><div class="aj-act"><button data-act="view" data-v="terminal">${t_("터미널 보기")}</button>${ajRetryOk(j) ? `<button class="primary" data-act="aj-retry" title="${esc(L2("칸마다 비우고 처음부터 다시 넣습니다", "Clears each field and enters every answer again"))}">${esc(L2("처음부터 다시 입력", "Enter again from the start"))}</button>` : ""}<button data-act="focus" data-name="${esc(j.name)}">터미널 열기</button><button data-act="aj-close">닫기</button></div></div>`;
+    return `<div class="aj failed"><b>답을 넣지 못했습니다${prog ? ` (${prog}에서 멈춤)` : ""}</b><div class="muted small">${esc(j.reason || "이유 없음")}</div><div class="aj-act"><button data-act="view" data-v="terminal">${t_("터미널 보기")}</button>${ajRetryOk(j) ? `<button class="primary" data-act="aj-retry" title="${esc(L2("칸마다 비우고 처음부터 다시 넣습니다", "Clears each field and enters every answer again"))}">${esc(L2("처음부터 다시 입력", "Enter again from the start"))}</button>` : ""}<button data-act="focus" data-name="${esc(j.name)}">터미널 열기</button><button data-act="aj-close">닫기</button></div>${handoverHtml(j)}</div>`;
+  }
+  // A failed answer is handed over: the terminal screen next to each answer as text, ready to copy
+  // or type into the terminal (without Enter) where the harness is waiting.
+  function handoverLines(j) {
+    const ask = agentBy(j.name)?.ask, qs = ask ? askQuestions(ask) : [];
+    return (j.body?.answers || []).map((x) => {
+      const q = qs.find((y) => y.id === x.id) || {}, opts = q.options || [];
+      const lab = (i) => opts[i]?.label ?? String(i + 1);
+      const v = x.text != null && x.text !== "" ? x.text : Array.isArray(x.optionIndices) ? x.optionIndices.map(lab).join(", ") : x.optionIndex != null ? lab(x.optionIndex) : "";
+      return { q: q.question || x.id, v };
+    }).filter((l) => l.v);
+  }
+  function handoverHtml(j) {
+    const lines = handoverLines(j);
+    if (!lines.length) return "";
+    setTimeout(() => refreshHandover(j.name), 0);
+    return `<div class="ho"><div class="ho-screen" data-ho-screen="${esc(j.name)}"><span class="muted small">${esc(t_("터미널 화면 불러오는 중…"))}</span></div><div class="ho-ans"><div class="muted small">${esc(L2("넣으려던 답 · 터미널에서 직접 넣으세요", "The answers to enter · put them in the terminal yourself"))}</div>${lines.map((l, i) => `<div class="ho-row"><div class="ho-q muted small" data-no-i18n>${esc(l.q)}</div><div class="ho-v" data-no-i18n>${esc(l.v)}</div><button type="button" data-act="ho-type" data-i="${i}" title="${esc(L2("Enter 없이 터미널 입력 위치에 입력", "Types it at the terminal's cursor, without Enter"))}">${esc(L2("터미널에 입력", "Type in terminal"))}</button><button type="button" data-act="ho-copy" data-i="${i}">${esc(L2("복사", "Copy"))}</button></div>`).join("")}</div></div>`;
+  }
+  async function refreshHandover(name) {
+    const el = $(`[data-ho-screen="${CSS.escape(name)}"]`); if (!el) return;
+    try {
+      const r = await api("GET", `/api/agents/${enc(name)}/screen`, undefined, { quiet: true });
+      const box = $(`[data-ho-screen="${CSS.escape(name)}"]`); if (!box) return;
+      box.innerHTML = `<pre class="ho-pre">${ansiHtml((r?.text || "").replace(/\n+$/, "")) || esc(t_("(터미널 화면 없음)"))}</pre>`;
+      box.querySelector("pre").scrollTop = 1e6;
+    } catch (e) { el.innerHTML = `<span class="muted small">${esc(e.message)}</span>`; }
+    clearTimeout(refreshHandover.t);
+    refreshHandover.t = setTimeout(() => { if (answerJobs.get(name)?.state === "failed" && ov.name === name) refreshHandover(name); }, 2000);
   }
   const normJob = (r) => ({ state: r.state || r.status || "running", step: r.step || r.phase, k: r.k ?? r.done ?? r.progress?.done, n: r.n ?? r.total ?? r.progress?.total, verified: r.verified, reason: r.reason || r.error, mismatch: r.result?.mismatch || [], submitted: !!r.result?.submitted });
   function setJob(name, j) { answerJobs.set(name, { ...answerJobs.get(name), ...j, name }); renderAskCard(); render(); }
@@ -4080,11 +4112,11 @@
     let r;
     try { r = await api("POST", `/api/agents/${enc(name)}/answer`, body, { quiet: true }); }
     catch (e) {
-      answerJobs.delete(name);
-      // No /answer (or it cannot drive this prompt): fall back to answering in the terminal.
-      if ([404, 405, 409, 501].includes(e.status)) ov.answerUnsupported.add(name);
-      else toast(`답을 보내지 못했습니다: ${e.message}`);
-      renderAskCard(); render(); return;
+      // No /answer on this server: answer in the terminal. Anything else (the prompt cannot be
+      // driven, not on screen, …): a failed job, with the answers handed over next to the screen.
+      if ([404, 405, 501].includes(e.status)) { answerJobs.delete(name); ov.answerUnsupported.add(name); renderAskCard(); render(); return; }
+      setJob(name, { state: "failed", reason: e.message });
+      return;
     }
     // Older servers answer synchronously.
     if (!r?.jobId) { setJob(name, { state: r?.ok === false ? "failed" : "done", k: n, verified: r?.verified, reason: r?.error }); return endJob(name, r?.verified === false ? 600000 : 2500); }
@@ -5255,6 +5287,12 @@ html = `<dl class="kv"><dt>제목</dt><dd>${esc(a.title || "-")}</dd>
       const lines = j.mismatch.map((m) => L2(`- ${m.label || m.id}: 기록된 값이 아니라 "${m.sent}" 입니다.`, `- ${m.label || m.id}: the answer is "${m.sent}", not what was recorded.`));
       $("#composer-text").value = [L2("방금 폼 답 가운데 잘못 기록된 칸이 있습니다. 아래 값으로 고쳐서 진행해 주세요.", "Some form answers were recorded wrong. Please use these values:"), ...lines].join("\n");
       answerJobs.delete(b.dataset.name); renderAskCard(); $("#composer-text").focus();
+    }
+    else if (a === "ho-type" || a === "ho-copy") {
+      const j = answerJobs.get(ov.name), l = j && handoverLines(j)[+b.dataset.i];
+      if (!l) return;
+      if (a === "ho-copy") navigator.clipboard?.writeText(l.v).then(() => toast(L2("복사했습니다", "Copied"), 1500), () => toast(l.v, 6000));
+      else termInput({ text: l.v }).then(() => setTimeout(() => refreshHandover(ov.name), 300));
     }
     else if (a === "ask-skip-q") { const inp = $(`#ask-card .ask-text[data-q="${CSS.escape(b.dataset.q)}"]`); if (inp) { inp.value = SKIP_TEXT; askTextChanged(inp); } }
     else if (a === "dec-opt") setComposerItem(+b.dataset.n, b.dataset.o);

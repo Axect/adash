@@ -1215,3 +1215,10 @@ body.mobile .dc-other, body.mobile .dc-done { min-height: 44px; font-size: 15px;
 .rv-new label { display: block; margin-top: 6px; }
 .claim-note { display: flex; gap: 8px; align-items: baseline; margin: 4px 12px; padding: 4px 8px; border: 1px solid var(--signal-warn-border, var(--border)); border-radius: 6px; font-size: var(--fs-s); color: var(--info-warn); }
 .claim-tag { font-weight: 600; white-space: nowrap; }
+.ho { display: grid; grid-template-columns: minmax(0, 3fr) minmax(0, 2fr); gap: 10px; margin-top: 8px; }
+.ho-screen { min-width: 0; }
+.ho-pre { max-height: 260px; overflow: auto; margin: 0; padding: 6px 8px; font: 11px/1.3 var(--mono); white-space: pre-wrap; overflow-wrap: anywhere; background: var(--bg); border: 1px solid var(--border); border-radius: 6px; }
+.ho-row { border-top: 1px solid var(--border); padding: 4px 0; }
+.ho-v { white-space: pre-wrap; margin: 2px 0 4px; }
+.ho-row button { height: 24px; margin-right: 4px; }
+body.mobile .ho { grid-template-columns: 1fr; }
