@@ -2730,6 +2730,20 @@ fn scan_sleep(sh: &Arc<Shared>, snap: &Snapshot) {
     });
 }
 
+/// Completion reports (`tell --report`): the target's answer back to its sender, woken if asleep.
+fn scan_reports(sh: &Arc<Shared>, snap: &Snapshot) {
+    crate::reports::tick(snap, now_ms(), |to, text| {
+        if find(&sh.snap.plock().agents, to).is_none() {
+            match crate::sleep::wake(sh, to, "report") {
+                Some(Ok(_)) => refresh(sh),
+                _ => return false,
+            }
+        }
+        let s = sh.snap.plock().clone();
+        op_send(&s, to, text, &[], false).is_ok_and(|v| v["delivered"] == true)
+    });
+}
+
 /// Drafts, magi delivery and synthesis prompts, external thread detection (every 10 s).
 fn background_round(sh: &Arc<Shared>, n: u32) {
     backend_watchdog();
@@ -2740,6 +2754,7 @@ fn background_round(sh: &Arc<Shared>, n: u32) {
     scan_outdated(sh);
     scan_btw(&snap);
     scan_sleep(sh, &snap);
+    scan_reports(sh, &snap);
     scan_project_arrivals(sh, &snap);
     for mut st in crate::magi::RunState::load_all().into_iter().filter(|r| matches!(r.status.as_str(), "queued" | "held")) {
         // a run nobody delivered within a day is stale
@@ -4150,7 +4165,20 @@ fn api(sh: &Shared, method: &Method, segs: &[&str], body: &str, query: &str) -> 
                         }
                     }
                     // an agent's `adash tell`: record the sender (agent→agent message, not human)
-                    if let (Ok(v), Some(from)) = (&r, j["from"].as_str().filter(|f| !f.is_empty() && *f != "human")) {
+                    if let (Ok(v), Some(from)) = (&mut r, j["from"].as_str().filter(|f| !f.is_empty() && *f != "human")) {
+                        // `--report`: its answer goes back to the sender when the turn ends
+                        if v["delivered"] == true && j["report"] == true {
+                            if let Some(t) = find(&s.agents, v["name"].as_str().unwrap_or(name)) {
+                                crate::reports::add(crate::reports::Pending {
+                                    identity: t.identity.clone(),
+                                    target: t.name.clone(),
+                                    to: from.to_string(),
+                                    sent_at: now_ms(),
+                                    seen_working: false,
+                                });
+                                v["report"] = json!(true);
+                            }
+                        }
                         if v["delivered"] == true {
                             if let Some(db) = sh.analytics.plock().as_ref() {
                                 db.record_agent_send(

@@ -31,6 +31,7 @@ mod push;
 mod registry;
 mod remote;
 mod report;
+mod reports;
 mod restore;
 mod server;
 mod session;
@@ -71,7 +72,7 @@ const USAGE: &str = "adash — agent dashboard (tmux backend)
   adash focus <NAME>                 show the agent's terminal
   adash sessions [query…] [--limit 20] [--json]   past sessions by title / name / project / first prompt (no query: most recent)
   adash reopen <NAME|session-file>   resume a closed or past session in a new terminal
-  adash tell <TARGET> \"text\" [--force] [--no-wake]   untracked message (delivery gate; --force skips the input-box check and steers a working agent; a sleeping target is woken first unless --no-wake)
+  adash tell <TARGET> \"text\" [--force] [--no-wake] [--report]   untracked message (delivery gate; --force skips the input-box check and steers a working agent; a sleeping target is woken first unless --no-wake; --report sends the target's answer back to you when its turn ends)
   adash ask <TARGET> \"request\" [--file brief.md] [--from NAME] [--thread ID] [--wait [--timeout 30m]] [--magi-run ID --kind review|propose --mode accept|discuss|propose] [--no-wake]
   adash reply <THREAD> [--wait] [--timeout 30m]   print a thread's reply (marks it delivered; no terminal injection)
   adash threads [--json]
@@ -791,13 +792,17 @@ fn run() -> Res<()> {
             let (k, text) = (a.pos[0].clone(), a.pos[1..].join(" "));
             let force = a.has("force");
             let no_wake = a.has("no-wake");
+            let report = a.has("report");
             // an agent's `tell` is not a human interaction; a plain shell is
             let from = collect_now().ok().and_then(|(_, s)| whoami_name(&s));
+            if report && (from.is_none() || !server_up()) {
+                return Err("--report needs the dashboard running and the sender to be an agent (run it inside an adash terminal)".into());
+            }
             let waking = !no_wake && server_up() && asleep_target(&k);
             if waking {
                 eprint!("waking {k}… ");
             }
-            let v = api_or("POST", &format!("/api/agents/{k}/send"), json!({"text": text, "force": force, "from": from, "channel": "cli-tell", "noWake": no_wake}), || {
+            let v = api_or("POST", &format!("/api/agents/{k}/send"), json!({"text": text, "force": force, "from": from, "channel": "cli-tell", "noWake": no_wake, "report": report}), || {
                 let (_, s) = collect_now()?;
                 let v = server::op_send(&s, &k, &text, &[], force)?;
                 if v["delivered"] == true && from.is_none() {
@@ -809,7 +814,7 @@ fn run() -> Res<()> {
                 Ok(v)
             })?;
             if v["delivered"] == true {
-                println!("sent to {} (mode {}{})", v["name"].as_str().unwrap_or(&k), v["mode"].as_str().unwrap_or("line"), v["file"].as_str().map(|f| format!(", file {f}")).unwrap_or_default());
+                println!("sent to {} (mode {}{}){}", v["name"].as_str().unwrap_or(&k), v["mode"].as_str().unwrap_or("line"), v["file"].as_str().map(|f| format!(", file {f}")).unwrap_or_default(), if v["report"] == true { "; its answer will be reported back" } else { "" });
                 Ok(())
             } else {
                 Err(format!("held ({}{}): not sent to {}; retry with --force", v["held"].as_str().unwrap_or("?"), v["detail"].as_str().map(|d| format!(": {d}")).unwrap_or_default(), v["name"].as_str().unwrap_or(&k)))
