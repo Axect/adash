@@ -6,6 +6,16 @@ use crate::collect::Snapshot;
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
 
+/// Every project the dashboard knows: settings, live agents, sleeping and closed agents (the
+/// same set the cleanup list and the project actions — archive, hide — accept).
+pub fn project_names(meta: &crate::meta::Meta, snap: &Snapshot, asleep: &BTreeMap<String, Value>, closed: &Value) -> std::collections::BTreeSet<String> {
+    let mut names: std::collections::BTreeSet<String> = meta.projects.keys().cloned().collect();
+    names.extend(snap.agents.iter().map(|a| a.project.clone()));
+    names.extend(asleep.values().chain(closed.as_object().into_iter().flatten().map(|(_, v)| v)).filter_map(|e| e["project"].as_str().map(String::from)));
+    names.retain(|n| !n.is_empty());
+    names
+}
+
 pub const ASLEEP_DAYS: i64 = 21;
 pub const PROJECT_DAYS: i64 = 28;
 const DAY: i64 = 86_400_000;
@@ -78,5 +88,15 @@ mod tests {
         assert_eq!(s["agents"][0]["days"], 30);
         let names: Vec<&str> = s["projects"].as_array().unwrap().iter().map(|p| p["name"].as_str().unwrap()).collect();
         assert_eq!(names, ["dusty", "gone"], "no activity known: not suggested; archived: not suggested");
+    }
+
+    // 2026-12-10: "gone" (known only from a closed agent) was suggested but archive said
+    // "unknown project"; both use project_names now
+    #[test]
+    fn a_project_known_only_from_closed_agents_is_a_project() {
+        let closed = json!({"/s/c": {"project": "gone", "closedAt": 1}});
+        let names = project_names(&crate::meta::Meta::default(), &Snapshot::default(), &BTreeMap::new(), &closed);
+        assert!(names.contains("gone"));
+        assert!(!names.contains(""));
     }
 }

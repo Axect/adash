@@ -460,8 +460,10 @@ fn op_btw_close(a: &crate::collect::Agent) -> Result<Value, (u16, String)> {
 fn op_project(sh: &Shared, name: &str, action: &str, j: &Value) -> Result<Value, (u16, Value)> {
     let bad = |c: u16, e: String| (c, json!({"error": e}));
     let snap = sh.snap.plock().clone();
-    // a project is known from its settings, a live agent, or a closed agent still on the board
-    let known = Meta::load().projects.contains_key(name) || snap.agents.iter().any(|a| a.project == name) || sh.history.plock().has_project(name);
+    // a project is known from its settings, a live, sleeping or closed agent, or the history (the
+    // set the cleanup list offers)
+    let known = crate::cleanup::project_names(&Meta::load(), &snap, &crate::sleep::Store::load().asleep, &crate::lifecycle::load_store()).contains(name)
+        || sh.history.plock().has_project(name);
     if !known {
         return Err(bad(404, format!("unknown project {name}")));
     }
@@ -3460,15 +3462,8 @@ fn api(sh: &Shared, method: &Method, segs: &[&str], body: &str, query: &str) -> 
         // cleanup suggestions: agents asleep > 3 weeks (forget), projects untouched > 4 weeks (archive)
         (Method::Get, ["api", "cleanup"]) => {
             let (m, s, asleep, closed) = (Meta::load(), snap(), crate::sleep::Store::load().asleep, crate::lifecycle::load_store());
-            // every project known: settings, live, sleeping and closed agents
-            let mut names: std::collections::BTreeSet<String> = m.projects.keys().cloned().collect();
-            names.extend(s.agents.iter().map(|a| a.project.clone()));
-            names.extend(
-                asleep.values().chain(closed.as_object().into_iter().flatten().map(|(_, v)| v)).filter_map(|e| e["project"].as_str().map(String::from)),
-            );
-            let projects: Vec<(String, bool)> = names
+            let projects: Vec<(String, bool)> = crate::cleanup::project_names(&m, &s, &asleep, &closed)
                 .into_iter()
-                .filter(|n| !n.is_empty())
                 .map(|n| {
                     let a = m.projects.get(&n).is_some_and(|p| p.archived);
                     (n, a)
