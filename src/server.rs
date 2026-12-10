@@ -4315,6 +4315,8 @@ fn api(sh: &Shared, method: &Method, segs: &[&str], body: &str, query: &str) -> 
                         ));
                     }
                     let force = j["force"].as_bool().unwrap_or(false);
+                    // session record size before the send: a report reads only what follows
+                    let pre_size = find(&s.agents, name).and_then(|a| a.session_path.as_ref()).and_then(|p| std::fs::metadata(p).ok()).map_or(0, |m| m.len());
                     // "close the box with Esc and send": dismiss the harness's selection box first
                     if j["dismissDialog"] == true {
                         if let Some(a) = find(&s.agents, name) {
@@ -4345,6 +4347,12 @@ fn api(sh: &Shared, method: &Method, segs: &[&str], body: &str, query: &str) -> 
                                     sent_at: now_ms(),
                                     seen_working: false,
                                     baseline: crate::reports::answer_hash(&t.last_message),
+                                    session: t
+                                        .session_path
+                                        .as_ref()
+                                        .filter(|p| p.extension().is_some_and(|e| e == "jsonl"))
+                                        .map(|p| p.to_string_lossy().into_owned()),
+                                    offset: pre_size,
                                 });
                                 v["report"] = json!(true);
                             }

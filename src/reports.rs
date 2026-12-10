@@ -26,6 +26,75 @@ pub struct Pending {
     /// hash of the target's last answer when the message was sent: that answer is never the report
     #[serde(default)]
     pub baseline: u64,
+    /// session record (omp / Claude Code JSONL) and its size when the message was sent: the
+    /// report is the final answer recorded after the message's user record
+    #[serde(default)]
+    pub session: Option<String>,
+    #[serde(default)]
+    pub offset: u64,
+}
+
+/// The final answer of the turn a message started, read from the session record after `offset`:
+/// the first user record, then an assistant record that ends the turn (omp stopReason
+/// stop / length / error, an `ask` tool call; Claude Code stop_reason end_turn). (record id,
+/// text, how it ended) — None while the turn runs.
+pub fn turn_answer(jsonl: &str) -> Option<(String, String, &'static str)> {
+    let mut seen_user = false;
+    let mut last: Option<(String, String, &'static str)> = None;
+    for l in jsonl.lines() {
+        let Ok(v) = serde_json::from_str::<serde_json::Value>(l) else { continue };
+        let m = &v["message"];
+        let role = m["role"].as_str().or(v["type"].as_str().filter(|t| *t == "user" || *t == "assistant")).unwrap_or("");
+        if role == "user" {
+            // a tool result is a user record in Claude Code: not the message
+            let tool_result = m["content"].as_array().is_some_and(|c| c.iter().any(|x| x["type"] == "tool_result"));
+            if !tool_result {
+                if seen_user && last.is_some() {
+                    break;
+                }
+                seen_user = true;
+            }
+            continue;
+        }
+        if role != "assistant" || !seen_user {
+            continue;
+        }
+        let parts = m["content"].as_array().cloned().unwrap_or_default();
+        let text: String = parts.iter().filter(|x| x["type"] == "text").filter_map(|x| x["text"].as_str()).collect::<Vec<_>>().join("\n");
+        let ask = parts.iter().any(|x| (x["type"] == "toolCall" || x["type"] == "tool_use") && x["name"] == "ask");
+        let stop = m["stopReason"].as_str().or(m["stop_reason"].as_str()).unwrap_or("");
+        let end = if ask {
+            "asking"
+        } else {
+            match stop {
+                "stop" | "length" | "end_turn" | "max_tokens" => "done",
+                "error" => "error",
+                _ => continue,
+            }
+        };
+        let id = v["id"].as_str().or(v["uuid"].as_str()).unwrap_or("").to_string();
+        last = Some((id, text.trim().to_string(), end));
+        if end != "done" {
+            break;
+        }
+    }
+    last
+}
+
+fn sent_path() -> PathBuf {
+    path().with_file_name(if cfg!(test) { format!("adash-test-reports-sent-{}.json", std::process::id()) } else { "reports_sent.json".into() })
+}
+
+/// Record ids already reported (one answer is never reported twice).
+fn sent_ids() -> Vec<String> {
+    std::fs::read_to_string(sent_path()).ok().and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default()
+}
+
+fn mark_sent(id: &str) {
+    let mut v = sent_ids();
+    v.push(id.to_string());
+    let n = v.len();
+    let _ = crate::util::atomic_write(&sent_path(), serde_json::to_string(&v[n.saturating_sub(300)..]).unwrap_or_default().as_bytes());
 }
 
 pub fn answer_hash(text: &str) -> u64 {
@@ -104,6 +173,29 @@ pub fn tick(snap: &Snapshot, now: i64, mut send: impl FnMut(&str, &str) -> bool)
     let before = v.clone();
     v.retain_mut(|p| {
         let target = snap.agents.iter().find(|a| a.identity == p.identity);
+        // a session record: only the answer recorded after the message counts, once per record
+        if let Some(sess) = &p.session {
+            if now - p.sent_at > KEEP_MS {
+                return false;
+            }
+            let Ok(bytes) = std::fs::read(sess) else { return true };
+            let tail = String::from_utf8_lossy(&bytes[(p.offset as usize).min(bytes.len())..]).into_owned();
+            let Some((id, body, end)) = turn_answer(&tail) else { return true };
+            if !id.is_empty() && sent_ids().contains(&id) {
+                return false;
+            }
+            let Some(t) = target else { return true };
+            let mut a = t.clone();
+            a.last_message = body;
+            a.state = end.into();
+            if !send(&p.to, &text(&a)) {
+                return true;
+            }
+            if !id.is_empty() {
+                mark_sent(&id);
+            }
+            return false;
+        }
         match due(p, target, now) {
             Some(false) => false,
             Some(true) => !send(&p.to, &text(target.unwrap())),
@@ -125,8 +217,16 @@ mod tests {
 
     #[test]
     fn the_report_waits_for_the_turn_the_message_started() {
-        let mut p =
-            Pending { identity: "/s/w".into(), target: "WORKER".into(), to: "LEAD".into(), sent_at: 1000, seen_working: false, baseline: answer_hash("old") };
+        let mut p = Pending {
+            identity: "/s/w".into(),
+            target: "WORKER".into(),
+            to: "LEAD".into(),
+            sent_at: 1000,
+            seen_working: false,
+            baseline: answer_hash("old"),
+            session: None,
+            offset: 0,
+        };
         // still showing the old answer: wait
         assert_eq!(due(&mut p, Some(&agent("done", 500, "old")), 2000), None);
         assert_eq!(due(&mut p, Some(&agent("working", 1500, "")), 2000), None);
@@ -152,12 +252,37 @@ mod tests {
             sent_at: 1000,
             seen_working: false,
             baseline: answer_hash("feature 4 done"),
+            session: None,
+            offset: 0,
         };
         assert_eq!(due(&mut p, Some(&agent("asking", 1100, "feature 4 done")), 1200), None, "no work seen since the send");
         assert_eq!(due(&mut p, Some(&agent("done", 1300, "feature 4 done")), 1400), None);
         assert_eq!(due(&mut p, Some(&agent("working", 1500, "")), 1600), None);
         assert_eq!(due(&mut p, Some(&agent("done", 1700, "feature 4 done")), 1800), None, "same answer as before the send");
         assert_eq!(due(&mut p, Some(&agent("done", 1900, "features 5-7 done")), 2000), Some(true));
+    }
+
+    // 2026-12-11: the report went out while the target had just started (read as asking/done
+    // from the screen) with the previous answer; the record after the message is the only source
+    #[test]
+    fn the_report_is_the_answer_recorded_after_the_message() {
+        let user = r#"{"type":"message","id":"u1","message":{"role":"user","content":[{"type":"text","text":"do the UI"}]}}"#;
+        let tool = r#"{"type":"message","id":"a1","message":{"role":"assistant","content":[{"type":"toolCall","name":"bash"}],"stopReason":"toolUse"}}"#;
+        let done = r#"{"type":"message","id":"a2","message":{"role":"assistant","content":[{"type":"text","text":"UI done"}],"stopReason":"stop"}}"#;
+        // nothing after the message yet, or only tool calls: still running
+        assert_eq!(turn_answer(""), None);
+        assert_eq!(turn_answer(&format!("{user}\n{tool}")), None);
+        assert_eq!(turn_answer(&format!("{user}\n{tool}\n{done}")), Some(("a2".into(), "UI done".into(), "done")));
+        // an answer recorded before the message (before the offset) is never seen; one before
+        // the user record is ignored
+        assert_eq!(turn_answer(&format!("{done}\n{user}\n{tool}")), None);
+        let ask = r#"{"type":"message","id":"a3","message":{"role":"assistant","content":[{"type":"text","text":"which?"},{"type":"toolCall","name":"ask"}],"stopReason":"toolUse"}}"#;
+        assert_eq!(turn_answer(&format!("{user}\n{ask}")).map(|x| x.2), Some("asking"));
+        // Claude Code: tool results are user records, end_turn ends it
+        let cu = r#"{"type":"user","uuid":"c0","message":{"role":"user","content":"go"}}"#;
+        let ct = r#"{"type":"user","uuid":"c1","message":{"role":"user","content":[{"type":"tool_result"}]}}"#;
+        let ce = r#"{"type":"assistant","uuid":"c2","message":{"role":"assistant","content":[{"type":"text","text":"ok"}],"stop_reason":"end_turn"}}"#;
+        assert_eq!(turn_answer(&format!("{cu}\n{ct}\n{ce}")).map(|x| x.0), Some("c2".into()));
     }
 
     #[test]
