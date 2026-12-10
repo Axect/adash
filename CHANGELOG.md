@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.6.1 — 2026-12-11
 
 - `tell --report` reads the target's session record (omp, Claude Code): the report is the answer that ends the turn recorded after the message (stop, error, or an `ask` call), and a record is never reported twice. A target merely shown asking or done right after the send no longer sends its previous answer.
 - Questions and decisions share one card: an agent's "Decisions" list at the end of an answer is drawn with the same component as a harness question (option buttons, toggle chips for multi-choice items, an "other" field, the same styles) with a small source mark (question · omp ask / decision · end of answer). A question is answered in the agent; a decision fills its numbered line in the input box. Open decisions count as questions in My turn, the top bar's question count, the phone list and notifications ("결정 대기"), without the question's elapsed time.
