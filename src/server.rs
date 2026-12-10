@@ -611,6 +611,10 @@ pub fn op_send_files(snap: &Snapshot, key: &str, text: &str, images: &[String], 
     if a.state == "asking" {
         return held("asking");
     }
+    // a selection box of the harness is open: keys would answer it instead (even a forced send)
+    if let Some(v) = a.handle.as_deref().and_then(|h| term::screen(h).ok()).and_then(|l| crate::auth::approval(&a.agent_type, &l)) {
+        return held_why("dialog", v["question"].as_str().unwrap_or(""));
+    }
     if a.state == "trust" {
         // the harness waits for "trust this folder?": keep the message and deliver it after
         if let Some(h) = &a.handle {
@@ -2742,6 +2746,51 @@ fn scan_sleep(sh: &Arc<Shared>, snap: &Snapshot) {
     });
 }
 
+/// Pick an option of the harness's selection box (by index, or by label as read off the screen),
+/// then watch the box leave the screen.
+fn answer_box(a: &crate::collect::Agent, h: &str, option: Option<usize>, label: Option<&str>) -> Res<Value> {
+    let lk = term::send_lock(h);
+    let _g = lk.plock();
+    let v = crate::auth::approval(&a.agent_type, &term::screen(h)?).ok_or("no selection box on the screen")?;
+    let opts = v["options"].as_array().cloned().unwrap_or_default();
+    let n = match (option, label) {
+        (Some(n), _) => n,
+        (None, Some(l)) => opts.iter().position(|o| o["label"] == l).ok_or_else(|| format!("no option {l}"))?,
+        _ => return Err("option or label required".into()),
+    };
+    let chosen = opts.get(n).and_then(|o| o["label"].as_str()).ok_or("no such option")?.to_string();
+    let (key, k) = crate::auth::moves(&v, n).ok_or("no option is selected on the screen")?;
+    for _ in 0..k {
+        term::send_keys(h, &[key])?;
+        std::thread::sleep(Duration::from_millis(150));
+    }
+    term::send_keys(h, &["Enter"])?;
+    for _ in 0..20 {
+        std::thread::sleep(Duration::from_millis(300));
+        if term::screen(h).is_ok_and(|l| crate::auth::approval(&a.agent_type, &l).is_none()) {
+            return Ok(json!({"ok": true, "chose": chosen}));
+        }
+    }
+    Err("the box is still on the screen after Enter".into())
+}
+
+/// Close the harness's selection box with Escape (its cancel key) and wait until it is gone.
+fn dismiss_dialog(a: &crate::collect::Agent) -> Res<()> {
+    let Some(h) = a.handle.as_deref() else { return Ok(()) };
+    let open = |h: &str| term::screen(h).ok().and_then(|l| crate::auth::approval(&a.agent_type, &l)).is_some();
+    if !open(h) {
+        return Ok(());
+    }
+    term::send_keys(h, &["Escape"])?;
+    for _ in 0..15 {
+        std::thread::sleep(Duration::from_millis(200));
+        if !open(h) {
+            return Ok(());
+        }
+    }
+    Err("the selection box is still open after Esc".into())
+}
+
 /// Completion reports (`tell --report`): the target's answer back to its sender, woken if asleep.
 fn scan_reports(sh: &Arc<Shared>, snap: &Snapshot) {
     crate::reports::tick(snap, now_ms(), |to, text| {
@@ -3157,28 +3206,8 @@ fn handle(sh: &Shared, mut req: Request) {
             };
             let Some(h) = a.handle.clone() else { return reply_json(req, 409, &json!({"error": "this agent has no terminal"})) };
             let j: Value = serde_json::from_str(&body).unwrap_or(Value::Null);
-            let lk = term::send_lock(&h);
-            let _g = lk.plock();
-            let r = (|| -> Res<Value> {
-                let v = crate::auth::approval(&a.agent_type, &term::screen(&h)?).ok_or("no confirmation box on the screen")?;
-                let n = j["option"].as_u64().ok_or("option required")? as usize;
-                let label = v["options"][n]["label"].as_str().ok_or("no such option")?.to_string();
-                let (key, k) = crate::auth::moves(&v, n).ok_or("no option is selected on the screen")?;
-                for _ in 0..k {
-                    term::send_keys(&h, &[key])?;
-                    std::thread::sleep(Duration::from_millis(150));
-                }
-                term::send_keys(&h, &["Enter"])?;
-                for _ in 0..20 {
-                    std::thread::sleep(Duration::from_millis(300));
-                    if term::screen(&h).is_ok_and(|l| crate::auth::approval(&a.agent_type, &l).is_none()) {
-                        return Ok(json!({"ok": true, "chose": label}));
-                    }
-                }
-                Err("the box is still on the screen after Enter".into())
-            })();
+            let r = answer_box(&a, &h, j["option"].as_u64().map(|n| n as usize), j["label"].as_str());
             sh.auth.plock().remove(&h);
-            drop(_g);
             refresh(sh);
             match r {
                 Ok(v) => {
@@ -3187,6 +3216,30 @@ fn handle(sh: &Shared, mut req: Request) {
                 }
                 Err(e) => reply_json(req, 409, &json!({"error": e})),
             }
+        }
+        // the same selection box open on several agents: one choice for all of them
+        (Method::Post, ["api", "dialogs", "answer"]) => {
+            let j: Value = serde_json::from_str(&body).unwrap_or(Value::Null);
+            let (Some(q), Some(label)) = (j["question"].as_str(), j["label"].as_str()) else {
+                return reply_json(req, 400, &json!({"error": "question and label required"}));
+            };
+            let agents: Vec<crate::collect::Agent> =
+                sh.snap.plock().agents.iter().filter(|a| a.auth.as_ref().is_some_and(|v| v["question"] == q && v["options"].is_array())).cloned().collect();
+            let results: Vec<Value> = agents
+                .iter()
+                .filter_map(|a| {
+                    let h = a.handle.clone()?;
+                    let r = answer_box(a, &h, None, Some(label));
+                    sh.auth.plock().remove(&h);
+                    Some(match r {
+                        Ok(v) => json!({"name": a.name, "ok": true, "chose": v["chose"]}),
+                        Err(e) => json!({"name": a.name, "ok": false, "error": e}),
+                    })
+                })
+                .collect();
+            refresh(sh);
+            log_action(sh, &method, &segs, &body);
+            reply_json(req, 200, &json!({"results": results}))
         }
         (Method::Post, ["api", "agents", name, "trust"]) => {
             let a = match agent_for(sh, name, None) {
@@ -4221,6 +4274,12 @@ fn api(sh: &Shared, method: &Method, segs: &[&str], body: &str, query: &str) -> 
                         ));
                     }
                     let force = j["force"].as_bool().unwrap_or(false);
+                    // "close the box with Esc and send": dismiss the harness's selection box first
+                    if j["dismissDialog"] == true {
+                        if let Some(a) = find(&s.agents, name) {
+                            dismiss_dialog(a).map_err(|e| (409, e))?;
+                        }
+                    }
                     let files: Vec<String> = j["files"].as_array().map(|a| a.iter().filter_map(|x| x.as_str().map(String::from)).collect()).unwrap_or_default();
                     let mut r = op_send_files(&s, name, &text, &images, &files, force);
                     if let (Ok(v), Some(q)) = (r.as_mut(), btw_q) {

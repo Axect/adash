@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- omp selection boxes (any `╭─ Title` box with "↑/↓ navigate · select · cancel", e.g. omp 19.4's "Spend a saved Claude rate-limit reset?") count as **Selection waiting**: My turn, a card with the title, text and options (each option's description as its tooltip), and a pick moves the cursor, presses Enter and checks the box is gone. When the same box is open on several agents, **All N: option** answers them together (`POST /api/dialogs/answer`). While such a box is open a send is held even when forced (its keys would answer the box), with the box's title and **Close it with Esc and send** (`dismissDialog`). A sent message that does not reach the session record within 30 s shows **Not delivered** (an agent merely starting to work no longer counts as delivered).
+
 ## 0.6.0 — 2026-12-10
 
 - Cleanup suggestions: a project known only from closed or sleeping agents can be archived; the list and the project actions now use the same set of projects (it was refused as "unknown project").

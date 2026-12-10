@@ -778,8 +778,8 @@
    "agentType": "omp",
    "model": null,
    "title": "Report v3",
-   "state": "idle",
-   "needsHuman": false,
+   "state": "approval",
+   "needsHuman": true,
    "stateSince": 1793152800000,
    "waitedMin": 0,
    "cache": null,
@@ -791,7 +791,40 @@
    "note": "",
    "role": "Report",
    "ambiguous": false,
-   "ask": null
+   "ask": null,
+   "auth": {
+    "question": "Spend a saved Claude rate-limit reset?",
+    "detail": "One full limit reset expires in 5h54m; Claude weekly is 32% used.",
+    "dialog": true,
+    "kind": "approval",
+    "since": 1793152680000,
+    "options": [
+     {
+      "n": 0,
+      "label": "Not now",
+      "desc": "Do not redeem; ask again next time.",
+      "selected": true
+     },
+     {
+      "n": 1,
+      "label": "Redeem once",
+      "desc": "Redeem now without changing settings.",
+      "selected": false
+     },
+     {
+      "n": 2,
+      "label": "Always redeem",
+      "desc": "Redeem now and set claudeResets.autoRedeemWeekly to yes.",
+      "selected": false
+     },
+     {
+      "n": 3,
+      "label": "Never redeem",
+      "desc": "Do not redeem, and set claudeResets.autoRedeemWeekly to no.",
+      "selected": false
+     }
+    ]
+   }
   },
   {
    "name": "TRANSLATOR",
@@ -843,7 +876,7 @@
    "agentType": "claude",
    "model": null,
    "title": "Parameter map",
-   "state": "done",
+   "state": "approval",
    "needsHuman": true,
    "stateSince": 1793151480000,
    "waitedMin": 22,
@@ -866,7 +899,40 @@
    "note": "",
    "role": "Parameter map",
    "ambiguous": false,
-   "ask": null
+   "ask": null,
+   "auth": {
+    "question": "Spend a saved Claude rate-limit reset?",
+    "detail": "One full limit reset expires in 5h54m; Claude weekly is 32% used.",
+    "dialog": true,
+    "kind": "approval",
+    "since": 1793152680000,
+    "options": [
+     {
+      "n": 0,
+      "label": "Not now",
+      "desc": "Do not redeem; ask again next time.",
+      "selected": true
+     },
+     {
+      "n": 1,
+      "label": "Redeem once",
+      "desc": "Redeem now without changing settings.",
+      "selected": false
+     },
+     {
+      "n": 2,
+      "label": "Always redeem",
+      "desc": "Redeem now and set claudeResets.autoRedeemWeekly to yes.",
+      "selected": false
+     },
+     {
+      "n": 3,
+      "label": "Never redeem",
+      "desc": "Do not redeem, and set claudeResets.autoRedeemWeekly to no.",
+      "selected": false
+     }
+    ]
+   }
   },
   {
    "name": "SCRIBE",

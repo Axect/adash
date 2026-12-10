@@ -1,0 +1,22 @@
+
+ The run before this one finished; nothing is left running.
+
+ ※ recap: the demo task waits for an answer.
+
+╭─ Spend a saved Claude rate-limit reset? ─────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╮
+│                                                                                                                                                                                                                          │
+│ demo@example.com (demo@example.com's Organization): One full limit reset (November 2026) expires in 5h54m; Claude weekly is 32% used. This grant permits early use before the covered window is fully blocked.         │
+│                                                                                                                                                                                                                          │
+│   Not now                                                                                                                                                                                                               │
+│      Do not redeem; ask again next time.                                                                                                                                                                                 │
+│    Redeem once                                                                                                                                                                                                           │
+│      Redeem now without changing settings.                                                                                                                                                                               │
+│    Always redeem                                                                                                                                                                                                         │
+│      Redeem now and set claudeResets.autoRedeemWeekly to yes.                                                                                                                                                            │
+│    Never redeem                                                                                                                                                                                                          │
+│      Do not redeem, and set claudeResets.autoRedeemWeekly to no.                                                                                                                                                         │
+│                                                                                                                                                                                                                          │
+│ ↑/↓ navigate  󰌑 select  󱊷 cancel                                                                                                                                                                                         │
+│                                                                                                                                                                                                                          │
+╰──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯
+ 󰵗 · 󰪟 Fable 5.2 ·  ~/work/demo ·  main *12 ?22 ·  29.3%/1M 󰁨 · 󰙺 546.73 (+33.37)                                                                󰱐 DEMO: a task

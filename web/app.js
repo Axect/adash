@@ -409,6 +409,11 @@
     if (method === "POST" && /\/api\/agents\/[^/]+\/answer$/.test(path) && new URLSearchParams(location.search).get("answer") === "fail") return { jobId: "fx-fail" };
     if (method === "GET" && path === "/api/answers/fx-fail") return { state: "failed", k: 1, n: 2, reason: L2("질문 상자가 화면에 없습니다", "the question box is not on the screen"), body: null };
     if (method === "GET" && /\/api\/agents\/[^/]+\/screen$/.test(path)) return { text: "╭─ Ask · 1/2 ─────────────────────────╮\n│ Which channels should I retrain?  │\n│ ☐ Band A  ☐ Survey A  ☐ Band B     │\n╰────────────────────────────────────╯\n> " };
+    if (method === "POST" && path === "/api/dialogs/answer") {
+      const hit = fixtureData.agents.filter((a) => a.state === "approval" && a.auth?.question === body.question);
+      hit.forEach((a) => { a.state = "idle"; a.auth = null; a.needsHuman = false; });
+      setState(fixtureData); return { results: hit.map((a) => ({ name: a.name, ok: true, chose: body.label })) };
+    }
     if (method === "POST" && path === "/api/broadcast") return { results: body.targets.map((n, i) => (i % 3 === 2 ? { name: n, delivered: false, held: "possible_draft" } : { name: n, delivered: true, mode: "line" })) };
     if (method === "GET" && path.startsWith("/api/search")) {
       const q = new URLSearchParams(path.split("?")[1]).get("q") || "";
@@ -1805,7 +1810,8 @@
       let st;
       // Core state (.st-c) is always kept; auxiliary text (.st-a: tool, elapsed time) shrinks with "…" when the
       // column is short after the optional marks have folded.
-      if (a.kind === "asking") st = `<span class="st-txt ask" data-p="0" data-tip="${esc(`질문 대기 ${fmtMin(a.waitedMin) || "0분"}`)}"><span class="st-c">? 질문</span><span class="st-a"> · ${fmtMin(a.waitedMin) || "0분"}</span></span>`;
+      const dlg = s?.state === "approval" && s.auth?.dialog;
+      if (a.kind === "asking") st = `<span class="st-txt ask" data-p="0" data-tip="${esc(dlg ? `${L2("선택 대기", "Selection")}: ${s.auth.question || ""}` : `질문 대기 ${fmtMin(a.waitedMin) || "0분"}`)}"><span class="st-c">? ${dlg ? L2("선택 대기", "Selection") : "질문"}</span><span class="st-a"> · ${fmtMin(a.waitedMin) || "0분"}</span></span>`;
       else if (a.kind === "error" && s?.state === "auth") st = `<span class="st-txt" data-p="0" data-tip="${esc(s.auth?.reason || "")}"><span class="st-c err-n">${t_("로그인 필요")}</span></span>`;
       else if (a.kind === "error") { const e = s?.lastError; st = `<span class="st-txt" data-p="0" data-tip="${esc(errTip(e))}"><span class="st-a">${e?.at ? ago(e.at) : "멈춤"}</span></span>`; }
       else if (a.kind === "waiting") st = `<span class="st-txt${turn ? " turn" : ""}" data-p="0" data-tip="${esc(`${fmtMin(a.waitedMin)} 전에 답함`)}"><span class="st-c">${fmtMin(a.waitedMin)} 전 답</span></span>`;
@@ -3885,10 +3891,13 @@
       card.hidden = false; return;
     }
     if (a?.state === "approval" && a.auth) {
+      // a tool approval, or any other selection box the harness opened (t.dialog)
       const t = a.auth;
-      const html = `<div class="ask-head"><span class="relay-tag">${t_("승인 필요")}</span><span class="muted small">${esc(t.question || "")}</span><span class="spacer"></span><button data-act="view" data-v="terminal">${t_("터미널 보기")}</button></div>
-        <div class="auth-row"><code class="path">${esc(t.detail || "")}</code></div>
-        <div class="auth-row"><span class="spacer"></span>${(t.options || []).map((o) => `<button data-approve="${o.n}"${o.selected ? ' class="primary"' : ""}>${esc(o.label)}</button>`).join("")}</div>`;
+      const same = t.dialog ? (state?.agents || []).filter((x) => x.name !== a.name && x.state === "approval" && x.auth?.question === t.question) : [];
+      const html = `<div class="ask-head"><span class="relay-tag">${t_(t.dialog ? "선택 대기" : "승인 필요")}</span><span class="muted small" data-no-i18n>${esc(t.question || "")}</span><span class="spacer"></span><button data-act="view" data-v="terminal">${t_("터미널 보기")}</button></div>
+        ${t.detail ? `<div class="auth-row">${t.dialog ? `<span class="small" data-no-i18n>${esc(t.detail)}</span>` : `<code class="path">${esc(t.detail)}</code>`}</div>` : ""}
+        <div class="auth-row"><span class="spacer"></span>${(t.options || []).map((o) => `<button data-approve="${o.n}"${o.selected ? ' class="primary"' : ""}${o.desc ? ` title="${esc(o.desc)}"` : ""} data-no-i18n>${esc(o.label)}</button>`).join("")}</div>
+        ${same.length ? `<div class="auth-row small"><span class="muted">${esc(L2(`같은 선택창이 다른 에이전트 ${same.length}개에도 떠 있습니다`, `${same.length} other agents show the same box`))}</span><span class="spacer"></span>${(t.options || []).map((o) => `<button data-dialog-all="${esc(o.label)}" data-q="${esc(t.question)}">${esc(L2(`모두(${same.length + 1}) ${o.label}`, `All ${same.length + 1}: ${o.label}`))}</button>`).join("")}</div>` : ""}`;
       if (card._h !== html) { card.innerHTML = html; card._h = html; }
       card.hidden = false; return;
     }
@@ -3925,6 +3934,17 @@
       try { await api("POST", `/api/agents/${enc(name)}/restart`, body, { quiet: true }); toast(`${name} ${t_("다시 시작함")}${body.model ? ` · ${body.model}` : ""}`, 4000); }
       catch (err) { toast(`${t_("다시 시작하지 않음:")} ${err.message}`, 6000); mu.disabled = false; }
       void a; return;
+    }
+    const da = e.target.closest("[data-dialog-all]");
+    if (da) {
+      da.disabled = true;
+      try {
+        const r = await api("POST", "/api/dialogs/answer", { question: da.dataset.q, label: da.dataset.dialogAll }, { quiet: true });
+        const ok = (r?.results || []).filter((x) => x.ok).length, bad = (r?.results || []).filter((x) => !x.ok);
+        toast(L2(`${ok}개 에이전트에 '${da.dataset.dialogAll}'${bad.length ? ` · 실패 ${bad.map((x) => x.name).join(", ")}` : ""}`, `'${da.dataset.dialogAll}' on ${ok} agents${bad.length ? ` · failed: ${bad.map((x) => x.name).join(", ")}` : ""}`), 5000);
+      } catch (err) { toast(err.message, 6000); da.disabled = false; }
+      if (!FIXTURE) refresh();
+      return;
     }
     const ap = e.target.closest("[data-approve]");
     if (ap && ov.name) {
@@ -4467,7 +4487,7 @@ html = `<dl class="kv"><dt>제목</dt><dd>${esc(a.title || "-")}</dd>
           ${a.remote ? `<dt>${esc(L2("호스트", "Host"))}</dt><dd>${hostBadge(a.host, a.stale)} ${a.stale && peerOf(a.host) ? `<span class="muted small">${peerDown(peerOf(a.host))}</span>` : ""}</dd>` : ""}
           <dt>하네스</dt><dd>${esc(a.agentType || "?")}${a.outdated ? ` <span class="od-mark" title="${esc(odTip(a.outdated))}">↑ ${esc(a.outdated.running || "")} → ${esc(a.outdated.installed || "")}</span> ${odPending.has(a.name) ? `<button type="button" data-od-cancel="${esc(a.name)}">${L2("예약 취소", "Cancel")}</button>` : `<button type="button" data-act="od-one" data-name="${esc(a.name)}">${L2("다시 시작", "Restart")}</button>`}` : ""}</dd>
           <dt>모델</dt><dd>${a.remote ? esc([a.usage?.model || a.model || L2("알 수 없음", "unknown"), a.usage?.thinking ? `thinking ${a.usage.thinking}` : ""].filter(Boolean).join(" · ")) : `<button type="button" class="model-btn" data-model-pick="${n}" title="${esc(L2("모델·effort 바꾸기", "Change model / effort"))}">${esc([a.usage?.model || a.model || L2("알 수 없음", "unknown"), a.usage?.thinking ? `thinking ${a.usage.thinking}` : ""].filter(Boolean).join(" · "))} <span class="muted">▾</span></button>`}</dd>
-          <dt>상태</dt><dd>${esc(stateKo(a.state))} · ${fmtMin(sinceMin(a))}${a.snoozedUntil ? ` · ${L2("미룸", "snoozed")} ~${fmtUntil(a.snoozedUntil)}` : ""}</dd>
+          <dt>상태</dt><dd>${esc(a.state === "approval" && a.auth?.dialog ? L2("선택 대기", "Selection waiting") : stateKo(a.state))} · ${fmtMin(sinceMin(a))}${a.snoozedUntil ? ` · ${L2("미룸", "snoozed")} ~${fmtUntil(a.snoozedUntil)}` : ""}</dd>
           ${sleepLine(a)}
           ${cacheState(a) ? `<dt>캐시</dt><dd${cacheBasis(a) ? ` title="${esc(cacheBasis(a))}"` : ""}><span class="badge ${esc(cacheState(a))}">${CACHE_KO[cacheState(a)] || esc(cacheState(a))}</span>${cacheExp(a) && cacheState(a) !== "cold" ? ` <span class="cd" data-exp="${cacheExp(a)}" data-basis="${esc(cacheBasis(a))}"></span>` : ""}</dd>` : ""}
           ${a.tool ? `<dt>도구</dt><dd>${esc(a.tool)}</dd>` : ""}
@@ -4571,8 +4591,9 @@ html = `<dl class="kv"><dt>제목</dt><dd>${esc(a.title || "-")}</dd>
           if (want) return !!got && (got === want || got.includes(want) || want.includes(got));
           return p.images.every((x) => u.paths.includes(x)) && (p.files || []).every((x) => u.files.includes(x));
         });
-        // Text still differs: any new user message, or the agent starting to work after the send, means it arrived.
-        if (!seen && (fresh.length || (st0?.state === "working" && (st0.stateSince || 0) >= p.at - 5000))) seen = true;
+        // Text still differs: a new user message in the session record means it arrived (the agent merely
+        // starting to work does not: 2026-12-11 a send typed into an omp selection box looked delivered)
+        if (!seen && fresh.length) seen = true;
       }
       if (seen) { p.urls.forEach((u) => URL.revokeObjectURL(u)); return false; }
       // Never "sending" forever: after 30 s it turns into "not confirmed · send again".
@@ -4605,7 +4626,7 @@ html = `<dl class="kv"><dt>제목</dt><dd>${esc(a.title || "-")}</dd>
       else blocks.push([m.id, `<div class="m system${tx?.source === "terminal" ? " term" : ""}" title="${esc(tsTitle(m.ts))}">${esc(m.text)}</div>`]);
     }
     (ov.cmdRuns || []).filter((c) => c.at > Date.now() - 10 * 60_000).forEach((c, i) => blocks.push([`c:${i}:${c.at}`, `<div class="m system cmd-run"><code>${esc(c.cmd)}</code> ${esc(L2("실행", "ran"))}${c.out.length ? ` · ${esc(c.out.join(" · "))}` : ""}</div>`]));
-    ov.pending.forEach((p, i) => blocks.push([`p:${i}:${p.stale ? 1 : 0}`, `<div class="m user pending md${p.stale ? " stale" : ""}">${p.text.trim() ? md(p.text, ov.name) : ""}${thumbs(p.urls.map((u, k) => [u, p.images[k]]))}${fileChips(p.files || [], p.sizes, false)}${p.stale ? `<div class="pend-st">${L2("전송 확인 안 됨", "Delivery not confirmed")} <button type="button" data-act="pending-resend" data-i="${i}">${L2("다시 보내기", "Send again")}</button> <button type="button" data-act="pending-drop" data-i="${i}">${L2("지우기", "Dismiss")}</button></div>` : ""}</div>`]));
+    ov.pending.forEach((p, i) => blocks.push([`p:${i}:${p.stale ? 1 : 0}`, `<div class="m user pending md${p.stale ? " stale" : ""}">${p.text.trim() ? md(p.text, ov.name) : ""}${thumbs(p.urls.map((u, k) => [u, p.images[k]]))}${fileChips(p.files || [], p.sizes, false)}${p.stale ? `<div class="pend-st">${L2("전달 안 됨 · 30초 동안 세션 기록에 없음", "Not delivered · not in the session record after 30 s")} <button type="button" data-act="pending-resend" data-i="${i}">${L2("다시 보내기", "Send again")}</button> <button type="button" data-act="pending-drop" data-i="${i}">${L2("지우기", "Dismiss")}</button></div>` : ""}</div>`]));
     // Empty conversation (no messages yet, or a new session whose session file does not exist yet, source
     // "pending"): a friendly opener instead of a bare "메시지 없음". The pending launch prompt, if any, follows it;
     // when the session file maps, the next poll replaces everything.
@@ -4654,8 +4675,10 @@ html = `<dl class="kv"><dt>제목</dt><dd>${esc(a.title || "-")}</dd>
     const el = $("#held-bar");
     if (!ov.held) { el.hidden = true; return; }
     el.hidden = false;
-    const msg = ov.held === "working" ? "에이전트가 작업 중입니다" : "입력창에 초안이 있을 수 있습니다";
-    const html = `⚠ ${msg} — 아직 보내지 않았습니다.<span class="spacer"></span><button class="primary" data-act="send-force">그래도 전송</button><button data-act="held-cancel">취소</button>`;
+    // a selection box of the harness: keys would answer it, so no forced send; close it with Esc first
+    const html = ov.held === "dialog"
+      ? `⚠ ${esc(L2(`먼저 선택창에 답하세요: ${ov.heldDetail || ""}`, `Answer the selection box first: ${ov.heldDetail || ""}`))} — ${esc(L2("아직 보내지 않았습니다.", "not sent yet."))}<span class="spacer"></span><button class="primary" data-act="send-dismiss">${esc(L2("Esc로 닫고 보내기", "Close it with Esc and send"))}</button><button data-act="held-cancel">취소</button>`
+      : `⚠ ${ov.held === "working" ? "에이전트가 작업 중입니다" : "입력창에 초안이 있을 수 있습니다"} — 아직 보내지 않았습니다.<span class="spacer"></span><button class="primary" data-act="send-force">그래도 전송</button><button data-act="held-cancel">취소</button>`;
     if (el._h !== html) { el.innerHTML = html; el._h = html; }
   }
 
@@ -4967,7 +4990,7 @@ html = `<dl class="kv"><dt>제목</dt><dd>${esc(a.title || "-")}</dd>
     e.preventDefault();
   });
 
-  async function sendComposer(force, netConfirmed = false) {
+  async function sendComposer(force, netConfirmed = false, dismissDialog = false) {
     const ta = $("#composer-text");
     const text = ta.value.replace(/\s+$/, "");
     const name = ov.name;
@@ -4991,7 +5014,7 @@ html = `<dl class="kv"><dt>제목</dt><dd>${esc(a.title || "-")}</dd>
       return;
     }
     const asText = !!(ov.prefixHit && ov.prefixMode === "text");
-    const sendBody = { text, force: !!force, ...(images.length ? { images } : {}), ...(files.length ? { files } : {}), ...(asText ? { asText: true } : {}) };
+    const sendBody = { text, force: !!force, ...(dismissDialog ? { dismissDialog: true } : {}), ...(images.length ? { images } : {}), ...(files.length ? { files } : {}), ...(asText ? { asText: true } : {}) };
     // the agent may record the message before this request returns (a slow reply, a restart of
     // adash): the bubble matches messages from just before the click on
     const clickAt = Date.now();
@@ -5031,7 +5054,7 @@ html = `<dl class="kv"><dt>제목</dt><dd>${esc(a.title || "-")}</dd>
       $("#send-result").textContent = L2("대기 중(폴더 신뢰 필요) · 신뢰하면 자동으로 보냅니다", "Queued (folder trust needed) · sent once trusted");
       renderAuthCard();
     } else if (r && r.held) {
-      ov.held = r.held;
+      ov.held = r.held; ov.heldDetail = r.detail || "";
       $("#send-result").textContent = "";
       renderHeld();
     } else $("#send-result").textContent = `전달되지 않음${r ? `: ${JSON.stringify(r)}` : ""}`;
@@ -5334,6 +5357,7 @@ html = `<dl class="kv"><dt>제목</dt><dd>${esc(a.title || "-")}</dd>
     else if (a === "od-all") odDialog(null);
     else if (a === "od-one") odDialog([name]);
     else if (a === "send-force") sendComposer(true);
+    else if (a === "send-dismiss") sendComposer(false, false, true);
     else if (a === "pending-drop" || a === "pending-resend") {
       const p = ov.pending[+b.dataset.i]; if (!p) return;
       ov.pending.splice(+b.dataset.i, 1); p.urls.forEach((u) => URL.revokeObjectURL(u));

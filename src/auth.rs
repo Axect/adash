@@ -109,33 +109,58 @@ pub fn interrupted(kind: &str, screen: &[String]) -> bool {
     stopped && empty_prompt
 }
 
-/// omp's confirmation box for a config change the agent asked for ("💾 Your agent wants to save
-/// `x` to your config." / "⚙️ Your agent wants to change `x`…", from the binary): {question,
-/// detail, options: [{n, label, selected}]}. Options are the rows between the detail and the
-/// "↑/↓ navigate" hint.
+/// An omp selection box on the screen: a titled frame (`╭─ Title ──╮`) whose footer reads
+/// "↑/↓ navigate · select · cancel". The tool-approval box ("Your agent wants to …"), and any other
+/// box omp opens (e.g. "Spend a saved Claude rate-limit reset?"); omp's Ask form is not one.
+/// {question (title), detail (text above the options), options [{n, label, desc, selected}],
+/// dialog (not a tool approval)}.
 pub fn approval(kind: &str, screen: &[String]) -> Option<Value> {
     if kind != "omp" {
         return None;
     }
-    let top = screen.iter().rposition(|l| l.starts_with('╭') && l.contains("Your agent wants to "))?;
+    let top = screen.iter().rposition(|l| {
+        let t = l.strip_prefix("╭─").map(|r| r.trim_start_matches('─').trim());
+        t.is_some_and(|t| !t.is_empty() && !t.starts_with('╮') && !t.starts_with("Ask"))
+    })?;
     let q = screen[top].trim_start_matches(['╭', '─', ' ']).trim_end_matches(['─', '╮', ' ']).trim().to_string();
-    let body: Vec<&str> =
-        screen[top + 1..].iter().take_while(|l| !l.starts_with('╰')).filter_map(|l| l.strip_prefix('│')).map(|l| l.trim_end().trim_end_matches('│')).collect();
+    let body: Vec<&str> = screen[top + 1..]
+        .iter()
+        .take_while(|l| !l.starts_with('╰'))
+        .filter_map(|l| l.strip_prefix('│'))
+        .map(|l| l.trim_end().trim_end_matches('│').trim_end())
+        .collect();
     let hint = body.iter().position(|l| l.contains("navigate"))?;
     let rows: Vec<&str> = body[..hint].iter().copied().filter(|l| !l.trim().is_empty()).collect();
-    let detail = rows.first()?.trim().to_string();
-    let opts: Vec<Value> = rows[1..]
-        .iter()
-        .enumerate()
-        .map(|(n, l)| {
+    let marked = |l: &str| {
+        let first = l.trim_start().chars().next().unwrap_or(' ');
+        first == '>' || first == '❯' || ('\u{e000}'..='\u{f8ff}').contains(&first)
+    };
+    // the selected row sets the label column; rows starting there are options, deeper ones
+    // describe the option above, rows before the first option are the detail
+    let sel = rows.iter().position(|l| marked(l))?;
+    let col = |l: &str| l.chars().take_while(|c| *c == ' ').count();
+    let label_col = {
+        let l = rows[sel];
+        let lead = col(l);
+        let after: String = l.chars().skip(lead + 1).collect();
+        lead + 1 + after.chars().take_while(|c| *c == ' ').count()
+    };
+    let mut detail: Vec<String> = vec![];
+    let mut opts: Vec<Value> = vec![];
+    for (i, l) in rows.iter().enumerate() {
+        if marked(l) || col(l) == label_col {
             let t = l.trim_start();
-            let first = t.chars().next().unwrap_or(' ');
-            let selected = first == '>' || first == '❯' || ('\u{e000}'..='\u{f8ff}').contains(&first);
-            let label = if selected { t.chars().skip(1).collect::<String>().trim().to_string() } else { t.trim().to_string() };
-            json!({"n": n, "label": label, "selected": selected})
-        })
-        .collect();
-    (!opts.is_empty()).then(|| json!({"question": q, "detail": detail, "options": opts}))
+            let label = if marked(l) { t.chars().skip(1).collect::<String>().trim().to_string() } else { t.trim().to_string() };
+            opts.push(json!({"n": opts.len(), "label": label, "desc": null, "selected": i == sel}));
+        } else if col(l) > label_col && !opts.is_empty() {
+            let last = opts.last_mut().unwrap();
+            let d = last["desc"].as_str().map(|d| format!("{d} {}", l.trim())).unwrap_or_else(|| l.trim().to_string());
+            last["desc"] = json!(d);
+        } else if opts.is_empty() {
+            detail.push(l.trim().to_string());
+        }
+    }
+    (!opts.is_empty()).then(|| json!({"question": q, "detail": detail.join(" "), "options": opts, "dialog": !q.contains("Your agent wants")}))
 }
 
 /// agy's failed turn left at its prompt: a "⚠ …" line followed by "Error ID: …", then the empty
@@ -284,6 +309,28 @@ mod tests {
         assert_eq!(labels, vec!["Always for this session", "Allow once", "Deny"]);
         assert_eq!(moves(&v, 2), Some(("Down", 1)));
         assert!(approval("claude", &scr).is_none());
+    }
+
+    // 2026-12-11: omp 19.4's reset offer swallowed a forced send (keys went into the box)
+    #[test]
+    fn omp_selection_dialog_is_read() {
+        let scr: Vec<String> = include_str!("testdata/omp_reset_dialog.txt").lines().map(String::from).collect();
+        let v = approval("omp", &scr).unwrap();
+        assert_eq!(v["question"], "Spend a saved Claude rate-limit reset?");
+        assert_eq!(v["dialog"], true);
+        assert!(v["detail"].as_str().unwrap().contains("One full limit reset"));
+        let o = v["options"].as_array().unwrap();
+        assert_eq!(o.iter().map(|o| o["label"].as_str().unwrap()).collect::<Vec<_>>(), ["Not now", "Redeem once", "Always redeem", "Never redeem"]);
+        assert_eq!(o[0]["selected"], true);
+        assert_eq!(o[1]["desc"], "Redeem now without changing settings.");
+        assert_eq!(moves(&v, 3), Some(("Down", 3)));
+        // the tool approval stays an approval
+        let a =
+            approval("omp", &s(&["╭─ 💾 Your agent wants to save `x`. ──", "│ x", "│  \u{f054} Allow once", "│    Deny", "│ ↑/↓ navigate", "╰──"])).unwrap();
+        assert_eq!(a["dialog"], false);
+        // omp's Ask form and the input frame are not selection boxes
+        assert!(approval("omp", &s(&["╭─ Ask · 1/2 ──", "│ \u{f054} A", "│ ↑/↓ navigate", "╰──"])).is_none());
+        assert!(approval("omp", &s(&["╭──────────────╮", "│ > hi", "╰──────────────╯"])).is_none());
     }
 
     #[test]
