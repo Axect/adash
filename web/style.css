@@ -259,25 +259,14 @@ code.path { font: var(--fs-xs) var(--mono); color: var(--muted); user-select: al
 .ask-text { width: 100%; }
 .ask-submit { display: flex; align-items: center; justify-content: flex-end; gap: 10px; padding-top: 8px; border-top: 1px solid var(--border); }
 /* "정하실 것" checklist at the top of the chat (A1) */
-.decision-card { margin: 8px 12px 0; padding: 0 12px 8px; border: 1px solid color-mix(in srgb, var(--accent) 35%, var(--border)); border-radius: 8px; background: color-mix(in srgb, var(--accent) 5%, var(--card)); font-size: .88em; max-height: 45vh; overflow: auto; flex: none; }
-.decision-card.folded { padding-bottom: 0; }
-.dc-head { display: flex; align-items: center; gap: 8px; margin-bottom: 4px; position: sticky; top: 0; z-index: 1; padding: 6px 0; background: color-mix(in srgb, var(--accent) 5%, var(--card)); min-width: 0; }
-.decision-card.folded .dc-head { margin: 0; cursor: pointer; }
+.decision-card { flex: none; }
+.decision-card.folded { padding-top: 4px; padding-bottom: 4px; }
+.decision-card.folded .ask-head { cursor: pointer; margin: 0; }
+.ask-src { white-space: nowrap; }
 .dc-fold { flex: none; width: 24px; height: 24px; padding: 0; border-color: transparent; background: none; color: var(--ui-link); }
-.dc-tag { flex: none; white-space: nowrap; }
 .dc-sum { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--fg); }
 .dc-picked { flex: none; font-size: var(--fs-xs); color: var(--ui-link); white-space: nowrap; }
-.dc-hint { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .dc-more { flex: none; font-size: var(--fs-xs); color: var(--muted); }
-.dc-head { display: flex; align-items: center; gap: 8px; margin-bottom: 4px; }
-.dc-tag { color: var(--ui-link); font-weight: 600; }
-.dc-list { margin: 0; padding-left: 22px; }
-.dc-list li { padding: 3px 0; }
-.dc-list li.done::marker { color: var(--ui-link); font-weight: 600; }
-.dc-item { height: auto; min-height: 24px; border: none; background: none; padding: 0 4px; text-align: left; white-space: normal; }
-.dc-item:hover { text-decoration: underline; }
-.dc-opt { height: 22px; margin: 2px 4px 2px 0; font-size: .9em; }
-.dc-opt.on { border-color: var(--accent); color: var(--ui-link); background: color-mix(in srgb, var(--accent) 10%, var(--card)); }
 /* unsent terminal composer draft (A3) */
 .draft-strip { display: flex; align-items: center; gap: 8px; margin: 8px 12px 0; padding: 6px 10px; border: 1px dashed var(--border); border-radius: 6px; font-size: .85em; }
 .ds-label { color: var(--muted); flex: none; }
@@ -470,7 +459,7 @@ body.mobile .side { display: none; }
 body.mobile .ov-head > .muted.small:not(#ov-nav), body.mobile .ov-head .adv { display: none; }
 body.mobile .ov-head button { min-height: 40px; }
 body.mobile .m { max-width: 92%; }
-body.mobile .ask-opt, body.mobile .dc-opt, body.mobile .draft-strip button { min-height: 44px; font-size: 15px; }
+body.mobile .ask-opt, body.mobile .draft-strip button { min-height: 44px; font-size: 15px; }
 body.mobile .composer textarea { min-height: 52px; font-size: 16px; }
 body.mobile .composer button { height: 44px; }
 body.mobile .decision-card, body.mobile .ask-card { margin: 6px 8px 0; }
@@ -532,7 +521,6 @@ body.mobile .ov-head button { white-space: nowrap; padding: 0 10px; }
 body.mobile .ov-title { flex: 1 1 100%; order: -1; }
 body.mobile .draft-strip { flex-wrap: wrap; }
 body.mobile .ds-text { flex: 1 1 100%; }
-body.mobile .dc-head .muted { display: none; }
 #timeline .grid { stroke: var(--border); stroke-width: 1; opacity: .4; }
 #timeline .gsep { stroke: var(--border); stroke-width: 1; }
 #timeline .nowline { stroke: var(--accent); stroke-width: 1; }
@@ -1198,10 +1186,6 @@ body.mobile .ask-card.ask-dock .ask-text { min-height: 44px; font-size: 16px; }
 #overlay.ov-remote :is([data-act="focus"], [data-pop="pop-review"], [data-act="magi"], [data-pop="pop-snooze"], [data-pop="pop-name"], #term-keys, #att-btn) { display: none !important; }
 /* with a chat open the bottom-left corner is the composer's Attach button: toasts go to the top centre */
 body:has(#overlay:not([hidden])) #toast { left: 50%; bottom: auto; top: 14px; transform: translateX(-50%); }
-.dc-multi-tag { margin-right: 6px; }
-.dc-other { height: 22px; width: 12em; margin: 2px 4px 2px 0; font-size: .9em; }
-.dc-done { height: 22px; margin: 2px 0; font-size: .9em; }
-body.mobile .dc-other, body.mobile .dc-done { min-height: 44px; font-size: 15px; width: auto; }
 .rv-list { max-height: 60vh; overflow: auto; }
 .rv { border-top: 1px solid var(--border); padding: 8px 0; }
 .rv-h { display: flex; align-items: center; gap: 8px; }

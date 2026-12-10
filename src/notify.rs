@@ -158,6 +158,16 @@ impl Notifier {
                     && self.sent.insert((a.identity.clone(), a.state_since))
                 {
                     let msg = truncate(a.last_message.trim(), 120);
+                    // a turn that ended with decisions to make is announced like a question
+                    if crate::decisions::pending(a) {
+                        let items: Vec<&str> = a.decisions.as_array().into_iter().flatten().filter_map(|d| d["text"].as_str()).collect();
+                        let (t, b) = (format!("결정 대기 · {} · {}", a.name, a.project), truncate(&items.join(" / "), 160));
+                        desktop(&t, &b, a.handle.clone(), Some(&a.name));
+                        push("asking", &t, &b, Some(a.name.clone()));
+                        self.last.insert(a.identity.clone(), crate::util::now_ms());
+                        fired.push(a.clone());
+                        continue;
+                    }
                     let (t, b) = (format!("{} · {}", a.name, a.project), format!("{} — {}", a.state, msg));
                     desktop(&t, &b, a.handle.clone(), Some(&a.name));
                     // phones only hear about agents the user talked to in the last 2 h

@@ -30,7 +30,9 @@
   const stateKo = (s) => STATE_KO[s] || (s ? `${s} (승인 대기)` : "?");
   // `asking` (an open ask/permission prompt) blocks on me even while the session record still shows `working`.
   // `error` = stopped on a provider/API error (lastError); it blocks on me like an open question.
-  const kindOf = (a) => (a.state === "asking" || a.state === "trust" || a.state === "approval" || a.ask ? "asking" : a.state === "error" || a.state === "auth" ? "error" : a.needsHuman && !a.snoozedUntil ? "waiting" : a.state === "working" ? "working" : "idle");
+  // open decisions at the end of a turn wait like questions (the server counts them the same way)
+  const decPending = (a) => !!a && Array.isArray(a.decisions) && a.decisions.length > 0 && !a.decisionsAnswered && !!a.needsHuman && ["done", "idle", "waiting"].includes(a.state);
+  const kindOf = (a) => (a.state === "asking" || a.state === "trust" || a.state === "approval" || a.ask || decPending(a) ? "asking" : a.state === "error" || a.state === "auth" ? "error" : a.needsHuman && !a.snoozedUntil ? "waiting" : a.state === "working" ? "working" : "idle");
   // agy "model not found": the model is not usable now (plan or access), not necessarily gone
   const modelUnavailable = (e) => !!e && /model not found|unknown model/.test(e.message || "");
   const errLabel = (e) => (/^interrupted:/.test(e?.message || "") ? L2("중단됨", "interrupted") : modelUnavailable(e) ? L2("모델 사용 불가", "model unavailable") : e ? `오류${e.status ? ` ${e.status}` : ""}` : "오류");
@@ -1810,8 +1812,8 @@
       let st;
       // Core state (.st-c) is always kept; auxiliary text (.st-a: tool, elapsed time) shrinks with "…" when the
       // column is short after the optional marks have folded.
-      const dlg = s?.state === "approval" && s.auth?.dialog;
-      if (a.kind === "asking") st = `<span class="st-txt ask" data-p="0" data-tip="${esc(dlg ? `${L2("선택 대기", "Selection")}: ${s.auth.question || ""}` : `질문 대기 ${fmtMin(a.waitedMin) || "0분"}`)}"><span class="st-c">? ${dlg ? L2("선택 대기", "Selection") : "질문"}</span><span class="st-a"> · ${fmtMin(a.waitedMin) || "0분"}</span></span>`;
+      const dlg = s?.state === "approval" && s.auth?.dialog, dec = !s?.ask && decPending(s);
+      if (a.kind === "asking") st = `<span class="st-txt ask" data-p="0" data-tip="${esc(dlg ? `${L2("선택 대기", "Selection")}: ${s.auth.question || ""}` : dec ? L2(`정하실 것 ${decisionsOf(s).length}개 · 응답 시간 제한 없음`, `${decisionsOf(s).length} decisions · no time limit`) : `질문 대기 ${fmtMin(a.waitedMin) || "0분"}`)}"><span class="st-c">? ${dlg ? L2("선택 대기", "Selection") : dec ? L2("결정", "Decide") : "질문"}</span><span class="st-a"> · ${dec ? decisionsOf(s).length : fmtMin(a.waitedMin) || "0분"}</span></span>`;
       else if (a.kind === "error" && s?.state === "auth") st = `<span class="st-txt" data-p="0" data-tip="${esc(s.auth?.reason || "")}"><span class="st-c err-n">${t_("로그인 필요")}</span></span>`;
       else if (a.kind === "error") { const e = s?.lastError; st = `<span class="st-txt" data-p="0" data-tip="${esc(errTip(e))}"><span class="st-a">${e?.at ? ago(e.at) : "멈춤"}</span></span>`; }
       else if (a.kind === "waiting") st = `<span class="st-txt${turn ? " turn" : ""}" data-p="0" data-tip="${esc(`${fmtMin(a.waitedMin)} 전에 답함`)}"><span class="st-c">${fmtMin(a.waitedMin)} 전 답</span></span>`;
@@ -3715,6 +3717,44 @@
   const decKey = (name, ds) => { let h = 0; for (const c of ds.map((d) => `${d.text}|${(d.options || []).join("/")}`).join("\n")) h = (h * 31 + c.charCodeAt(0)) | 0; return `${name}#${(h >>> 0).toString(36)}`; };
   const decFoldMap = () => { try { return JSON.parse(localStorage.getItem("adash.decFold") || "{}"); } catch { return {}; } };
   function setDecFold(key, v) { const m = decFoldMap(); delete m[key]; m[key] = v; const ks = Object.keys(m); ks.slice(0, Math.max(0, ks.length - 60)).forEach((k) => delete m[k]); localStorage.setItem("adash.decFold", JSON.stringify(m)); }
+  // A decision's answer lives in its numbered line in the input box: "n. A" (or "n. A, B" for a
+  // multi-choice one; anything not an option is the "other" text).
+  const decQs = (ds) => ds.map((d, i) => ({ id: `d${i + 1}`, question: d.text || "", options: (d.options || []).map((label) => ({ label })), multi: !!d.multi }));
+  function decVal(x, qi) {
+    const line = composerItem(qi + 1); if (!line) return {};
+    const labels = x.options.map((o) => o.label);
+    if (!x.multi) { const k = labels.indexOf(line); return k >= 0 ? { optionIndex: k } : { text: line }; }
+    const parts = line.split(/,\s*/).map((p) => p.trim()).filter(Boolean);
+    const idx = parts.map((p) => labels.indexOf(p)).filter((k) => k >= 0), rest = parts.filter((p) => !labels.includes(p)).join(", ");
+    return { ...(idx.length ? { optionIndices: idx } : {}), ...(rest ? { text: rest } : {}) };
+  }
+  function decWrite(n, x, v, { focus = true } = {}) {
+    const vals = [...(x.multi ? (v.optionIndices || []) : v.optionIndex != null ? [v.optionIndex] : []).map((k) => x.options[k].label), ...(v.text?.trim() ? [v.text.trim()] : [])];
+    const ta = $("#composer-text"), lines = ta.value ? ta.value.split("\n") : [];
+    if (!vals.length) { ta.value = lines.filter((l) => !itemRe(n).test(l)).join("\n"); if (focus) renderDecisions(); return; }
+    if (focus) return setComposerItem(n, vals.join(", "));
+    const i = lines.findIndex((l) => itemRe(n).test(l)), line = `${n}. ${vals.join(", ")}`;
+    if (i >= 0) lines[i] = line; else { let k = lines.findIndex((l) => { const m = l.match(/^\s*(\d+)\./); return m && +m[1] > n; }); if (k < 0) k = lines.length; lines.splice(k, 0, line); }
+    ta.value = lines.join("\n");
+  }
+  function decPick(qid, i) {
+    const ds = decisionsOf(agentBy(ov.name)), qs = decQs(ds), qi = qs.findIndex((x) => x.id === qid), x = qs[qi];
+    if (!x) return;
+    const v = decVal(x, qi);
+    if (x.multi) { const set = new Set(v.optionIndices || []); set.has(i) ? set.delete(i) : set.add(i); v.optionIndices = [...set].sort((p, q) => p - q); }
+    else { v.optionIndex = i; delete v.text; }
+    decWrite(qi + 1, x, v);
+  }
+  function decText(inp) {
+    const ds = decisionsOf(agentBy(ov.name)), qs = decQs(ds), qi = qs.findIndex((x) => x.id === inp.dataset.q), x = qs[qi];
+    if (!x) return;
+    const v = decVal(x, qi);
+    if (!x.multi) delete v.optionIndex;
+    v.text = inp.value;
+    decWrite(qi + 1, x, v, { focus: false });
+    const n = ds.filter((_, k) => composerItem(k + 1)).length, pk = $("#decision-card .dc-picked");
+    if (pk) pk.textContent = L2(`선택 ${n}/${ds.length}`, `${n}/${ds.length} chosen`);
+  }
   function renderDecisions() {
     const card = $("#decision-card");
     const a = ov.open && ov.name && agentBy(ov.name);
@@ -3726,35 +3766,14 @@
     const stored = decFoldMap()[key], folded = stored ?? (isMobile() && !picked);
     card.dataset.key = key; card.classList.toggle("folded", folded);
     const first = String(ds[0].text || "").replace(/[*_`#>[\]]/g, "").replace(/\s+/g, " ").trim();
-    const pk = picked ? `<span class="dc-picked">${L2(`선택 ${picked}/${ds.length}`, `${picked}/${ds.length} chosen`)}</span>` : "";
+    const pk = `<span class="dc-picked muted small">${picked ? L2(`선택 ${picked}/${ds.length}`, `${picked}/${ds.length} chosen`) : ""}</span>`;
     const tog = `<button class="dc-fold" data-act="dec-fold" aria-expanded="${!folded}" title="${esc(folded ? L2("펼치기", "Expand") : L2("접기", "Collapse"))}">${folded ? "▸" : "▾"}</button>`;
-    if (folded) { H("#decision-card").innerHTML = `<div class="dc-head" data-act="dec-fold">${tog}<span class="dc-tag">${L2("정하실 것", "Decisions")} ${ds.length}</span><span class="dc-sum">${esc(first)}</span>${ds.length > 1 ? `<span class="dc-more">+${ds.length - 1}</span>` : ""}${pk}</div>`; return; }
-    H("#decision-card").innerHTML = `<div class="dc-head">${tog}<span class="dc-tag">${L2("정하실 것", "Decisions")} ${ds.length}</span>${pk}<span class="muted small dc-hint">${L2("항목이나 선택지를 누르면 입력창에 번호와 함께 채워집니다", "Tap an item or option to fill the composer with its number")}</span><span class="spacer"></span><button data-act="dec-all">${L2("모두 답하기", "Answer all")}</button></div>
-      <ol class="dc-list">${ds.map((d, i) => { const n = i + 1, c = composerItem(n); return `<li class="${c ? "done" : ""}"><button class="dc-item" data-act="dec-item" data-n="${n}">${mdit.renderInline(String(d.text || ""))}</button>${d.multi ? decMultiHtml(d, n) : (d.options || []).map((o) => `<button class="dc-opt${c === o ? " on" : ""}" data-act="dec-opt" data-n="${n}" data-o="${esc(o)}">${esc(o)}</button>`).join("")}</li>`; }).join("")}</ol>`;
-  }
-  // Multi-choice decisions ("(복수 선택)" / "(choose any)"): toggle chips and an "other" field, then
-  // "Done" writes "n. A, B, other" into the composer like a single pick. Picks start from that line.
-  const decPend = new Map();
-  function decPicks(n, d) {
-    const k = `${ov.name}#${n}#${d.text}#${d.options.join("/")}`;
-    if (!decPend.has(k)) {
-      const parts = (composerItem(n) || "").split(/,\s*/).map((x) => x.trim()).filter(Boolean);
-      decPend.set(k, { on: new Set(parts.filter((p) => d.options.includes(p))), other: parts.filter((p) => !d.options.includes(p)).join(", ") });
-    }
-    return decPend.get(k);
-  }
-  function decMultiHtml(d, n) {
-    const p = decPicks(n, d), count = p.on.size + (p.other.trim() ? 1 : 0);
-    return `<span class="dc-multi-tag muted small">${L2("여러 개 선택", "choose any")}</span>` +
-      d.options.map((o) => `<button class="dc-opt multi${p.on.has(o) ? " on" : ""}" data-act="dec-tog" data-n="${n}" data-o="${esc(o)}" aria-pressed="${p.on.has(o)}">${p.on.has(o) ? "☑" : "☐"} ${esc(o)}</button>`).join("") +
-      `<input class="dc-other" data-n="${n}" placeholder="${esc(L2("기타 (직접 입력)", "Other (type)"))}" value="${esc(p.other)}">` +
-      `<button class="dc-done primary" data-act="dec-done" data-n="${n}"${count ? "" : " disabled"}>${esc(L2(`선택 완료${count ? ` (${count})` : ""}`, `Done${count ? ` (${count})` : ""}`))}</button>`;
-  }
-  function decMultiDone(n) {
-    const d = decisionsOf(agentBy(ov.name))[n - 1]; if (!d) return;
-    const p = decPicks(n, d), vals = [...d.options.filter((o) => p.on.has(o)), ...(p.other.trim() ? [p.other.trim()] : [])];
-    if (!vals.length) return;
-    setComposerItem(n, vals.join(", "));
+    const head = `${tog}<span class="ask-tag">${L2("정하실 것", "Decisions")}${ds.length > 1 ? ` ${ds.length}${L2("개", "")}` : ""}</span><span class="ask-src muted small">${esc(L2("결정 · 답 끝", "decision · end of answer"))}</span>`;
+    if (folded) { H("#decision-card").innerHTML = `<div class="ask-head" data-act="dec-fold">${head}<span class="dc-sum">${esc(first)}</span>${ds.length > 1 ? `<span class="dc-more">+${ds.length - 1}</span>` : ""}${pk}</div>`; return; }
+    const qs = decQs(ds);
+    H("#decision-card").innerHTML = `<div class="ask-head">${head}<span class="spacer"></span></div>
+      ${choiceSections(qs, decVal, { agent: ov.name, key: `dec:${key}`, act: "dec-pick" })}
+      <div class="ask-submit"><span class="muted small">${esc(L2("고르면 입력창에 번호와 함께 들어갑니다 · 보내기로 전달", "Picks go into the input box with their number · Send delivers them"))}</span>${pk}<button data-act="dec-all">${L2("모두 답하기", "Answer all")}</button></div>`;
   }
   function toggleDecFold() { const c = $("#decision-card"); if (!c.dataset.key) return; setDecFold(c.dataset.key, !c.classList.contains("folded")); renderDecisions(); }
   function answerAllDecisions() {
@@ -4029,6 +4048,25 @@
       if (!FIXTURE) refresh();
     });
   }
+  // One choice card for questions (ask) and decisions ("정하실 것"): numbered items, option buttons
+  // (toggle chips for multi-choice), an "other" field. Only the answer path differs (`act`: ask-pick
+  // → the answer API; dec-pick → the numbered line in the input box).
+  function choiceSections(qs, val, o) {
+    return qs.map((x, qi) => {
+      const v = val(x, qi), rec = o.rec ? o.rec(x) : -1, un = !!o.unsupported;
+      // Options are role=button divs (not <button>) so their Markdown descriptions can hold real links;
+      // a click on a link inside is handled by the link (global handler returns before data-act).
+      const opt = (op, i) => {
+        const on = x.multi ? (v.optionIndices || []).includes(i) : v.optionIndex === i;
+        return `<div role="button" tabindex="${un ? -1 : 0}" class="ask-opt${on ? " on" : ""}${i === rec ? " rec" : ""}${un ? " disabled" : ""}" ${un ? 'aria-disabled="true"' : `data-act="${o.act}"`} data-q="${esc(x.id)}" data-i="${i}">
+          <b>${x.multi ? `<span class="ck">${on ? "☑" : "☐"}</span>` : ""}${esc(op.label)}${i === rec ? `<span class="rec-tag">${t_("추천")}</span>` : ""}</b>${op.description ? `<div class="md ask-md muted">${md(op.description, o.agent, `${o.key}:${x.id}:${i}`)}</div>` : ""}</div>`;
+      };
+      return `<section class="ask-qs${isAnswered(v) ? " done" : ""}" data-qid="${esc(x.id)}">
+        <div class="ask-q">${qs.length > 1 ? `<span class="ask-num">${qi + 1}/${qs.length}</span>` : ""}${x.optional ? `<span class="muted small ask-opt-tag">${esc(L2("선택", "optional"))}</span>` : o.form ? `<span class="ask-req-tag">${esc(L2("필수", "required"))}</span>` : ""}<div class="md ask-md">${md(x.question || "", o.agent, `${o.key}:${x.id}`)}</div>${x.multi ? '<span class="muted small"> · 여러 개 선택</span>' : ""}</div>
+        <div class="ask-opts">${x.options.map(opt).join("")}</div>
+        ${un ? "" : `<input class="ask-text" data-q="${esc(x.id)}" placeholder="직접 답하기 (기타)" enterkeyhint="${enterSends() ? "send" : "done"}" value="${esc(v.text || "")}">${!x.optional && !o.form && o.skip && x.options.length ? `<button type="button" class="linkish small" data-act="ask-skip-q" data-q="${esc(x.id)}">${esc(L2("건너뛰기", "Skip"))}</button>` : ""}`}</section>`;
+    }).join("");
+  }
   function renderAskCard0() {
     const card = $("#ask-card");
     const a = ov.open && ov.name && agentBy(ov.name);
@@ -4055,26 +4093,12 @@
     const n = esc(a.name);
     const unsupported = ov.answerUnsupported.has(a.name);
     const recIdx = (x) => (typeof x.recommended === "number" ? x.recommended : x.options.findIndex((o) => o.recommended || /\(추천\)|\(recommended\)/i.test(o.label || "")));
-    const sections = qs.map((x, qi) => {
-      const v = sel.get(x.id) || {};
-      const rec = recIdx(x);
-      // Options are role=button divs (not <button>) so their Markdown descriptions can hold real links;
-      // a click on a link inside is handled by the link (global handler returns before data-act).
-      const opt = (o, i) => {
-        const on = x.multi ? (v.optionIndices || []).includes(i) : v.optionIndex === i;
-        return `<div role="button" tabindex="${unsupported ? -1 : 0}" class="ask-opt${on ? " on" : ""}${i === rec ? " rec" : ""}${unsupported ? " disabled" : ""}" ${unsupported ? 'aria-disabled="true"' : `data-act="ask-pick"`} data-q="${esc(x.id)}" data-i="${i}">
-          <b>${x.multi ? `<span class="ck">${on ? "☑" : "☐"}</span>` : ""}${esc(o.label)}${i === rec ? `<span class="rec-tag">${t_("추천")}</span>` : ""}</b>${o.description ? `<div class="md ask-md muted">${md(o.description, a.name, `${q.askedAt || ""}:${x.id}:${i}`)}</div>` : ""}</div>`;
-      };
-      return `<section class="ask-qs${isAnswered(v) ? " done" : ""}" data-qid="${esc(x.id)}">
-        <div class="ask-q">${qs.length > 1 ? `<span class="ask-num">${qi + 1}/${qs.length}</span>` : ""}${x.optional ? `<span class="muted small ask-opt-tag">${esc(L2("선택", "optional"))}</span>` : q.askKind === "form" ? `<span class="ask-req-tag">${esc(L2("필수", "required"))}</span>` : ""}<div class="md ask-md">${md(x.question || "", a.name, `${q.askedAt || ""}:${x.id}`)}</div>${x.multi ? '<span class="muted small"> · 여러 개 선택</span>' : ""}</div>
-        <div class="ask-opts">${x.options.map(opt).join("")}</div>
-        ${unsupported ? "" : `<input class="ask-text" data-q="${esc(x.id)}" placeholder="직접 답하기 (기타)" enterkeyhint="${enterSends() ? "send" : "done"}" value="${esc(v.text || "")}">${!x.optional && q.askKind !== "form" && a.agentType === "omp" && x.options.length ? `<button type="button" class="linkish small" data-act="ask-skip-q" data-q="${esc(x.id)}">${esc(L2("건너뛰기", "Skip"))}</button>` : ""}`}</section>`;
-    }).join("");
+    const sections = choiceSections(qs, (x) => sel.get(x.id) || {}, { agent: a.name, key: q.askedAt || "", act: "ask-pick", unsupported, form: q.askKind === "form", skip: a.agentType === "omp", rec: recIdx });
     const gate = askGate(qs, sel);
     // No parsed options: never label it 권한 요청 (that needs choices); say the choices were not read and point to the terminal.
     const noOpts = qs.every((x) => !x.options.length);
     const title = (q.askKind === "permission" || a.askKind === "permission") && !noOpts ? "권한 요청" : "질문";
-    H("#ask-card").innerHTML = `<div class="ask-head"><span class="ask-tag">${title}${qs.length > 1 ? ` ${qs.length}개` : ""}</span><span class="muted small">${q.askedAt ? `${ago(q.askedAt)}부터` : ""}</span><span class="spacer"></span><button data-act="focus" data-name="${n}">터미널 열기</button></div>
+    H("#ask-card").innerHTML = `<div class="ask-head"><span class="ask-tag">${title}${qs.length > 1 ? ` ${qs.length}개` : ""}</span><span class="ask-src muted small">${esc(L2(`질문 · ${a.agentType} ask`, `question · ${a.agentType} ask`))}</span><span class="muted small">${q.askedAt ? `${ago(q.askedAt)}부터` : ""}</span><span class="spacer"></span><button data-act="focus" data-name="${n}">터미널 열기</button></div>
       ${sections}
       ${noOpts ? `<div class="ask-noopts">선택지를 읽지 못했습니다. 선택지가 있는 질문이면 <button data-act="focus" data-name="${n}">터미널 열기</button>로 확인해 답하세요. 직접 입력으로 답할 수도 있습니다.</div>` : ""}
       ${unsupported ? `<div class="muted small">이 질문은 대시보드에서 답할 수 없습니다. 터미널을 열어 답하세요.</div>` : `<div class="ask-submit"><span class="muted small" id="ask-progress">${gate.missing.length ? esc(L2(`필수 ${gate.missing.length}개 남음`, `${gate.missing.length} required left`)) : ""}</span><button class="primary" data-act="ask-submit" ${gate.missing.length ? "disabled" : ""}>${esc(gate.label)}</button></div>`}`;
@@ -5382,10 +5406,7 @@ html = `<dl class="kv"><dt>제목</dt><dd>${esc(a.title || "-")}</dd>
       else termInput({ text: l.v }).then(() => setTimeout(() => refreshHandover(ov.name), 300));
     }
     else if (a === "ask-skip-q") { const inp = $(`#ask-card .ask-text[data-q="${CSS.escape(b.dataset.q)}"]`); if (inp) { inp.value = SKIP_TEXT; askTextChanged(inp); } }
-    else if (a === "dec-opt") setComposerItem(+b.dataset.n, b.dataset.o);
-    else if (a === "dec-tog") { const n = +b.dataset.n, d = decisionsOf(agentBy(ov.name))[n - 1]; if (d) { const p = decPicks(n, d); p.on.has(b.dataset.o) ? p.on.delete(b.dataset.o) : p.on.add(b.dataset.o); renderDecisions(); } }
-    else if (a === "dec-done") decMultiDone(+b.dataset.n);
-    else if (a === "dec-item") setComposerItem(+b.dataset.n, composerItem(+b.dataset.n) || "");
+    else if (a === "dec-pick") decPick(b.dataset.q, +b.dataset.i);
     else if (a === "dec-all") answerAllDecisions();
     else if (a === "dec-fold") toggleDecFold();
     else if (a === "draft-submit") draftAction("submit");
@@ -5546,14 +5567,11 @@ html = `<dl class="kv"><dt>제목</dt><dd>${esc(a.title || "-")}</dd>
   chatCol.addEventListener("dragleave", (e) => { if (!chatCol.contains(e.relatedTarget)) chatCol.classList.remove("drop"); });
   chatCol.addEventListener("drop", (e) => { chatCol.classList.remove("drop"); if (!e.dataTransfer.files.length) return; e.preventDefault(); addFiles([...e.dataTransfer.files]); });
   // IME-safe: while a Korean syllable is being composed the menu keeps its state; it refilters on compositionend.
-  $("#decision-card").addEventListener("input", (e) => {
-    const inp = e.target.closest(".dc-other"); if (!inp) return;
-    const n = +inp.dataset.n, d = decisionsOf(agentBy(ov.name))[n - 1]; if (!d) return;
-    const p = decPicks(n, d); p.other = inp.value;
-    const count = p.on.size + (p.other.trim() ? 1 : 0), btn = inp.parentElement.querySelector(".dc-done");
-    if (btn) { btn.disabled = !count; btn.textContent = L2(`선택 완료${count ? ` (${count})` : ""}`, `Done${count ? ` (${count})` : ""}`); }
+  $("#decision-card").addEventListener("input", (e) => { if (e.target.classList.contains("ask-text")) decText(e.target); });
+  $("#decision-card").addEventListener("keydown", (e) => {
+    if (e.target.classList.contains("ask-text") && e.key === "Enter" && !e.isComposing) { e.preventDefault(); $("#composer-text").focus(); }
+    else if ((e.key === "Enter" || e.key === " ") && e.target.matches?.('.ask-opt[data-act="dec-pick"]')) { e.preventDefault(); e.target.click(); }
   });
-  $("#decision-card").addEventListener("keydown", (e) => { const inp = e.target.closest(".dc-other"); if (inp && e.key === "Enter" && !e.isComposing) { e.preventDefault(); decMultiDone(+inp.dataset.n); } });
   $("#composer-text").addEventListener("input", (e) => { if (decisionsOf(agentBy(ov.name)).length) renderDecisions(); if (!e.isComposing) updateSlash(); updatePrefixWarn(); });
   $("#composer-text").addEventListener("compositionend", () => updateSlash());
   $("#composer-text").addEventListener("click", () => (slash.open ? updateSlash() : null));
@@ -5667,6 +5685,7 @@ html = `<dl class="kv"><dt>제목</dt><dd>${esc(a.title || "-")}</dd>
     return [...order.map((n) => by.get(n)).filter(Boolean), ...rest];
   }
   function stateLine(a) {
+    if (a.kind === "asking" && !a.s?.ask && decPending(a.s)) return `<span class="ask-n">${L2("결정", "Decide")}</span> · ${decisionsOf(a.s).length}`;
     if (a.kind === "asking") return `<span class="ask-n">질문</span> · ${fmtMin(a.waitedMin) || "0분"}`;
     if (a.kind === "error" && a.s?.state === "auth") return `<span class="err-n">${t_("로그인 필요")}</span>`;
     if (a.kind === "error") return `<span class="err-n">${esc(errLabel(a.s?.lastError))}</span>${a.s?.lastError?.at ? ` · ${ago(a.s.lastError.at)}` : ""}`;

@@ -24,10 +24,17 @@ pub fn counts(snap: &Snapshot, threads: &[Thread]) -> Value {
     // snoozed agents and agents of hidden projects count nowhere
     let live = |a: &&crate::collect::Agent| a.snoozed_until.is_none() && !a.hidden;
     let permission = |a: &&crate::collect::Agent| a.ask.as_ref().is_some_and(|q| q.ask_kind == "permission");
-    let asking: Vec<&str> = snap.agents.iter().filter(live).filter(|a| a.state == "asking" && !permission(a)).map(|a| a.name.as_str()).collect();
+    // open decisions at the end of a turn count as questions
+    let asking: Vec<&str> =
+        snap.agents.iter().filter(live).filter(|a| (a.state == "asking" && !permission(a)) || crate::decisions::pending(a)).map(|a| a.name.as_str()).collect();
     let error: Vec<&str> = snap.agents.iter().filter(live).filter(|a| a.state == "error").map(|a| a.name.as_str()).collect();
-    let unread: Vec<&str> =
-        snap.agents.iter().filter(live).filter(|a| a.state != "asking" && a.state != "error" && a.needs_human && a.unread).map(|a| a.name.as_str()).collect();
+    let unread: Vec<&str> = snap
+        .agents
+        .iter()
+        .filter(live)
+        .filter(|a| a.state != "asking" && a.state != "error" && a.needs_human && a.unread && !crate::decisions::pending(a))
+        .map(|a| a.name.as_str())
+        .collect();
     let mut other: Vec<Value> = snap
         .agents
         .iter()

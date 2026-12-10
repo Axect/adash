@@ -204,6 +204,12 @@ pub fn extract(msg: &str) -> Vec<Decision> {
         .collect()
 }
 
+/// Open decisions waiting on the user: the agent's turn ended with a "정하실 것" list it has
+/// not had an answer to. They count with open questions (My turn, counts, notifications).
+pub fn pending(a: &crate::collect::Agent) -> bool {
+    a.needs_human && !a.decisions_answered && matches!(a.state.as_str(), "done" | "idle" | "waiting") && a.decisions.as_array().is_some_and(|d| !d.is_empty())
+}
+
 /// Agent fields: (`decisions` JSON, `decisionsFrom` = message hash).
 pub fn for_message(msg: &str) -> (Value, Option<String>) {
     let d = extract(msg);
@@ -229,6 +235,25 @@ pub fn settle(a: &mut crate::collect::Agent, btw_at: Option<i64>) {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn open_decisions_wait_like_questions_until_answered() {
+        let mut a = crate::collect::Agent {
+            state: "done".into(),
+            needs_human: true,
+            decisions: serde_json::json!([{"id": "d1", "text": "x", "options": ["A", "B"]}]),
+            ..Default::default()
+        };
+        assert!(super::pending(&a));
+        a.decisions_answered = true;
+        assert!(!super::pending(&a));
+        a.decisions_answered = false;
+        a.state = "working".into();
+        assert!(!super::pending(&a), "a new turn started");
+        a.state = "done".into();
+        a.needs_human = false;
+        assert!(!super::pending(&a), "read and set aside");
+    }
+
     #[test]
     fn choose_any_marks_a_multi_choice_decision() {
         let m = "## 정하실 것\n1. 이어서 만들 기능 (복수 선택): 완료 알림 / 검토 라운드 / 아침 요약\n2. Next features (choose any): A / B\n3. 메일 발송일: 10-31(토) / 11-02(월)\n4. 숫자 비율: 44 / 26 / 30 / 50 / 30 / 20";
