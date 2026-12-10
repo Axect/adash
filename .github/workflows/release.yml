@@ -21,7 +21,8 @@ jobs:
             target: aarch64-unknown-linux-gnu
           - os: macos-15-intel
             target: x86_64-apple-darwin
-          - os: macos-latest
+          # cross-built on Intel: hosted macOS arm64 runners were not acquired for hours (2026-12-11)
+          - os: macos-15-intel
             target: aarch64-apple-darwin
     runs-on: ${{ matrix.os }}
     steps:
@@ -51,8 +52,10 @@ jobs:
           else
             otool -L "$bin"
             ! otool -L "$bin" | grep -Eq 'homebrew|/usr/local/opt|libssl|libcrypto'
+            lipo -info "$bin"
           fi
-          "$bin" --version
+          # a cross-built binary cannot run here
+          case "${{ matrix.target }}" in "$(uname -m | sed 's/arm64/aarch64/')"-*) "$bin" --version ;; *) echo "cross-built; not run" ;; esac
       - name: run on older distributions
         if: matrix.target == 'x86_64-unknown-linux-gnu'
         run: |
