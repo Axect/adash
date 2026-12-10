@@ -1752,6 +1752,12 @@ fn attach_drafts(sh: &Shared, snap: &mut Snapshot) {
                 a.interrupted_at = Some(*t);
             }
         }
+        // omp retries a transient provider error by itself: retrying, not stopped (yet)
+        if a.state == "error" && a.last_error.as_ref().is_some_and(|e| crate::network::self_retrying(&a.agent_type, e, now_ms())) {
+            a.state = "working".into();
+            a.tool = Some("retrying".into());
+            a.needs_human = false;
+        }
         a.outdated = a.handle.as_ref().and_then(|h| od.get(h)).cloned();
         a.rss_mb = a.handle.as_ref().and_then(|h| rss.get(h)).copied();
         a.subagents = a.handle.as_ref().and_then(|h| subs.get(h)).cloned();
@@ -2791,6 +2797,40 @@ fn dismiss_dialog(a: &crate::collect::Agent) -> Res<()> {
     Err("the selection box is still open after Esc".into())
 }
 
+/// Network-class errors left standing while the provider is reachable (no recovery event covers
+/// them): retried once per error, when `autoRetryOnNetworkRecovery` is on.
+fn retry_stale_network_errors(sh: &Arc<Shared>, snap: &Snapshot) {
+    static DONE: std::sync::LazyLock<Mutex<std::collections::HashSet<(String, i64)>>> = std::sync::LazyLock::new(Default::default);
+    if !Meta::load().auto_retry_on_network_recovery.unwrap_or(true) {
+        return;
+    }
+    let now = now_ms();
+    let targets: Vec<crate::collect::Agent> = snap
+        .agents
+        .iter()
+        .filter(|a| a.state == "error" && a.snoozed_until.is_none())
+        .filter(|a| {
+            let Some(e) = &a.last_error else { return false };
+            let ok = !crate::network::agent_held(a);
+            crate::network::stale_network_error(e, ok, now) && DONE.plock().insert((a.identity.clone(), e.at))
+        })
+        .cloned()
+        .collect();
+    if targets.is_empty() {
+        return;
+    }
+    let sh = sh.clone();
+    std::thread::spawn(move || {
+        for a in &targets {
+            let r = op_retry(&sh, a);
+            if let Some(db) = sh.analytics.plock().as_ref() {
+                db.log_action("auto_retry", &a.name, &json!({"reason": "standing_network_error", "ok": r.as_ref().is_ok_and(|v| v["resumed"] == true), "error": r.as_ref().err().map(|e| e.1.clone())}));
+            }
+            std::thread::sleep(Duration::from_secs(3));
+        }
+    });
+}
+
 /// Completion reports (`tell --report`): the target's answer back to its sender, woken if asleep.
 fn scan_reports(sh: &Arc<Shared>, snap: &Snapshot) {
     crate::reports::tick(snap, now_ms(), |to, text| {
@@ -2816,6 +2856,7 @@ fn background_round(sh: &Arc<Shared>, n: u32) {
     scan_btw(&snap);
     scan_sleep(sh, &snap);
     scan_reports(sh, &snap);
+    retry_stale_network_errors(sh, &snap);
     // review answers: once a minute, in the background
     static COLLECTING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
     if n.is_multiple_of(6) && !COLLECTING.swap(true, std::sync::atomic::Ordering::SeqCst) {

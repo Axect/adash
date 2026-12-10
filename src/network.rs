@@ -272,6 +272,22 @@ pub fn network_class(status: Option<i64>, message: &str) -> bool {
         .any(|k| m.contains(k))
 }
 
+/// omp retries provider errors itself: for this long after the error, a new record is expected
+/// and the agent counts as retrying, not stopped.
+pub const SELF_RETRY_MS: i64 = 180_000;
+
+/// An error the harness is still retrying on its own (omp, a transient class, recent).
+pub fn self_retrying(agent_type: &str, e: &crate::session::ErrInfo, now: i64) -> bool {
+    agent_type == "omp" && now - e.at < SELF_RETRY_MS && (network_class(e.status, &e.message) || matches!(e.status, Some(429 | 529)))
+}
+
+/// A network-class error the harness left standing while its provider has been reachable for a
+/// while: adash retries it once (the recovery event may have happened before the error, or no
+/// probe ever saw the outage).
+pub fn stale_network_error(e: &crate::session::ErrInfo, provider_ok: bool, now: i64) -> bool {
+    provider_ok && now - e.at >= SELF_RETRY_MS && network_class(e.status, &e.message)
+}
+
 /// Next probe interval: 10 s while anything is down/blocked or a change is being confirmed,
 /// else 30 s.
 pub fn interval_s() -> u64 {
@@ -346,6 +362,31 @@ mod tests {
         assert_eq!(ch, vec![("anthropic".to_string(), "ok", "down", 0)]);
         assert_eq!(n.probes["anthropic"].since, 50_000, "down since it was first seen");
         assert_eq!(n.flips["anthropic"].len(), 1);
+    }
+
+    fn err(status: i64, msg: &str, at: i64) -> crate::session::ErrInfo {
+        crate::session::ErrInfo { status: Some(status), message: msg.into(), provider: Some("anthropic".into()), model: None, at }
+    }
+
+    // 2026-12-09: three 403s in a row, then omp's own retry succeeded two minutes later; the
+    // board showed ERR for those minutes
+    #[test]
+    fn omp_retrying_on_its_own_is_not_stopped() {
+        let e = err(403, "Request not allowed", 1_000);
+        assert!(self_retrying("omp", &e, 1_000 + 60_000));
+        assert!(!self_retrying("omp", &e, 1_000 + SELF_RETRY_MS));
+        assert!(!self_retrying("claude", &e, 2_000));
+        assert!(!self_retrying("omp", &err(401, "token expired", 1_000), 2_000));
+    }
+
+    // 2026-12-07: a 403 after a background result was left standing for 12 hours
+    #[test]
+    fn a_standing_403_is_retried_once_the_provider_is_reachable() {
+        let e = err(403, "Request not allowed", 0);
+        assert!(stale_network_error(&e, true, SELF_RETRY_MS));
+        assert!(!stale_network_error(&e, false, SELF_RETRY_MS), "provider still blocked");
+        assert!(!stale_network_error(&e, true, 1_000), "omp may still retry");
+        assert!(!stale_network_error(&err(429, "Rate limit reached", 0), true, SELF_RETRY_MS));
     }
 
     #[test]
