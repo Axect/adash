@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- Claude Code 2.1.346 ships compiled bytecode, so its built-in slash commands can no longer be read from the binary (the `/` completion in a Claude chat lost them). When a binary yields none, the last list read is kept (`builtins_<harness>.json` in the state folder) or, before any was saved, the newest other installed Claude Code version that still reads; a warning goes to the log.
+- Claude Code built-in slash commands come from Claude Code itself: once per installed version adash runs `claude -p "/cost" --output-format stream-json` (a local command, no model call) in an empty folder without user settings, hooks, MCP servers or a saved session, and takes the names from its init event (slash commands minus skills, plugin and MCP entries; kept in `builtins_claude_init.json`). Descriptions come from the binary when it still has them, else from the last list read (`builtins_<harness>.json`), else stay empty; interactive-only commands the init event leaves out (`help`, `plan`, …) stay from that list. Claude Code 2.1.346 ships compiled bytecode, so reading the binary alone found none; when nothing reads at all, the last list (or the newest other installed version) is kept with a warning in the log.
 - Usage: a harness read for a provider omp does not report (agy for Google, `claude`, `codex`) that fails is tried again on its own every 30 s, up to 5 times, instead of waiting 5 minutes. Its last good value is kept in `capacity_own.json` in the state folder, so right after a restart a failed read still shows the saved numbers, marked stale, rather than dropping the provider from the top bar.
 
 ## 0.6.2 — 2026-12-11

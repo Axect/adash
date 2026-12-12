@@ -563,7 +563,7 @@ fn extracted(kind: &str) -> Option<Vec<(String, String)>> {
     };
     let fresh = parse(&std::fs::read(&bin).ok()?);
     let saved_path = crate::util::state_dir().join(format!("builtins_{kind}.json"));
-    let v = if fresh.is_empty() {
+    let mut v = if fresh.is_empty() {
         eprintln!("adash: no {kind} built-in commands found in {} (format changed?); keeping the last list read", bin.display());
         keep_last(fresh, || {
             std::fs::read_to_string(&saved_path)
@@ -575,6 +575,12 @@ fn extracted(kind: &str) -> Option<Vec<(String, String)>> {
     } else {
         fresh
     };
+    // Claude Code names its commands itself (session init); the binary or saved list adds text
+    if kind == "claude" {
+        if let Some(names) = claude_init_cached(&bin) {
+            v = merge_init(v, &names);
+        }
+    }
     // saved also when it came from an older version, which Claude Code may delete later
     if !v.is_empty() && !cfg!(test) {
         if let Ok(s) = serde_json::to_string(&v) {
@@ -583,6 +589,73 @@ fn extracted(kind: &str) -> Option<Vec<(String, String)>> {
     }
     CACHE.plock().insert(kind.into(), (bin, mt, v.clone()));
     Some(v)
+}
+
+/// Built-in command names from a Claude Code `system/init` event: `slash_commands` and
+/// `terminal_slash_commands` minus `skills`, without plugin (`a:b`), MCP (`mcp__…`) and internal
+/// (`__…`) entries.
+fn claude_init_names(line: &str) -> Option<Vec<String>> {
+    let v: serde_json::Value = serde_json::from_str(line).ok()?;
+    if v["type"] != "system" || v["subtype"] != "init" {
+        return None;
+    }
+    let list = |k: &str| v[k].as_array().into_iter().flatten().filter_map(|x| x.as_str()).map(str::to_string).collect::<Vec<_>>();
+    let skills = list("skills");
+    let mut names: Vec<String> = list("slash_commands")
+        .into_iter()
+        .chain(list("terminal_slash_commands"))
+        .filter(|n| !skills.contains(n) && !n.contains(':') && !n.starts_with("mcp__") && !n.starts_with("__"))
+        .collect();
+    names.sort();
+    names.dedup();
+    Some(names)
+}
+
+/// Run `claude -p "/cost"` (a local command: no model call) in an empty folder with no user
+/// settings, hooks, MCP servers or saved session, and read its init event. Once per binary:
+/// the answer is kept in `builtins_claude_init.json` with the binary path and mtime.
+fn claude_init_cached(bin: &std::path::Path) -> Option<Vec<String>> {
+    let path = crate::util::state_dir().join("builtins_claude_init.json");
+    let stamp = format!("{}@{}", bin.display(), std::fs::metadata(bin).and_then(|m| m.modified()).ok()?.duration_since(std::time::UNIX_EPOCH).ok()?.as_secs());
+    if let Some(saved) = std::fs::read_to_string(&path).ok().and_then(|s| serde_json::from_str::<serde_json::Value>(&s).ok()) {
+        if saved["bin"] == stamp.as_str() {
+            return serde_json::from_value(saved["names"].clone()).ok();
+        }
+    }
+    if cfg!(test) {
+        return None;
+    }
+    let dir = crate::util::state_dir().join("claude-init");
+    std::fs::create_dir_all(&dir).ok()?;
+    let out = crate::platform::timeout(30)
+        .arg(bin)
+        .args(["-p", "/cost", "--output-format", "stream-json", "--verbose", "--no-session-persistence", "--strict-mcp-config", "--setting-sources", "project"])
+        .current_dir(&dir)
+        .stdin(std::process::Stdio::null())
+        .output()
+        .ok()?;
+    let names = String::from_utf8_lossy(&out.stdout).lines().find_map(claude_init_names).filter(|n| !n.is_empty());
+    match &names {
+        Some(n) => {
+            let _ = crate::util::atomic_write(&path, serde_json::json!({"bin": stamp, "names": n}).to_string().as_bytes());
+        }
+        None => eprintln!("adash: claude init event gave no commands (exit {:?})", out.status.code()),
+    }
+    names
+}
+
+/// Init names first, with the text from the binary or saved list when it has one; commands the
+/// init event leaves out (interactive-only ones such as `help`, `plan`) stay from that list.
+fn merge_init(known: Vec<(String, String)>, names: &[String]) -> Vec<(String, String)> {
+    let mut out: Vec<(String, String)> =
+        names.iter().map(|n| (n.clone(), known.iter().find(|(k, _)| k == n).map(|(_, d)| d.clone()).unwrap_or_default())).collect();
+    for (n, d) in known {
+        if !out.iter().any(|(o, _)| *o == n) {
+            out.push((n, d));
+        }
+    }
+    out.sort();
+    out
 }
 
 /// A binary whose commands cannot be read (Claude Code 2.1.346 ships compiled bytecode: no
@@ -860,6 +933,15 @@ mod prefix_tests {
         assert!(super::keep_last(vec![], || None).is_empty(), "never read: nothing to keep");
         let fresh = super::claude_builtins(claude);
         assert_eq!(super::keep_last(fresh.clone(), || panic!("not asked when the binary reads")), fresh);
+        // Claude Code's own list: the init event of `claude -p "/cost" --output-format stream-json`
+        let init = r#"{"type":"system","subtype":"init","slash_commands":["academic-cv","clear","compact","usage","mcp__x__ping","plug:cmd","__remote-workflow","new-thing"],"terminal_slash_commands":["doctor","reload-plugins"],"skills":["academic-cv"]}"#;
+        let names = super::claude_init_names(init).unwrap();
+        assert_eq!(names, ["clear", "compact", "doctor", "new-thing", "reload-plugins", "usage"]);
+        assert!(super::claude_init_names(r#"{"type":"system","subtype":"hook_started"}"#).is_none());
+        let merged = super::merge_init(vec![("compact".into(), "Free up context".into()), ("help".into(), "Show help".into())], &names);
+        assert!(merged.contains(&("compact".to_string(), "Free up context".to_string())), "text from the known list");
+        assert!(merged.contains(&("new-thing".to_string(), String::new())), "new command: no text yet");
+        assert!(merged.contains(&("help".to_string(), "Show help".to_string())), "interactive-only one kept");
         // the real binaries, when installed here (a compiled one falls back to the last list)
         if let Some(v) = super::extracted("claude") {
             assert!(v.iter().any(|(n, _)| n == "reload-plugins"), "{} claude built-ins", v.len());
