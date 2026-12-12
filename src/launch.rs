@@ -530,6 +530,28 @@ pub struct Capacity {
     own: std::collections::HashMap<String, Value>,
     /// last time omp's Anthropic numbers were checked against `claude /usage`
     cross_at: Option<Instant>,
+    /// harness sources whose own fetch failed: key → (last try, tries so far); retried every 30 s
+    retry: std::collections::HashMap<String, (Instant, u8)>,
+}
+
+/// Retries of one failed harness source before it waits for the next 5-minute round.
+const OWN_RETRIES: u8 = 5;
+const OWN_RETRY_EVERY: Duration = Duration::from_secs(30);
+
+type OwnFetch = fn() -> Res<Value>;
+
+/// Harnesses read for providers omp does not report: (key, binary, fetch, provider test).
+fn own_sources() -> [(&'static str, &'static str, OwnFetch, fn(&str) -> bool); 3] {
+    [
+        ("antigravity", "agy", fetch_agy_usage, |p| p.contains("antigravity")),
+        ("claude", "claude", fetch_claude_usage, |p| p == "anthropic"),
+        ("codex", "codex", fetch_codex_usage, |p| p.starts_with("openai")),
+    ]
+}
+
+/// Where the last good per-harness usage is kept across restarts.
+fn own_cache_path() -> std::path::PathBuf {
+    crate::util::state_dir().join("capacity_own.json")
 }
 
 /// Highest used fraction over a vendor's windows.
@@ -773,29 +795,13 @@ impl Capacity {
                 }
             }
         }
-        let has = |vs: &Vec<Value>, f: &dyn Fn(&str) -> bool| vs.iter().any(|v| v["provider"].as_str().is_some_and(f));
-        let sources: [(&str, &str, fn() -> Res<Value>, &dyn Fn(&str) -> bool); 3] = [
-            ("antigravity", "agy", fetch_agy_usage, &|p: &str| p.contains("antigravity")),
-            ("claude", "claude", fetch_claude_usage, &|p: &str| p == "anthropic"),
-            ("codex", "codex", fetch_codex_usage, &|p: &str| p.starts_with("openai")),
-        ];
-        for (key, bin, fetch, covers) in sources {
-            if has(&vendors, covers) || find_bin(bin).is_none() {
+        for (key, bin, fetch, covers) in own_sources() {
+            if vendors.iter().any(|v| v["provider"].as_str().is_some_and(covers)) || find_bin(bin).is_none() {
                 continue;
             }
-            match fetch() {
-                Ok(v) => {
-                    let v = stamp(v, bin);
-                    self.own.insert(key.to_string(), v.clone());
-                    vendors.push(v);
-                }
-                Err(e) => {
-                    eprintln!("adash: usage from {bin}: {e}");
-                    if let Some(mut old) = self.own.get(key).cloned() {
-                        old["stale"] = json!(true);
-                        vendors.push(old);
-                    }
-                }
+            self.retry.remove(key);
+            if let Some(v) = self.own_source(key, bin, fetch) {
+                vendors.push(v);
             }
         }
         let raw_ok: Res<()> = if omp_ok || !vendors.is_empty() { Ok(()) } else { Err(omp_err.unwrap_or_else(|| "no usage source".into())) };
@@ -813,6 +819,73 @@ impl Capacity {
         }
     }
 
+    /// One harness source: fresh on success (kept in `own` and on disk), else its last good value
+    /// marked stale and a retry in 30 s.
+    fn own_source(&mut self, key: &str, bin: &str, fetch: OwnFetch) -> Option<Value> {
+        match fetch() {
+            Ok(mut v) => {
+                v["source"] = json!(bin);
+                v["fetchedAt"] = json!(now_ms());
+                self.own.insert(key.to_string(), v.clone());
+                self.retry.remove(key);
+                // tests never touch the user's state folder
+                if !cfg!(test) {
+                    if let Ok(s) = serde_json::to_string(&self.own) {
+                        let _ = crate::util::atomic_write(&own_cache_path(), s.as_bytes());
+                    }
+                }
+                Some(v)
+            }
+            Err(e) => {
+                eprintln!("adash: usage from {bin}: {e}");
+                let tries = self.retry.get(key).map_or(0, |r| r.1);
+                if tries < OWN_RETRIES {
+                    self.retry.insert(key.to_string(), (Instant::now(), tries + 1));
+                } else {
+                    self.retry.remove(key);
+                }
+                self.own.get(key).cloned().map(|mut old| {
+                    old["stale"] = json!(true);
+                    old
+                })
+            }
+        }
+    }
+
+    /// Between the 5-minute rounds: try again only the harness sources that failed, 30 s after the
+    /// last try. Returns the new vendor list when one came back.
+    pub fn retry_failed(&mut self) -> Option<Value> {
+        self.retry_with(&own_sources())
+    }
+
+    fn retry_with(&mut self, sources: &[(&'static str, &'static str, OwnFetch, fn(&str) -> bool)]) -> Option<Value> {
+        let mut vendors: Vec<Value> = self.value.as_ref()?.as_array()?.clone();
+        let mut got = false;
+        for &(key, bin, fetch, covers) in sources {
+            if !self.retry.get(key).is_some_and(|r| r.0.elapsed() >= OWN_RETRY_EVERY) {
+                continue;
+            }
+            if let Some(v) = self.own_source(key, bin, fetch).filter(|v| v["stale"] != true) {
+                vendors.retain(|o| !o["provider"].as_str().is_some_and(covers));
+                vendors.push(v);
+                got = true;
+            }
+        }
+        got.then(|| {
+            self.value = Some(json!(vendors));
+            self.fetched_at = Some(now_ms());
+            json!(vendors)
+        })
+    }
+
+    /// Start with the last good per-harness usage from before the restart (shown stale until read
+    /// again), so a source that fails right after boot still has a value.
+    pub fn restored() -> Self {
+        let own: std::collections::HashMap<String, Value> =
+            std::fs::read_to_string(own_cache_path()).ok().and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default();
+        Capacity { own, ..Default::default() }
+    }
+
     pub fn view(&self) -> Value {
         let stale = self.fetched_at.is_none_or(|t| now_ms() - t > 15 * 60_000);
         json!({"fetchedAt": self.fetched_at, "stale": stale, "error": self.error, "vendors": self.value.clone().unwrap_or(json!([]))})
@@ -822,7 +895,10 @@ impl Capacity {
 /// Capacity poller; also persists every successful fetch into analytics.
 pub fn spawn_capacity_poller(cap: &'static Mutex<Capacity>) {
     std::thread::spawn(move || loop {
-        let fresh = cap.plock().refresh(false);
+        let fresh = {
+            let mut c = cap.plock();
+            c.refresh(false).or_else(|| c.retry_failed())
+        };
         if let Some(v) = fresh {
             persist_capacity(&v);
         }
@@ -858,7 +934,7 @@ pub fn persist_capacity(vendors: &Value) {
     }
 }
 
-pub static CAPACITY: std::sync::LazyLock<Mutex<Capacity>> = std::sync::LazyLock::new(|| Mutex::new(Capacity::default()));
+pub static CAPACITY: std::sync::LazyLock<Mutex<Capacity>> = std::sync::LazyLock::new(|| Mutex::new(Capacity::restored()));
 
 #[cfg(test)]
 mod tests {
@@ -999,5 +1075,54 @@ mod default_tests {
         // an effort-only adash setting keeps the harness model
         let e = LaunchDefault { model: None, effort: Some("max".into()) };
         assert_eq!(pick_default(Some(&e), own(), None), (Some("h".into()), Some("max".into()), "harness"));
+    }
+}
+
+#[cfg(test)]
+mod own_retry_tests {
+    use super::*;
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    static AGY_UP: AtomicBool = AtomicBool::new(false);
+    fn agy() -> Res<Value> {
+        if AGY_UP.load(Ordering::SeqCst) {
+            Ok(json!({"vendor": "google", "provider": "google-antigravity", "accounts": []}))
+        } else {
+            Err("agy /usage: no usage groups (\"ERROR\")".into())
+        }
+    }
+    const SRC: [(&str, &str, OwnFetch, fn(&str) -> bool); 1] = [("antigravity", "agy", agy, |p| p.contains("antigravity"))];
+
+    #[test]
+    fn failed_source_is_retried_alone_after_30s_and_replaces_the_stale_value() {
+        // right after a restart: the value saved before it is the fallback
+        let mut c = Capacity { value: Some(json!([{"provider": "anthropic"}])), ..Default::default() };
+        c.own.insert("antigravity".into(), json!({"provider": "google-antigravity", "saved": true}));
+        let first = c.own_source("antigravity", "agy", agy).unwrap();
+        assert_eq!(first["stale"], true, "saved value shown, marked stale");
+        assert_eq!(c.retry["antigravity"].1, 1);
+        c.value.as_mut().unwrap().as_array_mut().unwrap().push(first);
+        // not yet 30 s: nothing
+        assert!(c.retry_with(&SRC).is_none());
+        // 30 s later, agy answers: only it is read again, the stale entry is replaced
+        c.retry.get_mut("antigravity").unwrap().0 -= OWN_RETRY_EVERY;
+        AGY_UP.store(true, Ordering::SeqCst);
+        let v = c.retry_with(&SRC).unwrap();
+        let g: Vec<_> = v.as_array().unwrap().iter().filter(|x| x["provider"] == "google-antigravity").collect();
+        assert_eq!(g.len(), 1);
+        assert_ne!(g[0]["stale"], true);
+        assert_eq!(g[0]["source"], "agy");
+        assert!(v.as_array().unwrap().iter().any(|x| x["provider"] == "anthropic"), "other vendors kept");
+        assert!(!c.retry.contains_key("antigravity"));
+        AGY_UP.store(false, Ordering::SeqCst);
+    }
+
+    #[test]
+    fn retries_stop_after_the_limit() {
+        let mut c = Capacity::default();
+        for _ in 0..=OWN_RETRIES {
+            assert!(c.own_source("x", "agy", || Err("down".into())).is_none(), "nothing saved: no value");
+        }
+        assert!(!c.retry.contains_key("x"), "gives up until the next 5-minute round");
     }
 }
