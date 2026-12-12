@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Claude Code 2.1.346 ships compiled bytecode, so its built-in slash commands can no longer be read from the binary (the `/` completion in a Claude chat lost them). When a binary yields none, the last list read is kept (`builtins_<harness>.json` in the state folder) or, before any was saved, the newest other installed Claude Code version that still reads; a warning goes to the log.
 - Usage: a harness read for a provider omp does not report (agy for Google, `claude`, `codex`) that fails is tried again on its own every 30 s, up to 5 times, instead of waiting 5 minutes. Its last good value is kept in `capacity_own.json` in the state folder, so right after a restart a failed read still shows the saved numbers, marked stale, rather than dropping the provider from the top bar.
 
 ## 0.6.2 — 2026-12-11

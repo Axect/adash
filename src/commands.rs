@@ -556,14 +556,57 @@ fn extracted(kind: &str) -> Option<Vec<(String, String)>> {
             return Some(v.clone());
         }
     }
-    let bytes = std::fs::read(&bin).ok()?;
-    let v = match kind {
-        "claude" => claude_builtins(&bytes),
-        "omp" => omp_builtins(&bytes),
+    let parse: fn(&[u8]) -> Vec<(String, String)> = match kind {
+        "claude" => claude_builtins,
+        "omp" => omp_builtins,
         _ => return None,
     };
+    let fresh = parse(&std::fs::read(&bin).ok()?);
+    let saved_path = crate::util::state_dir().join(format!("builtins_{kind}.json"));
+    let v = if fresh.is_empty() {
+        eprintln!("adash: no {kind} built-in commands found in {} (format changed?); keeping the last list read", bin.display());
+        keep_last(fresh, || {
+            std::fs::read_to_string(&saved_path)
+                .ok()
+                .and_then(|s| serde_json::from_str(&s).ok())
+                .filter(|v: &Vec<(String, String)>| !v.is_empty())
+                .or_else(|| (kind == "claude").then(|| older_versions(&bin, parse)).flatten())
+        })
+    } else {
+        fresh
+    };
+    // saved also when it came from an older version, which Claude Code may delete later
+    if !v.is_empty() && !cfg!(test) {
+        if let Ok(s) = serde_json::to_string(&v) {
+            let _ = crate::util::atomic_write(&saved_path, s.as_bytes());
+        }
+    }
     CACHE.plock().insert(kind.into(), (bin, mt, v.clone()));
     Some(v)
+}
+
+/// A binary whose commands cannot be read (Claude Code 2.1.346 ships compiled bytecode: no
+/// command objects left in the file) keeps the last list read instead of none.
+fn keep_last(fresh: Vec<(String, String)>, last: impl FnOnce() -> Option<Vec<(String, String)>>) -> Vec<(String, String)> {
+    if fresh.is_empty() {
+        last().unwrap_or_default()
+    } else {
+        fresh
+    }
+}
+
+/// Nothing saved yet: the newest other installed version next to it (Claude Code keeps a few in
+/// its `versions/` folder) that still reads.
+fn older_versions(bin: &std::path::Path, parse: fn(&[u8]) -> Vec<(String, String)>) -> Option<Vec<(String, String)>> {
+    let mut others: Vec<(std::time::SystemTime, PathBuf)> = std::fs::read_dir(bin.parent()?)
+        .ok()?
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| p != bin && p.is_file())
+        .filter_map(|p| Some((std::fs::metadata(&p).and_then(|m| m.modified()).ok()?, p)))
+        .collect();
+    others.sort_by_key(|a| std::cmp::Reverse(a.0));
+    others.into_iter().find_map(|(_, p)| Some(parse(&std::fs::read(&p).ok()?)).filter(|v| !v.is_empty()))
 }
 
 /// Claude Code command objects: `type:"local|local-jsx|prompt",name:"x",description:"…"`, then
@@ -808,7 +851,16 @@ mod prefix_tests {
         );
         let omp = b"\n  {\n    name: \"compact\",\n    icon: \"compress\",\n    description: \"Manually compact the session context\",\n  },\n  {\n    name: \"soft\",\n    description: \"subcommand\",\n  },";
         assert_eq!(super::omp_builtins(omp), vec![("compact".to_string(), "Manually compact the session context".to_string())]);
-        // the real binaries, when installed here
+        // 2.1.346 and later: compiled bytecode, only an interned-string blob is left → nothing
+        // parsed, and the last list read is kept
+        let compiled = b"tengu_zippy_dolphin--no-replace-objectstengu_parsed_craneFree up context by summarizing the conversation so fardynamic_tool>Set model to install-slack-appreload-pluginsplaceholder_stub";
+        assert!(super::claude_builtins(compiled).is_empty());
+        let last = vec![("compact".to_string(), "Free up context by summarizing the conversation so far".to_string())];
+        assert_eq!(super::keep_last(super::claude_builtins(compiled), || Some(last.clone())), last);
+        assert!(super::keep_last(vec![], || None).is_empty(), "never read: nothing to keep");
+        let fresh = super::claude_builtins(claude);
+        assert_eq!(super::keep_last(fresh.clone(), || panic!("not asked when the binary reads")), fresh);
+        // the real binaries, when installed here (a compiled one falls back to the last list)
         if let Some(v) = super::extracted("claude") {
             assert!(v.iter().any(|(n, _)| n == "reload-plugins"), "{} claude built-ins", v.len());
         }
