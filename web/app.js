@@ -2744,6 +2744,14 @@
       return w.length ? `<li><b>${esc(n)}</b><ul>${w.map((x) => `<li>${x}</li>`).join("")}</ul></li>` : "";
     }).filter(Boolean);
   }
+  function closeAsleepDlg(row) {
+    dialog(`<h3>${esc(L2("종료", "Close"))} · ${esc(row.name)}</h3><p>${esc(L2("잠든 에이전트라 돌고 있는 프로세스는 없습니다. 잠듦 목록과 보드에서 뺍니다. 세션 기록은 남아 '지난 세션'에서 다시 열 수 있습니다.", "Asleep, so nothing runs. It leaves the sleep list and the board; the session stays and can be reopened from past sessions."))}</p>`, L2("종료", "Close"), async () => {
+      await api("POST", "/api/sleep/forget", { identity: row.asleep.identity || row.identity });
+      toast(L2(`${row.name} 종료됨 · 세션은 남아 있음`, `${row.name} closed · session kept`), 3000);
+      if (ov.open && ov.name === row.name) closeChat();
+      if (!FIXTURE) refresh();
+    });
+  }
   function closeAgentsDlg(names, mode = "graceful") {
     if (!names.length) return;
     const warn = closeWarnings(names);
@@ -2840,7 +2848,14 @@
   }
   async function bulkAction(kind, b) {
     if (kind === "clear") { bulk.clear(); render(); return renderBulkBar(); }
-    if (kind === "close") return closeAgentsDlg([...bulk]);
+    if (kind === "close") {
+      // asleep rows have no terminal: forget them by identity (their board name can differ from the stored one)
+      const zz = [...bulk].map((n) => !agentBy(n) && model.agents.find((x) => x.name === n && x.asleep)).filter(Boolean);
+      for (const z of zz) { await api("POST", "/api/sleep/forget", { identity: z.asleep.identity || z.identity }).catch(() => null); bulk.delete(z.name); }
+      if (zz.length) toast(L2(`잠든 에이전트 ${zz.length}개 종료됨`, `${zz.length} asleep agents closed`), 3000);
+      const live = [...bulk].filter((n) => !zz.some((z) => z.name === n));
+      return live.length ? closeAgentsDlg(live) : (!FIXTURE && refresh());
+    }
     if (kind === "ack" || kind === "snooze") {
       for (const n of bulk) await api("POST", `/api/agents/${enc(n)}/${kind}`, kind === "snooze" ? { minutes: +b.dataset.min } : undefined).catch(() => null);
       toast(`${bulk.size}개 ${kind === "ack" ? "확인함" : "미룸"}`, 2500);
@@ -3627,7 +3642,10 @@
     // Live agent → 종료/강제 종료; ended (offline) agent → 다시 열기.
     // Another host's agent: send, answer, screen and close only (the rest is hidden, see .ov-remote in style.css).
     $("#overlay").classList.toggle("ov-remote", !!a?.remote);
-    $("#ov-close-agent").hidden = $("#ov-force-agent").hidden = !a || !!a.stale;
+    // asleep (nothing runs): 종료 only drops it from the sleep list and the board
+    const zRow = !a && model.agents.find((x) => x.name === ov.name && x.asleep);
+    $("#ov-close-agent").hidden = !zRow && (!a || !!a.stale);
+    $("#ov-force-agent").hidden = !a || !!a.stale;
     $("#ov-restart-agent").hidden = !a || !!a.remote;
     $("#ov-reopen-agent").hidden = !!a;
     { const row = model.agents.find((x) => x.name === ov.name), pinned = (state.sleep?.pinned || []).includes(row?.identity);
@@ -5422,7 +5440,11 @@ html = `<dl class="kv"><dt>제목</dt><dd>${esc(a.title || "-")}</dd>
     else if (a === "net-details") netDetails();
     else if (a === "recheck") { refresh(); refreshHistory(); }
     else if (a === "filter-all") { filter = "all"; localStorage.setItem("adash.filter", filter); render(); }
-    else if (a === "close-agent") closeAgentsDlg([name], b.dataset.mode);
+    else if (a === "close-agent") {
+      const z = !agentBy(name) && model.agents.find((x) => x.name === name && x.asleep);
+      if (z) closeAsleepDlg(z);
+      else closeAgentsDlg([name], b.dataset.mode);
+    }
     else if (a === "reopen-agent") reopenAgent(name);
     else if (a === "wake-all" && !b.dataset.ok) {
       const n = (state.sleep?.asleep || []).length;

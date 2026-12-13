@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Closing an asleep agent works: it failed with "unknown agent" because no terminal runs; now it leaves the sleep list and the board, and its session stays reopenable from past sessions or `adash reopen`.
 - Claude Code built-in slash commands come from Claude Code itself: once per installed version adash runs `claude -p "/cost" --output-format stream-json` (a local command, no model call) in an empty folder without user settings, hooks, MCP servers or a saved session, and takes the names from its init event (slash commands minus skills, plugin and MCP entries; kept in `builtins_claude_init.json`). Descriptions come from the binary when it still has them, else from the last list read (`builtins_<harness>.json`), else stay empty; interactive-only commands the init event leaves out (`help`, `plan`, …) stay from that list. Claude Code 2.1.346 ships compiled bytecode, so reading the binary alone found none; when nothing reads at all, the last list (or the newest other installed version) is kept with a warning in the log.
 - Usage: a harness read for a provider omp does not report (agy for Google, `claude`, `codex`) that fails is tried again on its own every 30 s, up to 5 times, instead of waiting 5 minutes. Its last good value is kept in `capacity_own.json` in the state folder, so right after a restart a failed read still shows the saved numbers, marked stale, rather than dropping the provider from the top bar.
 

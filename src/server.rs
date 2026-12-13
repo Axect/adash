@@ -574,6 +574,14 @@ fn op_project(sh: &Shared, name: &str, action: &str, j: &Value) -> Result<Value,
     }
 }
 
+/// Close an asleep agent: nothing runs, so it only leaves the sleep list (and the board); the
+/// session file stays and "지난 세션"/`adash reopen` starts it again.
+fn close_asleep(key: &str) -> Option<Value> {
+    let name = crate::sleep::Store::load().find(key)?.1["name"].as_str().unwrap_or(key).to_string();
+    let id = crate::sleep::forget(key)?;
+    Some(json!({"ok": true, "name": name, "identity": id, "asleep": true}))
+}
+
 /// `key` by name must name exactly one live agent (two panes with the same name: use the handle).
 fn find_target<'a>(snap: &'a Snapshot, key: &str) -> Res<&'a crate::collect::Agent> {
     let a = find(&snap.agents, key).ok_or_else(|| format!("unknown agent {key}"))?;
@@ -3900,7 +3908,11 @@ fn api(sh: &Shared, method: &Method, segs: &[&str], body: &str, query: &str) -> 
         }
         (Method::Post, ["api", "agents", name, "close"]) => {
             let s = snap();
-            let a = find_target(&s, name).map_err(|e| (404, e))?.clone();
+            let a = match find_target(&s, name) {
+                Ok(a) => a.clone(),
+                // asleep: no terminal to stop; closing drops it from the board (session stays reopenable)
+                Err(e) => return close_asleep(name).map(|v| (200, v)).ok_or((404, e)),
+            };
             let r = crate::lifecycle::close(&s, &a, &j);
             refresh(sh);
             Ok(match r {
@@ -3940,7 +3952,7 @@ fn api(sh: &Shared, method: &Method, segs: &[&str], body: &str, query: &str) -> 
                         let a = a.clone();
                         crate::lifecycle::close(&s, &a, &body)
                     }
-                    Err(e) => Err((404, json!({"error": e, "reason": "unknown"}))),
+                    Err(e) => close_asleep(t).ok_or((404, json!({"error": e, "reason": "unknown"}))),
                 };
                 refresh(sh);
                 results.push(match r {
