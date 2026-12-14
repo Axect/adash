@@ -136,6 +136,7 @@ code.path { font: var(--fs-xs) var(--mono); color: var(--muted); user-select: al
 .cap-v.warn b { color: var(--info-warn); } .cap-v.crit b { color: var(--signal-error-text); font-weight: 600; }
 .cap-sep { color: var(--border); }
 .cap-more { font-size: var(--fs-xs); }
+.cap-i, #more-cap { display: none; }
 .cap-compact.stale { opacity: .55; }
 .hrow { height: 24px; display: flex; align-items: center; padding: 0 12px 0 34px; font-size: var(--fs-xs); color: var(--muted); white-space: nowrap; overflow: hidden; }
 .hrow[data-toggle-offline] { cursor: pointer; }
@@ -976,8 +977,16 @@ body.mobile .legend-pop { left: 8px; right: 8px; width: auto; grid-template-colu
 #lane-info .lrow .st-txt .st-a { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 #lane-info .lrow.measure .st-txt .st-a { flex: none; min-width: auto; }
 #lane-info .lrow .ic.c-err-main, #lane-info .lrow .retry-btn { flex: none; }
-/* narrow desktop: keep the counts readable; capacity and 지난 세션 move to the ⋯ menu / palette */
-@media (max-width: 1240px) { body:not(.mobile) #capacity, body:not(.mobile) #past-sessions { display: none; } }
+/* narrow desktop: 지난 세션 moves to the palette; capacity keeps one initial per vendor (C 32% · O 6% · G 1%);
+   narrower still it moves to the top of the ⋯ menu */
+@media (max-width: 1240px) {
+  body:not(.mobile) #past-sessions, body:not(.mobile) .cap-n, body:not(.mobile) .cap-more, body:not(.mobile) .search-btn kbd { display: none; }
+  body:not(.mobile) .cap-i { display: inline; }
+}
+@media (max-width: 640px) {
+  body:not(.mobile) #capacity { display: none; }
+  body:not(.mobile) #more-cap { display: block; padding: 8px 10px 0; }
+}
 body.dense { --pad: clamp(8px, 1vw, 20px); }
 /* needs-me "turn" (unread answers, my-turn count) uses the turn signal, not the interaction colour */
 .unread-n, .summary b.alert { color: var(--signal-turn-text); }

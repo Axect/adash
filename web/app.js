@@ -2002,8 +2002,11 @@
     const age = capacity.fetchedAt ? fmtMin(Math.max(0, (now() - capacity.fetchedAt) / 60000)) || "0분" : "";
     const foot = `\n\n${age ? `${age} 전 기준` : ""}${capacity.stale || capErr ? " · 오래됨" : ""} · 누르면 새로고침`;
     el.classList.toggle("stale", !!capacity.stale || !!capErr);
-    H("#capacity").innerHTML = main.map((v) => `<span class="cap-v ${levelOf(v.worst.usedFraction)}" data-tip="${esc(v.tip + foot)}">${esc(v.name)} <b>${pct(v.worst.usedFraction)}</b></span>`).join(`<span class="cap-sep">·</span>`) +
+    // narrow windows show the vendor's initial (.cap-i) instead of its name (.cap-n)
+    H("#capacity").innerHTML = main.map((v) => `<span class="cap-v ${levelOf(v.worst.usedFraction)}" data-tip="${esc(v.tip + foot)}"><span class="cap-n">${esc(v.name)}</span><span class="cap-i">${esc(v.name.slice(0, 1))}</span> <b>${pct(v.worst.usedFraction)}</b></span>`).join(`<span class="cap-sep">·</span>`) +
       (extra.length ? `<span class="cap-more" data-tip="${esc(extra.map((v) => v.tip).join("\n\n") + foot)}">+${extra.length}</span>` : "") + (capLoading ? `<span class="muted"> …</span>` : "");
+    // the ⋯ menu's copy, shown when the window is too narrow for the top-bar readout
+    H("#more-cap").innerHTML = capListHtml();
   }
   // Phone 더보기: the same numbers, one line per vendor.
   const capListHtml = () => (capacity ? `<div class="m-cap"><b>AI 용량</b>${capVendors().map((v) => `<div class="m-cap-r ${levelOf(v.worst.usedFraction)}" title="${esc(v.tip)}"><span>${esc(v.name)}</span><span class="muted">${esc(v.worst.label || "")}</span><b>${pct(v.worst.usedFraction)}</b></div>`).join("")}<button type="button" class="linkish small" data-act="cap-refresh">${capLoading ? esc(L2("새로고침 중…", "refreshing…")) : esc(L2("새로고침", "Refresh"))}</button></div>` : "");
