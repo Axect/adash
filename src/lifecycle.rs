@@ -36,9 +36,94 @@ pub(crate) fn session_id(kind: &str, file: &Path) -> String {
     stem
 }
 
-/// The shell command that resumes `file` (with the recorded model/config flags).
+/// The shell command that resumes `file` with the recorded flags, the model and thinking level
+/// taken from the session: a model switched after launch (omp Alt+P or `/switch`, claude or codex
+/// `/model`) must survive a restart, a sleep or a reboot.
 pub fn resume_command(kind: &str, file: &Path, args: &[String]) -> Option<String> {
-    crate::harness::get(kind)?.resume_command(file, args)
+    let (model, effort) = session_model(kind, file);
+    crate::harness::get(kind)?.resume_command(file, &current_args(kind, args, model.as_deref(), effort.as_deref()))
+}
+
+/// The model and thinking level a session ran with last, as the harness recorded them.
+/// omp: `model_change` or the answering model, `thinking_level_change`; claude: the answering
+/// model (no effort record); codex: `turn_context`. agy is not read (its db has no ordered record).
+fn session_model(kind: &str, file: &Path) -> (Option<String>, Option<String>) {
+    use std::io::BufRead;
+    let (mut model, mut effort) = (None, None);
+    if !matches!(kind, "omp" | "claude" | "codex") {
+        return (model, effort);
+    }
+    let Ok(f) = std::fs::File::open(file) else { return (model, effort) };
+    for line in std::io::BufReader::new(f).lines().map_while(Result::ok) {
+        let wanted = match kind {
+            "omp" => line.contains("\"model_change\"") || line.contains("\"thinking_level_change\"") || line.contains("\"role\":\"assistant\""),
+            "claude" => line.contains("\"assistant\"") && line.contains("\"model\""),
+            _ => line.contains("\"turn_context\""),
+        };
+        if !wanted {
+            continue;
+        }
+        let Ok(v) = serde_json::from_str::<Value>(&line) else { continue };
+        let text = |x: &Value| x.as_str().filter(|s| !s.is_empty() && !s.starts_with('<')).map(String::from);
+        match kind {
+            "omp" if v["type"] == "model_change" => model = text(&v["model"]).or(model),
+            "omp" if v["type"] == "thinking_level_change" => effort = text(&v["thinkingLevel"]).or(effort),
+            "omp" => {
+                let m = &v["message"];
+                if let Some(id) = text(&m["model"]) {
+                    model = Some(match m["provider"].as_str() {
+                        Some(p) if !id.contains('/') => format!("{p}/{id}"),
+                        _ => id,
+                    });
+                }
+            }
+            "claude" => model = text(&v["message"]["model"]).or(model),
+            _ => {
+                model = text(&v["payload"]["model"]).or(model);
+                effort = text(&v["payload"]["effort"]).or(effort);
+            }
+        }
+    }
+    (model, effort)
+}
+
+/// `args` with `--model` (and the thinking level) set to the session's current ones. omp carries
+/// the level as a `:level` suffix unless `--thinking` was given; claude and codex keep `--effort`,
+/// codex's updated when the session recorded one.
+fn current_args(kind: &str, args: &[String], model: Option<&str>, effort: Option<&str>) -> Vec<String> {
+    let Some(model) = model else { return args.to_vec() };
+    let mut out: Vec<String> = vec![];
+    let mut it = args.iter().cloned();
+    let (mut old_model, mut has_thinking) = (None, false);
+    while let Some(a) = it.next() {
+        if a == "--model" || a == "-m" {
+            old_model = it.next();
+        } else if let Some(v) = a.strip_prefix("--model=") {
+            old_model = Some(v.to_string());
+        } else if (a == "--thinking" && kind == "omp") || (a == "--effort" && kind == "codex") {
+            let v = it.next();
+            has_thinking = true;
+            out.push(a);
+            out.extend(effort.map(String::from).or(v));
+        } else {
+            out.push(a);
+        }
+    }
+    let value = if kind == "omp" && !has_thinking {
+        let old_level = old_model.as_deref().and_then(|m| m.rsplit_once(':')).map(|(_, l)| l.to_string());
+        match effort.map(String::from).or(old_level) {
+            Some(l) => format!("{model}:{l}"),
+            None => model.to_string(),
+        }
+    } else {
+        model.to_string()
+    };
+    if out.is_empty() {
+        out.push(kind.to_string());
+    }
+    out.insert(1, "--model".into());
+    out.insert(2, value);
+    out
 }
 
 fn exit_keys(kind: &str) -> Vec<(&'static str, bool)> {
@@ -326,7 +411,12 @@ pub fn reopen_with(snap: &Snapshot, key: &str, model: Option<&str>) -> Result<Va
         out.insert(2, m.to_string());
         args = out;
     }
-    let cmd = resume_command(&kind, &file, &args).ok_or_else(|| err(501, "harness", json!({"error": format!("cannot reopen {kind}")})))?;
+    // a chosen model wins over the session's; without one the session's current model is used
+    let cmd = match model.filter(|m| !m.is_empty()) {
+        Some(_) => crate::harness::get(&kind).and_then(|h| h.resume_command(&file, &args)),
+        None => resume_command(&kind, &file, &args),
+    }
+    .ok_or_else(|| err(501, "harness", json!({"error": format!("cannot reopen {kind}")})))?;
     let cwd = e["cwd"].as_str().filter(|c| !c.is_empty()).ok_or_else(|| err(409, "no_cwd", json!({"error": "working directory unknown"})))?;
     let name = e["name"].as_str().unwrap_or(key).to_string();
     let project = e["project"]
@@ -341,6 +431,50 @@ pub fn reopen_with(snap: &Snapshot, key: &str, model: Option<&str>) -> Result<Va
 #[cfg(test)]
 mod tests {
     use std::path::Path;
+
+    #[test]
+    fn resume_uses_the_model_switched_to_after_launch() {
+        let s = |v: &[&str]| v.iter().map(|x| x.to_string()).collect::<Vec<String>>();
+        // omp launched on neon:medium, switched to fable with Alt+P, level changed to high
+        let launch = s(&["omp", "--model", "google-ai-ultra/gemini-4-neon:medium", "--resume", "/s/x.jsonl"]);
+        let dir = std::env::temp_dir().join(format!("adash-test-resume-model-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let f = dir.join("x.jsonl");
+        std::fs::write(
+            &f,
+            [
+                r#"{"type":"model_change","model":"google-ai-ultra/gemini-4-neon"}"#,
+                r#"{"type":"thinking_level_change","thinkingLevel":"medium"}"#,
+                r#"{"type":"message","message":{"role":"assistant","provider":"google-ai-ultra","model":"gemini-4-neon"}}"#,
+                r#"{"type":"model_change","model":"anthropic/claude-fable-5-2","role":"temporary"}"#,
+                r#"{"type":"message","message":{"role":"assistant","provider":"anthropic","model":"claude-fable-5-2"}}"#,
+            ]
+            .join("\n"),
+        )
+        .unwrap();
+        let cmd = super::resume_command("omp", &f, &launch).unwrap();
+        assert!(cmd.starts_with("omp '--model' 'anthropic/claude-fable-5-2:medium' --resume"), "{cmd}");
+        std::fs::write(&f, format!("{}\n{}", std::fs::read_to_string(&f).unwrap(), r#"{"type":"thinking_level_change","thinkingLevel":"high"}"#)).unwrap();
+        assert!(super::resume_command("omp", &f, &launch).unwrap().contains("'anthropic/claude-fable-5-2:high'"));
+        // --thinking given separately is updated, the model gets no suffix
+        assert_eq!(
+            super::current_args("omp", &s(&["omp", "--model", "a/b", "--thinking", "low"]), Some("c/d"), Some("high")),
+            s(&["omp", "--model", "c/d", "--thinking", "high"])
+        );
+        // claude: /model recorded by the answering model; claude's error stubs ("<synthetic>") are skipped
+        let cf = dir.join("0f1e.jsonl");
+        std::fs::write(
+            &cf,
+            [r#"{"type":"assistant","message":{"model":"claude-opus-5-5"}}"#, r#"{"type":"assistant","message":{"model":"claude-sonnet-5"}}"#, r#"{"type":"assistant","message":{"model":"<synthetic>"}}"#].join("\n"),
+        )
+        .unwrap();
+        assert_eq!(super::resume_command("claude", &cf, &s(&["claude", "--model", "opus", "--effort", "low"])).unwrap(), "claude '--model' 'claude-sonnet-5' '--effort' 'low' --resume '0f1e'");
+        // nothing recorded yet: the launch flags stay
+        let empty = dir.join("e.jsonl");
+        std::fs::write(&empty, "").unwrap();
+        assert_eq!(super::resume_command("omp", &empty, &launch).unwrap(), "omp '--model' 'google-ai-ultra/gemini-4-neon:medium' --resume '/tmp/x'".replace("/tmp/x", &empty.to_string_lossy()));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn resume_commands_keep_model_flags_and_quote() {
