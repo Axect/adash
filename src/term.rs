@@ -446,8 +446,38 @@ pub fn send_paste(handle: &str, text: &str) -> Res<Value> {
     // a large paste takes the TUI a while to absorb; an Enter that arrives meanwhile can be read
     // as part of the paste (a newline) instead of submit (2026-11-03, a 4-line answer to omp)
     std::thread::sleep(std::time::Duration::from_millis(1000));
+    // omp 19.5+ asks how to attach a paste of `paste.largeMenuThreshold` (default 100) lines or more
+    // ("╭─ Pasted N lines" menu): the Enter below would only pick the default (a wrapped block) and
+    // leave it in the input box unsent (2026-12-14, a 252-line note sent twice sat as two chips).
+    // Take the default first, then submit.
+    if text.lines().count() >= 100 && wait_screen(&p, 2000, |s| large_paste_menu(s)) {
+        tmux(&["send-keys", "-t", &p, "Enter"])?;
+        if !wait_screen(&p, 3000, |s| !large_paste_menu(s)) {
+            return Err("omp's large-paste menu did not close; the text is in the terminal, unsent".into());
+        }
+        std::thread::sleep(std::time::Duration::from_millis(300));
+    }
     tmux(&["send-keys", "-t", &p, "Enter"])?;
     Ok(receipt(handle, "paste"))
+}
+
+/// omp's large-paste menu: a titled box "╭─ Pasted N lines".
+fn large_paste_menu(screen: &str) -> bool {
+    screen.lines().any(|l| l.trim_start().strip_prefix("╭─ Pasted ").is_some_and(|r| r.split_whitespace().nth(1) == Some("lines")))
+}
+
+/// Poll the pane every 100 ms until `ok(screen)` or `ms` elapse; true if it held.
+fn wait_screen(pane: &str, ms: u64, ok: impl Fn(&str) -> bool) -> bool {
+    let end = std::time::Instant::now() + std::time::Duration::from_millis(ms);
+    loop {
+        if tmux(&["capture-pane", "-p", "-t", pane]).is_ok_and(|s| ok(&s)) {
+            return true;
+        }
+        if std::time::Instant::now() >= end {
+            return false;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
 }
 
 /// Send raw input without Enter (keys, control bytes and escape sequences pass literally).
@@ -647,6 +677,16 @@ mod tests {
     fn session_names_avoid_tmux_separators() {
         assert_eq!(super::session_name("a.b:c d"), "a_b_c_d");
         assert_eq!(super::session_name(""), "adash");
+    }
+
+    #[test]
+    fn omp_large_paste_menu_is_recognized() {
+        // omp 19.5.1 screen while a 121-line paste waits for a choice
+        let menu = " OK.\n\n╭─ Pasted 121 lines ────────────────╮\n│  > Attach as a wrapped block\n│    Paste inline\n╰──────╯\n";
+        assert!(super::large_paste_menu(menu));
+        // the chip left after a choice, and prose that mentions a paste, are not the menu
+        let chip = "╭─── #1 ───╮\n│Guo-Liang Ma│\n╰ +252 lines ╯\n Pasted 3 lines into the note.\n";
+        assert!(!super::large_paste_menu(chip));
     }
 
     #[test]
