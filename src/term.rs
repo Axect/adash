@@ -450,7 +450,7 @@ pub fn send_paste(handle: &str, text: &str) -> Res<Value> {
     // ("╭─ Pasted N lines" menu): the Enter below would only pick the default (a wrapped block) and
     // leave it in the input box unsent (2026-12-14, a 252-line note sent twice sat as two chips).
     // Take the default first, then submit.
-    if text.lines().count() >= 100 && wait_screen(&p, 2000, |s| large_paste_menu(s)) {
+    if text.lines().count() >= 100 && wait_screen(&p, 2000, large_paste_menu) {
         tmux(&["send-keys", "-t", &p, "Enter"])?;
         if !wait_screen(&p, 3000, |s| !large_paste_menu(s)) {
             return Err("omp's large-paste menu did not close; the text is in the terminal, unsent".into());
