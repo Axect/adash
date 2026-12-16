@@ -2836,8 +2836,12 @@
     document.body.classList.toggle("bulk-on", bulk.size > 0);
     if (!bulk.size) { bar.hidden = true; return; }
     bar.hidden = false;
+    // sleep / wake / pin buttons appear only when they apply to part of the selection
+    const sel = [...bulk], asl = sel.filter((n) => bulkAsleep(n)), run = sel.filter((n) => agentBy(n));
+    const pinned = sel.filter((n) => bulkPinned(n));
+    const sleepBtns = `${run.length ? `<button data-act="bulk-sleep">${esc(L2(`잠재우기${run.length < sel.length ? ` ${run.length}` : ""}`, `Sleep${run.length < sel.length ? ` ${run.length}` : ""}`))}</button>` : ""}${asl.length ? `<button data-act="bulk-wake">${esc(L2(`깨우기${asl.length < sel.length ? ` ${asl.length}` : ""}`, `Wake${asl.length < sel.length ? ` ${asl.length}` : ""}`))}</button>` : ""}${pinned.length < sel.length ? `<button data-act="bulk-pin" title="${esc(L2("잠들지 않게 고정", "Keep awake"))}">${esc(L2("고정", "Pin"))}</button>` : ""}${pinned.length ? `<button data-act="bulk-unpin">${esc(L2(`고정 해제${pinned.length < sel.length ? ` ${pinned.length}` : ""}`, `Unpin${pinned.length < sel.length ? ` ${pinned.length}` : ""}`))}</button>` : ""}`;
     bar.innerHTML = `<b>${bulk.size}개 선택</b><span class="muted small">${[...bulk].map(esc).join(", ")}</span><span class="spacer"></span>
-      <button data-act="bulk-msg">메시지 보내기</button><button data-act="bulk-ack">확인함</button>
+      <button data-act="bulk-msg">메시지 보내기</button><button data-act="bulk-ack">확인함</button>${sleepBtns}
       <button data-act="bulk-snooze" data-min="60">${L2("미루기 1시간", "Snooze 1 h")}</button><div class="menu-wrap"><button data-pop="pop-bulk-snz" title="${esc(L2("다른 시간으로 미루기", "Snooze for another time"))}">▾</button><div id="pop-bulk-snz" class="pop" hidden>${snzMenuHtml("bulk-snooze")}</div></div><button data-act="bulk-close" class="danger">종료…</button><button data-act="bulk-clear">선택 해제</button>`;
   }
   async function broadcast(body) {
@@ -2849,8 +2853,36 @@
       ${held.length ? `<p class="muted small">보류된 ${held.length}개는 자동으로 강제 전송하지 않습니다. 각 채팅에서 확인하세요.</p>` : ""}`, "닫기", () => {});
     if (!FIXTURE) refresh();
   }
+  // an asleep board row (no terminal) and whether a selected row is pinned awake
+  function bulkAsleep(n) { return !agentBy(n) && model.agents.find((x) => x.name === n && x.asleep); }
+  function bulkPinned(n) {
+    const z = bulkAsleep(n), k = z ? z.asleep.identity || z.identity : pinKey(agentBy(n));
+    return !!k && (state?.sleep?.pinned || []).includes(k);
+  }
+  async function bulkSleepPin(kind) {
+    const sel = [...bulk];
+    const targets = sel.filter((n) => (kind === "sleep" ? agentBy(n) : kind === "wake" ? bulkAsleep(n) : kind === "pin" ? !bulkPinned(n) : bulkPinned(n)));
+    const go = async () => {
+      const bad = [];
+      for (const n of targets) {
+        const z = bulkAsleep(n);
+        const body = kind === "sleep" ? { name: n } : z ? { name: n, identity: z.asleep.identity || z.identity } : { name: n };
+        const r = await api("POST", `/api/sleep/${kind === "sleep" ? "now" : kind}`, body, { quiet: true }).catch((e) => ({ error: e.message }));
+        const fail = r?.error || (kind === "wake" && r?.woke?.find((w) => !w.ok)?.error);
+        if (fail) bad.push(`${n}: ${fail}`);
+      }
+      const verb = { sleep: L2("잠듦", "asleep"), wake: L2("깨움", "woken"), pin: L2("고정됨", "pinned"), unpin: L2("고정 해제됨", "unpinned") }[kind];
+      toast(`${targets.length - bad.length}${L2("개", "")} ${verb}${bad.length ? `\n${L2("실패", "failed")} ${bad.length}\n${bad.join("\n")}` : ""}`, bad.length ? 8000 : 3000);
+      bulk.clear(); renderBulkBar(); if (!FIXTURE) refresh(); else render();
+    };
+    // sleeping removes a pin: say so first, like the single-agent menu does
+    const losing = kind === "sleep" ? targets.filter((n) => bulkPinned(n)) : [];
+    if (losing.length) return dialog(`<h3>${esc(L2(`잠재우기 · ${targets.length}개`, `Sleep · ${targets.length} agents`))}</h3><p>${esc(L2("고정이 해제됩니다:", "Their keep-awake pin is removed:"))} ${losing.map(esc).join(", ")}</p>`, L2("잠재우기", "Sleep"), go);
+    return go();
+  }
   async function bulkAction(kind, b) {
     if (kind === "clear") { bulk.clear(); render(); return renderBulkBar(); }
+    if (["sleep", "wake", "pin", "unpin"].includes(kind)) return bulkSleepPin(kind);
     if (kind === "close") {
       // One confirmation for the whole selection; asleep rows are only forgotten once it is accepted.
       const zz = [...bulk].map((n) => !agentBy(n) && model.agents.find((x) => x.name === n && x.asleep)).filter(Boolean);
