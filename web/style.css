@@ -303,9 +303,14 @@ code.path { font: var(--fs-xs) var(--mono); color: var(--muted); user-select: al
 /* Phase B: magi, multi-select, slash menu, palette, edges */
 .lrow .pick { display: none; flex: none; margin: 0; }
 body.bulk-on .lrow .pick { display: inline-block; }
+/* discoverable multi-select: the box shows on hover in the row's left padding, so nothing shifts
+   (phones get the mobile view, so a sticky :hover after a tap does not reach this board) */
+body:not(.bulk-on) .lrow { position: relative; }
+body:not(.bulk-on) .lrow:hover .pick { display: inline-block; position: absolute; left: 0; top: 50%; transform: translateY(-50%); width: 11px; height: 11px; }
 .lrow.picked { background: color-mix(in srgb, var(--accent) 10%, transparent); }
 .bulk-bar { position: fixed; left: 50%; bottom: 16px; transform: translateX(-50%); z-index: 15; display: flex; align-items: center; gap: 8px; max-width: min(1100px, 94vw); padding: 8px 12px; background: var(--card); border: 1px solid var(--border); border-radius: 8px; font-size: var(--fs-s); }
 .bulk-bar .muted { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+.bulk-bar button, .bulk-bar b { white-space: nowrap; flex: none; }
 .mg-sec { margin: 6px 0 10px; max-height: 40vh; overflow: auto; }
 .mg-t { display: flex; align-items: baseline; gap: 8px; padding: 3px 0; cursor: pointer; }
 .mg-t input { margin: 0; }

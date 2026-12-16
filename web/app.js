@@ -1803,7 +1803,7 @@
       const cls = `lrow${a.name === selName ? " sel" : ""}${a.live ? "" : " dimrow"}${a.unread && model.hasInteractions ? " unread" : ""}${a.kind === "asking" ? " asking" : ""}${a.kind === "error" ? " erred" : ""}${a.kind === "working" ? " work" : ""}`;
       // Left micro urgency tag (direction 1): what the row needs from me, readable without the legend.
       const utag = a.kind === "asking" ? `<span class="utag ask">ASK</span>` : a.kind === "error" && s?.state === "auth" ? `<span class="utag err">LOGIN</span>` : a.kind === "error" ? `<span class="utag err">ERR${s?.lastError?.status ? ` ${esc(s.lastError.status)}` : ""}</span>` : isMyTurn(a) ? TK(a) : "";
-      L.push(`<div class="${cls}${bulk.has(a.name) ? " picked" : ""}${a.remote ? " remote" : ""}" data-agent="${esc(a.name)}">${a.remote ? "" : `<input type="checkbox" class="pick" tabindex="-1" ${bulk.has(a.name) ? "checked" : ""} title="여러 개 선택 (Ctrl/Shift+클릭)">`}${harnessBadge(s, a.live)}${a.live && !a.remote ? netIcon(s) : ""}
+      L.push(`<div class="${cls}${bulk.has(a.name) ? " picked" : ""}${a.remote ? " remote" : ""}" data-agent="${esc(a.name)}">${a.remote ? "" : `<input type="checkbox" class="pick" tabindex="-1" ${bulk.has(a.name) ? "checked" : ""} title="${esc(L2("여러 개 선택해 함께 종료·미루기·메시지 (Ctrl/Shift+클릭도 됨)", "Select several to close, snooze or message together (Ctrl/Shift+click also works)"))}">`}${harnessBadge(s, a.live)}${a.live && !a.remote ? netIcon(s) : ""}
         <span class="nmwrap"><span class="nm${s?.ambiguous ? " amb" : ""}" title="${esc(a.remote ? `${s.remoteName} · ${s.project || ""}` : "")}">${esc(a.remote ? s.remoteName : a.name)}</span>${a.remote ? hostBadge(a.remote.host, a.remote.stale) : pinIcon(s || a, a.name)}${a.kind === "working" ? WKa(a.name) : ""}${subChip(s)}</span>${a.kind === "working" ? "" : utag}${a.live || a.remote ? "" : `<button class="reopen-btn" data-reopen="${esc(a.name)}" title="저장된 세션을 이어서 새 터미널로 엶">다시 열기</button>`}</div>`);
       // Status column (v15.1): one line = [unread dot][icon chips][time][countdown][progress]. Secondary marks are
       // small same-color icon chips; if the line still overflows, fitInfoRows() folds the lowest-priority items
@@ -2852,12 +2852,22 @@
   async function bulkAction(kind, b) {
     if (kind === "clear") { bulk.clear(); render(); return renderBulkBar(); }
     if (kind === "close") {
-      // asleep rows have no terminal: forget them by identity (their board name can differ from the stored one)
+      // One confirmation for the whole selection; asleep rows are only forgotten once it is accepted.
       const zz = [...bulk].map((n) => !agentBy(n) && model.agents.find((x) => x.name === n && x.asleep)).filter(Boolean);
-      for (const z of zz) { await api("POST", "/api/sleep/forget", { identity: z.asleep.identity || z.identity }).catch(() => null); bulk.delete(z.name); }
-      if (zz.length) toast(L2(`잠든 에이전트 ${zz.length}개 종료됨`, `${zz.length} asleep agents closed`), 3000);
       const live = [...bulk].filter((n) => !zz.some((z) => z.name === n));
-      return live.length ? closeAgentsDlg(live) : (!FIXTURE && refresh());
+      if (!zz.length) return closeAgentsDlg(live);
+      const forget = async () => {
+        for (const z of zz) { await api("POST", "/api/sleep/forget", { identity: z.asleep.identity || z.identity }).catch(() => null); bulk.delete(z.name); }
+        toast(L2(`잠든 에이전트 ${zz.length}개 종료됨`, `${zz.length} asleep agents closed`), 3000);
+      };
+      const warn = closeWarnings(live);
+      const n = zz.length + live.length;
+      dialog(`<h3>${esc(L2(`종료 · ${n}개 에이전트`, `Close · ${n} agents`))}</h3>
+        <p>${esc(L2("잠든 에이전트는 보드에서 빠지고, 실행 중인 에이전트는 작업 중이면 먼저 중단한 뒤 하네스의 종료 명령으로 끝냅니다. 세션 기록은 남아 '지난 세션'에서 다시 열 수 있습니다.", "Asleep agents leave the board; running ones are interrupted if working and exited with the harness's own command. Sessions stay reopenable from Past sessions."))}</p>
+        <p class="muted small">${zz.length ? `${esc(L2("잠듦", "Asleep"))}: ${zz.map((z) => esc(z.name)).join(", ")}` : ""}${zz.length && live.length ? "<br>" : ""}${live.length ? `${esc(L2("실행 중", "Running"))}: ${live.map(esc).join(", ")}` : ""}</p>
+        ${warn.length ? `<div class="close-warn"><b>주의</b><ul>${warn.join("")}</ul></div>` : ""}`,
+        L2("종료", "Close"), async () => { await forget(); if (live.length) await doClose(live, "graceful", true); else if (!FIXTURE) refresh(); renderBulkBar(); });
+      return;
     }
     if (kind === "ack" || kind === "snooze") {
       for (const n of bulk) await api("POST", `/api/agents/${enc(n)}/${kind}`, kind === "snooze" ? { minutes: +b.dataset.min } : undefined).catch(() => null);
