@@ -465,14 +465,25 @@ mod tests {
         let cf = dir.join("0f1e.jsonl");
         std::fs::write(
             &cf,
-            [r#"{"type":"assistant","message":{"model":"claude-opus-5-5"}}"#, r#"{"type":"assistant","message":{"model":"claude-sonnet-5"}}"#, r#"{"type":"assistant","message":{"model":"<synthetic>"}}"#].join("\n"),
+            [
+                r#"{"type":"assistant","message":{"model":"claude-opus-5-5"}}"#,
+                r#"{"type":"assistant","message":{"model":"claude-sonnet-5"}}"#,
+                r#"{"type":"assistant","message":{"model":"<synthetic>"}}"#,
+            ]
+            .join("\n"),
         )
         .unwrap();
-        assert_eq!(super::resume_command("claude", &cf, &s(&["claude", "--model", "opus", "--effort", "low"])).unwrap(), "claude '--model' 'claude-sonnet-5' '--effort' 'low' --resume '0f1e'");
+        assert_eq!(
+            super::resume_command("claude", &cf, &s(&["claude", "--model", "opus", "--effort", "low"])).unwrap(),
+            "claude '--model' 'claude-sonnet-5' '--effort' 'low' --resume '0f1e'"
+        );
         // nothing recorded yet: the launch flags stay
         let empty = dir.join("e.jsonl");
         std::fs::write(&empty, "").unwrap();
-        assert_eq!(super::resume_command("omp", &empty, &launch).unwrap(), "omp '--model' 'google-ai-ultra/gemini-4-neon:medium' --resume '/tmp/x'".replace("/tmp/x", &empty.to_string_lossy()));
+        assert_eq!(
+            super::resume_command("omp", &empty, &launch).unwrap(),
+            "omp '--model' 'google-ai-ultra/gemini-4-neon:medium' --resume '/tmp/x'".replace("/tmp/x", &empty.to_string_lossy())
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 
