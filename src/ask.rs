@@ -91,6 +91,19 @@ pub fn from_html(html: &str, call_id: &str, at: i64) -> Option<Ask> {
     let mut label_text = String::new();
     let mut label_input: Option<(String, String, String, bool)> = None; // (type, name, value, checked)
     let mut group: Vec<(String, String, String, bool)> = vec![]; // (type, name, label, checked)
+                                                                 // radios / checkboxes outside any fieldset (omp 19 forms often skip it): grouped by name;
+                                                                 // (qs position, question text = the paragraph before the first one, items)
+    let mut loose: Vec<(usize, String, Vec<(String, String, String, bool)>)> = vec![];
+    let add_loose =
+        |loose: &mut Vec<(usize, String, Vec<(String, String, String, bool)>)>, qs_len: usize, intro: &[Value], item: (String, String, String, bool)| {
+            match loose.iter_mut().find(|g| g.2[0].1 == item.1) {
+                Some(g) => g.2.push(item),
+                None => {
+                    let q = intro.iter().rev().find_map(|b| b["text"].as_str()).unwrap_or("").to_string();
+                    loose.push((qs_len, q, vec![item]));
+                }
+            }
+        };
     let mut select: Option<(String, Vec<String>, Option<usize>)> = None;
     let mut in_option = false;
     let mut skip = 0usize; // inside script/style
@@ -183,6 +196,10 @@ pub fn from_html(html: &str, call_id: &str, at: i64) -> Option<Ask> {
                 in_label = false;
                 let lt = clean(&label_text);
                 match label_input.take() {
+                    Some((t, n, _, ch)) if (t == "radio" || t == "checkbox") && !in_fieldset => {
+                        flush_text(&mut text, &mut intro);
+                        add_loose(&mut loose, qs.len(), &intro, (t, n, lt, ch))
+                    }
                     Some((t, n, _, ch)) if t == "radio" || t == "checkbox" => group.push((t, n, lt, ch)),
                     Some((_, n, _, _)) => free(&n, &lt, &mut qs),
                     None => {
@@ -209,6 +226,9 @@ pub fn from_html(html: &str, call_id: &str, at: i64) -> Option<Ask> {
                 let v = (t.clone(), at.get("name").cloned().unwrap_or_default(), at.get("value").cloned().unwrap_or_default(), has(a, "checked"));
                 if in_label {
                     label_input = Some(v);
+                } else if (t == "radio" || t == "checkbox") && !in_fieldset {
+                    flush_text(&mut text, &mut intro);
+                    add_loose(&mut loose, qs.len(), &intro, (t, v.1, v.2, v.3));
                 } else if t == "radio" || t == "checkbox" {
                     group.push((t, v.1, v.2, v.3));
                 } else {
@@ -252,6 +272,22 @@ pub fn from_html(html: &str, call_id: &str, at: i64) -> Option<Ask> {
         }
     }
     flush_text(&mut text, &mut intro);
+    // insert from the back so earlier positions stay valid
+    for (pos, question, items) in loose.into_iter().rev() {
+        let name = items[0].1.clone();
+        qs.insert(
+            pos.min(qs.len()),
+            AskQuestion {
+                id: if name.is_empty() { format!("q{}", pos + 1) } else { name },
+                question,
+                options: items.iter().map(|g| AskOption { label: g.2.clone(), description: None }).collect(),
+                multi: items.iter().any(|g| g.0 == "checkbox"),
+                recommended: items.iter().position(|g| g.3),
+                header: None,
+                optional: false,
+            },
+        );
+    }
     if qs.is_empty() {
         return None;
     }
@@ -1015,6 +1051,17 @@ mod tests {
         )
         .unwrap();
         assert_eq!(r.questions.iter().map(|q| (q.id.as_str(), q.optional)).collect::<Vec<_>>(), [("who", false), ("notes", true), ("p", false)]);
+        // 2026-12-17 REVIEW: radios in labels with no fieldset; the paragraph before them is the question
+        let l = from_html(
+            r#"<form><p>R1부터 바로 올릴까요?</p><label><input type="radio" name="pause" value="round">라운드 동안 중지</label><label><input type="radio" name="pause" value="once">R1 동안만</label><label><input type="radio" name="pause" value="wait">보류</label><label>메모 <input type="text" name="note"></label></form>"#,
+            "c3",
+            1,
+        )
+        .unwrap();
+        let lq: Vec<(&str, &str, usize)> = l.questions.iter().map(|q| (q.id.as_str(), q.question.as_str(), q.options.len())).collect();
+        assert_eq!(lq, [("pause", "R1부터 바로 올릴까요?", 3), ("note", "메모", 0)]);
+        assert_eq!(l.questions[0].options[2].label, "보류");
+        assert_eq!(l.options.len(), 3, "mirror fields carry the options");
         let imgs: Vec<&str> = a.intro.iter().filter_map(|b| b["src"].as_str()).collect();
         assert_eq!(imgs, vec!["../a/A.png", "b.png"]);
         assert!(a.intro.iter().all(|b| !b.to_string().contains("x()")), "scripts dropped");

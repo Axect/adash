@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- omp `ask` forms whose radio buttons or checkboxes are not inside a `<fieldset>` showed "Couldn't read the options": such fields are now grouped by name into one question, with the paragraph before them as its text.
 - Selecting several agents is visible: hovering a board row shows its checkbox at the left edge (before, the boxes appeared only after a Ctrl/Shift+click). Tick a few and the bar at the bottom closes, snoozes, acknowledges, messages, puts to sleep, wakes, pins awake or unpins them together; the sleep, wake, pin and unpin buttons show only when they apply to part of the selection (with a count when it is not all of it), and sleeping pinned agents asks first because their pin is removed. Closing a selection that holds asleep agents now asks first (before, they were removed from the board at once) and lists asleep and running agents in one dialog.
 - Long messages to omp 19.5+ are sent: a paste of 100 lines or more opens omp's "Pasted N lines" menu, which took adash's Enter and left the text in the input box as an unsent chip, with the chat showing "전송 중". adash now accepts the menu's default (a wrapped block) and then submits.
 - Usage stays in the top bar on narrow windows: below 1240 px it shows one initial per vendor (`C 33% · O 8% · G 0%`, the tooltip unchanged) instead of disappearing, and the search button drops its `Ctrl K` hint; below 640 px it moves to the top of the ⋯ menu with a refresh button.
