@@ -762,8 +762,9 @@ body.mobile .btw-follow input, body.mobile .btw-follow button { height: 40px; fo
 .lrow:hover .reopen-btn, .lrow.sel .reopen-btn, .reopen-btn:focus-visible, .reopen-btn.m { visibility: visible; }
 .reopen-btn.m { height: 32px; font-size: 13px; }
 /* "이어서 열기" in the read-only viewer of a past session (always visible, unlike row buttons) */
-.doc-path .resume-btn { margin-left: 8px; height: 26px; padding: 0 10px; font-size: var(--fs-s); vertical-align: middle; }
-.doc-path:has(.resume-btn) { position: sticky; top: -16px; z-index: 1; padding: 6px 0; background: var(--card); }
+/* …and "파일 열기"/"편집기로 열기" on a previewed document */
+.doc-path .resume-btn, .doc-path .doc-open { margin-left: 8px; height: 26px; padding: 0 10px; font-size: var(--fs-s); vertical-align: middle; }
+.doc-path:has(.resume-btn), .doc-path:has(.doc-open) { position: sticky; top: -16px; z-index: 1; padding: 6px 0; background: var(--card); }
 .close-warn { margin: 8px 0; padding: 8px 10px; border-radius: 6px; background: color-mix(in srgb, var(--info-warn) 10%, var(--card)); border: 1px solid color-mix(in srgb, var(--info-warn) 40%, var(--border)); font-size: var(--fs-s); }
 .close-warn ul { margin: 4px 0 0; padding-left: 18px; } .close-warn q { font-family: var(--mono); }
 button.danger { color: var(--signal-error-text); border-color: color-mix(in srgb, var(--cold) 40%, var(--border)); }

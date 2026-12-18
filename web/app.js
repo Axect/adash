@@ -5590,18 +5590,32 @@ html = `<dl class="kv"><dt>제목</dt><dd>${esc(a.title || "-")}</dd>
     v.hidden = false;
   }
   const closeViewer = () => { $("#viewer").hidden = true; $("#viewer .viewer-body").innerHTML = ""; };
+  // The document's path, with buttons that open the file itself on the desktop (not from a phone).
+  function docPath(p, agent) {
+    const btn = (w, ko, en) => `<button type="button" class="doc-open" data-doc-open="${w}" data-path="${esc(p)}" data-agent="${esc(agent)}">${esc(L2(ko, en))}</button>`;
+    const open = agent && !isMobile() ? btn("default", "파일 열기", "Open file") + btn("editor", "편집기로 열기", "Open in editor") : "";
+    return `<div class="doc-path"><code class="path">${esc(p)}</code>${open}</div>`;
+  }
+  $("#viewer").addEventListener("click", async (e) => {
+    const b = e.target.closest("[data-doc-open]"); if (!b) return;
+    e.stopPropagation();
+    try {
+      const r = await api("POST", `/api/agents/${enc(b.dataset.agent)}/open`, { path: b.dataset.path, with: b.dataset.docOpen });
+      if (!FIXTURE) toast(`열기: ${b.dataset.path}${r?.app || r?.opener ? ` (${r.app || r.opener})` : ""}`, 2500);
+    } catch { /* api() already toasted the error */ }
+  });
   async function openLocal(a) {
     const p = a.dataset.local, href = a.getAttribute("href");
     const ext = (p.split(/[?#]/)[0].match(/\.([a-z0-9]+)$/i) || [])[1]?.toLowerCase();
     if (["png", "jpg", "jpeg", "gif", "webp", "svg"].includes(ext)) return openViewer(`<img src="${esc(href)}" alt="${esc(p)}">`);
-    if (ext === "pdf") return openViewer(`<div class="doc-path"><code class="path">${esc(p)}</code></div><iframe class="pdf-view" src="${esc(href)}" title="${esc(baseName(p))}"></iframe>`, true);
+    if (ext === "pdf") return openViewer(`${docPath(p, a.dataset.agent)}<iframe class="pdf-view" src="${esc(href)}" title="${esc(baseName(p))}"></iframe>`, true);
     if (!["md", "markdown", "txt"].includes(ext)) return window.open(href, "_blank", "noopener");
     openViewer(`<p class="muted">불러오는 중… ${esc(p)}</p>`, true);
     try {
       const r = await fetch(href);
       if (!r.ok) { let m = `HTTP ${r.status}`; try { m = (await r.json()).error || m; } catch { /* not JSON */ } throw new Error(m); }
       const text = await r.text();
-      openViewer(`<div class="doc-path"><code class="path">${esc(p)}</code></div><div class="md">${ext === "txt" ? `<pre>${esc(text)}</pre>` : renderMd(text, { agent: a.dataset.agent, v: Date.now() })}</div>`, true);
+      openViewer(`${docPath(p, a.dataset.agent)}<div class="md">${ext === "txt" ? `<pre>${esc(text)}</pre>` : renderMd(text, { agent: a.dataset.agent, v: Date.now() })}</div>`, true);
       if (ext !== "txt") enhanceRich($("#viewer"));
     } catch (err) { openViewer(`<p>문서를 열 수 없음: <code class="path">${esc(p)}</code></p><p class="muted">${esc(err.message)}</p>`, true); }
   }
