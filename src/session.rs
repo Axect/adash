@@ -231,6 +231,9 @@ pub struct TurnInfo {
     pub prompt: Option<String>,
     /// latest assistant text
     pub last_text: Option<String>,
+    /// latest assistant text with a "정하실 것" list since the human last wrote: a short follow-up
+    /// answer after a harness notice (omp background-process reminder) does not hide it
+    pub decision_text: Option<String>,
     /// tool the open turn called last (None once the turn ends)
     pub tool: Option<String>,
 }
@@ -308,6 +311,7 @@ pub(crate) fn feed_turn(kind: &str, line: &str, t: &mut TurnInfo) {
             t.prompt = Some(ut.clone());
         }
         t.tool = None;
+        t.decision_text = None;
     }
     // assistant text and tool calls: what the agent said last, which tool it is running
     let (text, tool) = match kind {
@@ -333,6 +337,9 @@ pub(crate) fn feed_turn(kind: &str, line: &str, t: &mut TurnInfo) {
         _ => (String::new(), None),
     };
     if !text.trim().is_empty() {
+        if !crate::decisions::extract(&text).is_empty() {
+            t.decision_text = Some(text.clone());
+        }
         t.last_text = Some(text);
     }
     if let Some(n) = tool {
@@ -1006,6 +1013,34 @@ mod tests {
         feed_turn("codex", r#"{"timestamp":"2026-10-29T00:00:01.500Z","type":"event_msg","payload":{"type":"user_message","message":"hi"}}"#, &mut c);
         feed_turn("codex", r#"{"timestamp":"2026-10-29T00:00:02.000Z","type":"event_msg","payload":{"type":"task_complete"}}"#, &mut c);
         assert_eq!((c.phase, c.last_human, c.last_answer), (Some((false, 1793232002000)), Some(1793232001500), Some(1793232002000)));
+    }
+
+    #[test]
+    fn a_follow_up_answer_after_a_harness_notice_keeps_the_decisions() {
+        use super::{feed_turn, TurnInfo};
+        let mut t = TurnInfo::default();
+        let user = |ts: &str, text: &str| {
+            format!(r#"{{"type":"message","timestamp":"{ts}","message":{{"role":"user","content":[{{"type":"text","text":"{text}"}}]}}}}"#)
+        };
+        let said = |ts: &str, text: &str| {
+            format!(
+                r#"{{"type":"message","timestamp":"{ts}","message":{{"role":"assistant","stopReason":"stop","content":[{{"type":"text","text":"{text}"}}]}}}}"#
+            )
+        };
+        feed_turn("omp", &user("2026-12-18T00:00:01.000Z", "상황 봐줘"), &mut t);
+        feed_turn("omp", &said("2026-12-18T00:00:05.000Z", r"끝났습니다.\n\n## 정하실 것\n1. 다음 단계: 평가 착수 / 보류"), &mut t);
+        // omp's background-process reminder (developer role) makes the agent answer once more
+        feed_turn(
+            "omp",
+            r#"{"type":"message","timestamp":"2026-12-18T00:00:06.000Z","message":{"role":"developer","content":[{"type":"text","text":"<system-reminder>1 unregistered background process</system-reminder>"}]}}"#,
+            &mut t,
+        );
+        feed_turn("omp", &said("2026-12-18T00:00:09.000Z", "ssh 소켓이라 그대로 둡니다."), &mut t);
+        assert_eq!(t.last_text.as_deref(), Some("ssh 소켓이라 그대로 둡니다."));
+        let d = crate::decisions::extract(t.decision_text.as_deref().unwrap_or(""));
+        assert_eq!((d.len(), d[0].options.clone()), (1, vec!["평가 착수".to_string(), "보류".to_string()]));
+        feed_turn("omp", &user("2026-12-18T00:01:00.000Z", "평가 착수"), &mut t);
+        assert_eq!(t.decision_text, None, "the human answered");
     }
 
     #[test]

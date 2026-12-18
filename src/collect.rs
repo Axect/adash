@@ -311,6 +311,11 @@ impl Collector {
                 .clone()
                 .or_else(|| proc_main.and_then(|p| session::arg_value(&p.args, "--model")))
                 .or_else(|| (agent_type == "antigravity").then(|| sess.path.as_deref().and_then(crate::agy::model_of_cached)).flatten());
+            // the turn's "정하실 것" answer, even when a short follow-up answer came after it
+            let turn_decisions = match sess.turn.decision_text.as_deref().filter(|_| mapped) {
+                Some(t) => crate::decisions::for_message(t),
+                None => (Value::Null, None),
+            };
             // the session file is the agent's identity whenever the mapping is trusted (fd,
             // --resume, title; pinned per process): history, names and acks stay with the
             // session after the terminal closes. Guessed (mtime) mappings use the terminal handle.
@@ -346,8 +351,8 @@ impl Collector {
                     queued: None,
                     outdated: None,
                     interrupted_at: None,
-                    decisions: Value::Null,
-                    decisions_from: None,
+                    decisions: turn_decisions.0,
+                    decisions_from: turn_decisions.1,
                     decisions_answered: false,
                     tool: if mapped && state == "working" { sess.turn.tool.clone() } else { None },
                     state,
@@ -434,9 +439,11 @@ impl Collector {
                     a.cache = Some(cache_view(&meta.cache_ttl, &a.agent_type, a.model.as_deref(), a.last_answer_at.unwrap_or(a.state_since), now));
                 }
                 a.model_norm = a.model.as_deref().map(crate::analytics::norm_model);
-                let (d, from) = crate::decisions::for_message(&a.last_message);
-                a.decisions = d;
-                a.decisions_from = from;
+                if a.decisions.is_null() {
+                    let (d, from) = crate::decisions::for_message(&a.last_message);
+                    a.decisions = d;
+                    a.decisions_from = from;
+                }
                 a.acked_at = self.registry.acked.get(&a.identity).copied();
                 a.unread = a.last_answer_at.is_some_and(|ans| ans > a.last_human_at.unwrap_or(0).max(a.acked_at.unwrap_or(0)));
                 a
