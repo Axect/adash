@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.7.0 — 2026-12-18
 
 - A Markdown, text or PDF file previewed from a chat link has **Open file** (its default app, the Markdown app for `.md`) and **Open in editor** next to its path, so the file itself opens from the preview. Not shown on phones.
 - A "Decisions" list no longer disappears when the agent answers once more in the same turn (for example after omp's background-process reminder): the decisions come from the turn's last answer that has them, until you write.
