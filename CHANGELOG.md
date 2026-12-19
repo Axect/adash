@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Archived or hidden projects no longer leave their asleep agents on the board (they drew their own rows outside the project filter); the asleep count leaves them out too. Restoring the project shows them again.
 - A provider error that blocked the output itself (Gemini "recitation"/copyright, safety blocks) says that retrying as is will likely be blocked again; its first button, **Continue without verbatim text**, fills the input with a request to summarize and keep quotes short (sending stays with you). F5 retry stays next to it.
 - Single tool calls between thinking blocks (common in Antigravity chats) were squeezed to a cut half-line when the chat was long; they keep their full height. Antigravity tool rows no longer repeat the tool name (`run_command run_command {…}`).
 

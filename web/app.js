@@ -702,7 +702,9 @@
     if ((!DEMO.projects && !HIDDEN.size) || !s) return s;
     const agents = (s.agents || []).filter((a) => inScope(a.project));
     const names = new Set(agents.map((a) => a.name));
-    return { ...s, agents, counts: undefined,
+    // Asleep agents draw their own rows (no live state): a hidden or archived project hides them too.
+    const sleep = s.sleep ? { ...s.sleep, asleep: (s.sleep.asleep || []).filter((x) => !x.project || inScope(x.project)) } : s.sleep;
+    return { ...s, agents, sleep, counts: undefined,
       projects: (s.projects || []).filter((p) => inScope(p.name)),
       threads: (s.threads || []).filter((t) => names.has(t.from) || names.has(t.to)),
       magiRuns: (s.magiRuns || []).filter((r) => names.has(r.source)),
