@@ -5011,10 +5011,19 @@ html = `<dl class="kv"><dt>제목</dt><dd>${esc(a.title || "-")}</dd>
     const e = m.error || m.lastError || {};
     const status = e.status ?? m.status, msg = e.message || m.text || "", prov = [e.provider || m.provider, e.model || m.model].filter(Boolean).join(" / ");
     const at = e.at || m.ts;
-    return `<div class="m error-msg"><div class="em-head">${ICONS.err}<b>${esc(errLabel({ status }))}</b>${prov ? `<span class="muted small">${esc(prov)}</span>` : ""}<span class="spacer"></span><span class="muted small">${at ? esc(new Date(at).toLocaleString("ko-KR")) : ""}</span></div>
-      <div class="em-body">${esc(msg)}</div>
-      <div class="em-act"><span class="muted small">제공자 API 오류로 멈췄습니다.</span><span class="spacer"></span><button class="primary" data-retry="${esc(ov.name)}" title="${esc(retryTip(agentBy(ov.name)))}">${esc(retryLabel(agentBy(ov.name)))}</button><button data-act="resume" title="${esc(contTip(agentBy(ov.name)))}">이어서 진행</button></div></div>`;
+    const head = `<div class="m error-msg"><div class="em-head">${ICONS.err}<b>${esc(errLabel({ status }))}</b>${prov ? `<span class="muted small">${esc(prov)}</span>` : ""}<span class="spacer"></span><span class="muted small">${at ? esc(new Date(at).toLocaleString("ko-KR")) : ""}</span></div>
+      <div class="em-body">${esc(msg)}</div>`;
+    const retryBtn = (cls) => `<button${cls} data-retry="${esc(ov.name)}" title="${esc(retryTip(agentBy(ov.name)))}">${esc(retryLabel(agentBy(ov.name)))}</button>`;
+    // The provider refused the output itself (Gemini recitation/copyright, safety): the same turn
+    // retried usually hits the same block, so the first action asks for different output.
+    if (contentBlocked(msg)) {
+      const cm = blockedContMsg();
+      return `${head}<div class="em-act"><span class="muted small">${esc(L2("제공자가 출력 내용을 막았습니다 (원문을 길게 옮기는 답 등). 그대로 다시 시도하면 또 막힐 수 있습니다.", "The provider blocked the output itself (e.g. long verbatim text). Retrying as is will likely be blocked again."))}</span><span class="spacer"></span><button class="primary" data-act="resume" data-resume-msg="${esc(cm)}" title="${esc(L2(`입력창에 '${cm}'를 넣습니다. 보내기는 직접 누르세요.`, `Puts '${cm}' in the input; you press Send.`))}">${esc(L2("원문 없이 이어서", "Continue without verbatim text"))}</button>${retryBtn("")}</div></div>`;
+    }
+    return `${head}<div class="em-act"><span class="muted small">제공자 API 오류로 멈췄습니다.</span><span class="spacer"></span>${retryBtn(' class="primary"')}<button data-act="resume" title="${esc(contTip(agentBy(ov.name)))}">이어서 진행</button></div></div>`;
   }
+  const contentBlocked = (msg) => /\brecitation\b|copyright|blocked due to (?:safety|content)|finish_?reason[":\s]*(?:safety|recitation)/i.test(msg || "");
+  const blockedContMsg = () => L2("방금 답이 원문 반복(저작권)으로 막혔어. 원문을 길게 옮기지 말고, 요약하고 인용은 한두 문장 이내로 줄여서 이어서 진행해.", "Your last answer was blocked for reciting source text. Don't copy long passages: summarize, keep quotes to a sentence or two, and continue.");
   // Images a tool returned (the agent showed them): thumbnails in the chat, outside the folded tool
   // rows; a click opens the viewer. The bytes load lazily from the session file.
   function mediaRow(m) {
@@ -5523,7 +5532,7 @@ html = `<dl class="kv"><dt>제목</dt><dd>${esc(a.title || "-")}</dd>
     else if (a === "restart-agent") restartAgent(b.dataset.name || name);
     else if (a === "resume") {
       const ta = $("#composer-text"), v = ta.value.replace(/\s+$/, "");
-      const cm = contMsg(agentBy(ov.name));
+      const cm = b.dataset.resumeMsg || contMsg(agentBy(ov.name));
       ta.value = v ? `${v}\n${cm}` : cm;
       ta.focus(); ta.setSelectionRange(ta.value.length, ta.value.length);
     }
