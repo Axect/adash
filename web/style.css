@@ -644,7 +644,7 @@ body.mobile .m.md > .msg-copy { opacity: .55; height: 26px; }
 .m.term { align-self: stretch; max-width: none; font: .82em/1.4 var(--mono); white-space: pre-wrap; overflow-wrap: anywhere; font-variant-ligatures: none; overflow-x: hidden; background: var(--bg); color: var(--fg); }
 .ask-noopts { margin: 4px 0 8px; padding: 6px 10px; border-radius: 6px; background: color-mix(in srgb, var(--info-warn) 10%, transparent); font-size: var(--fs-s); }
 .ask-noopts button { height: 22px; padding: 0 8px; }
-.trow { align-self: flex-start; max-width: 90%; padding-left: 4px; font: .76em/1.6 var(--mono); color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.trow { align-self: flex-start; flex-shrink: 0; max-width: 90%; padding-left: 4px; font: .76em/1.6 var(--mono); color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .trow b { font-weight: 500; color: var(--fg); }
 details.tg { align-self: flex-start; max-width: 90%; }
 details.tg > summary { font: .76em/1.6 var(--mono); color: var(--muted); cursor: pointer; }

@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Single tool calls between thinking blocks (common in Antigravity chats) were squeezed to a cut half-line when the chat was long; they keep their full height. Antigravity tool rows no longer repeat the tool name (`run_command run_command {…}`).
+
 ## 0.7.0 — 2026-12-18
 
 - A Markdown, text or PDF file previewed from a chat link has **Open file** (its default app, the Markdown app for `.md`) and **Open in editor** next to its path, so the file itself opens from the preview. Not shown on phones.

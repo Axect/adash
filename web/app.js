@@ -4599,7 +4599,13 @@ html = `<dl class="kv"><dt>제목</dt><dd>${esc(a.title || "-")}</dd>
   }
 
   const tsTitle = (ts) => (ts ? new Date(ts).toLocaleString("ko-KR") : "");
-  const toolRow = (m) => `<div class="trow" title="${esc(tsTitle(m.ts))}">▸ <b>${esc(m.tool?.name || "tool")}</b> ${esc(m.tool?.summary || m.text || "")}</div>`;
+  const toolRow = (m) => {
+    const name = m.tool?.name || "tool";
+    let summary = m.tool?.summary || m.text || "";
+    // agy summaries start with the tool name again ("run_command {...}").
+    if (summary.startsWith(name + " ")) summary = summary.slice(name.length + 1);
+    return `<div class="trow" title="${esc(tsTitle(m.ts))}">▸ <b>${esc(name)}</b> ${esc(summary)}</div>`;
+  };
 
   // ---------- empty-chat opener ----------
   // One line per chat, picked at random the first time it is shown and then kept (no flicker on re-render).
