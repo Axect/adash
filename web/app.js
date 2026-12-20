@@ -3633,11 +3633,13 @@
     ov.tab = tabName || (name ? "info" : ov.tab === "info" ? "threads" : ov.tab);
     if (ov.tab === "meta") loadMeta();
     $("#overlay").hidden = false;
+    document.body.classList.add("ov-open");
     render();
     if (name) pollTranscript(true);
   }
   function closeChat() {
     ov.open = false; $("#overlay").hidden = true;
+    document.body.classList.remove("ov-open");
     render();
   }
 

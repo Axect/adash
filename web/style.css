@@ -1200,7 +1200,8 @@ body.mobile .ask-card.ask-dock .ask-text { min-height: 44px; font-size: 16px; }
 .mp-head .host-badge { margin-left: 0; }
 #overlay.ov-remote :is([data-act="focus"], [data-pop="pop-review"], [data-act="magi"], [data-pop="pop-snooze"], [data-pop="pop-name"], #term-keys, #att-btn) { display: none !important; }
 /* with a chat open the bottom-left corner is the composer's Attach button: toasts go to the top centre */
-body:has(#overlay:not([hidden])) #toast { left: 50%; bottom: auto; top: 14px; transform: translateX(-50%); }
+/* A class, not body:has(#overlay:not([hidden])): that :has() made every `hidden` toggle anywhere re-style the whole page. */
+body.ov-open #toast { left: 50%; bottom: auto; top: 14px; transform: translateX(-50%); }
 .rv-list { max-height: 60vh; overflow: auto; }
 .rv { border-top: 1px solid var(--border); padding: 8px 0; }
 .rv-h { display: flex; align-items: center; gap: 8px; }
