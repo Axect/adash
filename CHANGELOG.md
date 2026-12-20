@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.7.1 — 2026-12-20
 
 - A previewed Markdown file resolves its relative images and links from its own folder (as Typora and GitHub do), not from the agent's working folder, so `![…](../../figs/a.png)` in a draft shows the figure instead of "Image not available".
 - Archived or hidden projects no longer leave their asleep agents on the board (they drew their own rows outside the project filter); the asleep count leaves them out too. Restoring the project shows them again.
