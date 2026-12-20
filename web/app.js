@@ -3375,7 +3375,21 @@
   mdit.validateLink = (url) => !/^\s*(javascript|vbscript|data):/i.test(url);
   const isWeb = (u) => /^(https?:|mailto:)/i.test(u);
   const isLocal = (u) => !isWeb(u) && !u.startsWith("#") && (/^file:/i.test(u) || !/^[a-z][a-z0-9+.-]*:/i.test(u));
-  const localPath = (u) => { try { return decodeURIComponent(u); } catch { return u; } };
+  // `env.base`: folder of the Markdown file being previewed. Its relative links and images resolve from there
+  // (as Typora and GitHub do), not from the agent's working folder.
+  const localPath = (u, base) => {
+    let p; try { p = decodeURIComponent(u); } catch { p = u; }
+    if (!base) return p;
+    p = p.replace(/^file:\/\//i, "");
+    if (p.startsWith("/") || p.startsWith("~")) return p;
+    const out = [];
+    for (const seg of `${base}/${p}`.split("/")) {
+      if (seg === "." || (seg === "" && out.length)) continue;
+      if (seg === ".." && out.length && out[out.length - 1] !== ".." && out[out.length - 1] !== "" && out[out.length - 1] !== "~") out.pop();
+      else out.push(seg);
+    }
+    return out.join("/");
+  };
   // `v` (message id) busts the browser cache: a figure regenerated at the same path shows fresh in newer messages.
   const fixtureSizes = new Map(); // fixture: upload path → bytes, so demo bubbles show sizes
   const fileUrl = (agent, p, v) => agentApiPath(`/api/agents/${enc(agent)}/file?path=${enc(p)}${v != null && v !== "" ? `&v=${enc(v)}` : ""}`);
@@ -3383,7 +3397,7 @@
   mdit.renderer.rules.image = (tokens, idx, opts, env, self) => {
     const t = tokens[idx], src = t.attrGet("src") || "";
     if (isLocal(src) && env.agent) {
-      const p = localPath(src);
+      const p = localPath(src, env.base);
       t.attrSet("src", fileUrl(env.agent, p, env.v));
       t.attrSet("data-path", p);
     }
@@ -3396,7 +3410,7 @@
     const t = tokens[idx], href = t.attrGet("href") || "";
     if (isWeb(href)) { t.attrSet("target", "_blank"); t.attrSet("rel", "noopener noreferrer"); }
     else if (isLocal(href) && env.agent) {
-      const p = localPath(href);
+      const p = localPath(href, env.base);
       t.attrSet("href", fileUrl(env.agent, p, env.v));
       t.attrSet("data-local", p);
       t.attrSet("data-agent", env.agent);
@@ -5634,7 +5648,7 @@ html = `<dl class="kv"><dt>제목</dt><dd>${esc(a.title || "-")}</dd>
       const r = await fetch(href);
       if (!r.ok) { let m = `HTTP ${r.status}`; try { m = (await r.json()).error || m; } catch { /* not JSON */ } throw new Error(m); }
       const text = await r.text();
-      openViewer(`${docPath(p, a.dataset.agent)}<div class="md">${ext === "txt" ? `<pre>${esc(text)}</pre>` : renderMd(text, { agent: a.dataset.agent, v: Date.now() })}</div>`, true);
+      openViewer(`${docPath(p, a.dataset.agent)}<div class="md">${ext === "txt" ? `<pre>${esc(text)}</pre>` : renderMd(text, { agent: a.dataset.agent, v: Date.now(), base: p.includes("/") ? p.slice(0, p.lastIndexOf("/")) : "." })}</div>`, true);
       if (ext !== "txt") enhanceRich($("#viewer"));
     } catch (err) { openViewer(`<p>문서를 열 수 없음: <code class="path">${esc(p)}</code></p><p class="muted">${esc(err.message)}</p>`, true); }
   }
