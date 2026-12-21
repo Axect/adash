@@ -3449,6 +3449,7 @@
   // A raw <svg>…</svg> block written straight into the answer (no ```svg fence) is turned into a ```svg fence, so
   // it renders as a picture like a fenced one instead of Markdown escaping it into lines of markup text.
   // Only a block whose opening line starts with <svg and that closes with </svg> counts; code fences are left alone.
+  // A ```svg fence the agent never closed ends at its </svg>, so the rest of the answer is not swallowed as code.
   function fenceRawSvg(src) {
     const lines = String(src ?? "").split("\n");
     if (!lines.some((l) => /^\s*<svg[\s>]/i.test(l))) return src;
@@ -3456,6 +3457,17 @@
     let fence = null;
     for (let i = 0; i < lines.length; i++) {
       const t = lines[i].trim();
+      if (!fence && /^```\s*svg\s*$/i.test(t)) {
+        let j = i + 1;
+        while (j < lines.length && !/<\/svg>/i.test(lines[j]) && !/^(```|~~~)/.test(lines[j].trim())) j++;
+        let k = j + 1;
+        while (k < lines.length && lines[k].trim() === "") k++;
+        if (j < lines.length && /<\/svg>/i.test(lines[j]) && !(k < lines.length && /^```\s*$/.test(lines[k].trim()))) {
+          out.push(...lines.slice(i, j + 1), "```", "");
+          i = j;
+          continue;
+        }
+      }
       if (/^(```|~~~)/.test(t)) { const f = t.slice(0, 3); fence = fence ? (fence === f ? null : fence) : f; out.push(lines[i]); continue; }
       if (fence || !/^<svg[\s>]/i.test(t)) { out.push(lines[i]); continue; }
       let j = i;

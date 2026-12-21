@@ -3,6 +3,7 @@
 ## Unreleased
 
 - An `<svg>…</svg>` block written straight into an answer, without a ```` ```svg ```` fence, renders as a picture like a fenced one (with **Show source**) instead of showing as lines of markup text.
+- A ```` ```svg ```` fence the agent forgot to close ends at its `</svg>`: the picture renders instead of a broken image, and the rest of the answer shows as text instead of being swallowed into the SVG source.
 
 ## 0.7.1 — 2026-12-20
 
