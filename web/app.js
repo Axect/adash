@@ -3446,7 +3446,31 @@
     }
     return out.join("\n");
   }
-  const renderMd = (src, env) => mdit.render(isolateDisplayMath(src), env);
+  // A raw <svg>…</svg> block written straight into the answer (no ```svg fence) is turned into a ```svg fence, so
+  // it renders as a picture like a fenced one instead of Markdown escaping it into lines of markup text.
+  // Only a block whose opening line starts with <svg and that closes with </svg> counts; code fences are left alone.
+  function fenceRawSvg(src) {
+    const lines = String(src ?? "").split("\n");
+    if (!lines.some((l) => /^\s*<svg[\s>]/i.test(l))) return src;
+    const out = [];
+    let fence = null;
+    for (let i = 0; i < lines.length; i++) {
+      const t = lines[i].trim();
+      if (/^(```|~~~)/.test(t)) { const f = t.slice(0, 3); fence = fence ? (fence === f ? null : fence) : f; out.push(lines[i]); continue; }
+      if (fence || !/^<svg[\s>]/i.test(t)) { out.push(lines[i]); continue; }
+      let j = i;
+      while (j < lines.length && !/<\/svg>/i.test(lines[j])) j++;
+      if (j === lines.length) { out.push(lines[i]); continue; }
+      const k = lines[j].search(/<\/svg>/i) + 6;
+      const body = [...lines.slice(i, j), lines[j].slice(0, k)].join("\n").trim(), rest = lines[j].slice(k).trim();
+      if (out.length && out[out.length - 1].trim() !== "") out.push("");
+      out.push("```svg", body, "```", "");
+      if (rest) out.push(rest);
+      i = j;
+    }
+    return out.join("\n");
+  }
+  const renderMd = (src, env) => mdit.render(isolateDisplayMath(fenceRawSvg(src)), env);
   function md(src, agent, v) {
     const key = `${agent || ""}\u0000${v ?? ""}\u0000${src}`;
     let h = mdCache.get(key);

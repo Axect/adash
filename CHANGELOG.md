@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- An `<svg>…</svg>` block written straight into an answer, without a ```` ```svg ```` fence, renders as a picture like a fenced one (with **Show source**) instead of showing as lines of markup text.
+
 ## 0.7.1 — 2026-12-20
 
 - A previewed Markdown file resolves its relative images and links from its own folder (as Typora and GitHub do), not from the agent's working folder, so `![…](../../figs/a.png)` in a draft shows the figure instead of "Image not available".
