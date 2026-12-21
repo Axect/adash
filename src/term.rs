@@ -379,6 +379,12 @@ pub fn screen_ansi(handle: &str) -> Res<String> {
     tmux(&["capture-pane", "-p", "-e", "-t", &p])
 }
 
+/// The terminal's width in columns, so the dashboard can lay out each screen row on one line.
+pub fn pane_cols(handle: &str) -> Option<u32> {
+    let p = pane_of(handle).ok()?;
+    tmux(&["display-message", "-p", "-t", &p, "#{pane_width}"]).ok()?.trim().parse().ok()
+}
+
 /// A pane user option (`@adash_trust`, `@adash_name`, `@adash_parent`) of a terminal; None if unset.
 pub fn pane_opt(handle: &str, name: &str) -> Option<String> {
     let p = pane_of(handle).ok()?;

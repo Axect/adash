@@ -3975,17 +3975,44 @@
           else if (x >= 40 && x <= 47) st.bg = ANSI16[x - 40]; else if (x >= 100 && x <= 107) st.bg = ANSI16[x - 92]; else if (x === 49) st.bg = null;
           else if (x === 38 || x === 48) { const k = x === 38 ? "fg" : "bg"; if (c[i + 1] === 5) { st[k] = ansi256(c[i + 2]); i += 2; } else if (c[i + 1] === 2) { st[k] = `rgb(${c[i + 2]},${c[i + 3]},${c[i + 4]})`; i += 4; } }
         }
-      } else if (part && !part.startsWith("\x1b")) { const s = style(); out += s ? `<span style="${s}">${esc(part)}</span>` : esc(part); }
+      } else if (part && !part.startsWith("\x1b")) { const s = style(), h = termCells(part); out += s ? `<span style="${s}">${h}</span>` : h; }
     }
     return out;
   }
+  // Each screen row stays one line, as in a terminal: the font shrinks so the pane's columns fit the view
+  // (down to 7 px; narrower than that scrolls sideways). Rows that wrapped broke box borders into two pieces
+  // and put a blank-looking line between every row of a full-width block.
+  const cellWidth = (s) => { let w = 0; for (const ch of s) { const c = ch.codePointAt(0); w += c < 0x20 ? 0 : TERM_WIDE(c) ? 2 : 1; } return w; };
+  // A wide character (Hangul, CJK, emoji) takes two terminal cells, but its glyph is not two "0"s wide in the
+  // browser; each gets a centered box exactly 2ch wide so the columns after it (box borders) line up.
+  const termCells = (s) => s.replace(/[\u1100-\u115f\u2e80-\u303e\u3041-\u33ff\u3400-\u4dbf\u4e00-\u9fff\ua000-\ua4cf\uac00-\ud7a3\uf900-\ufaff\ufe30-\ufe4f\uff00-\uff60\uffe0-\uffe6]+|(?:\ud83c[\udf00-\udfff]|\ud83d[\udc00-\ude4f]|\ud83e[\udd00-\uddff])+/g, "\u0000$&\u0001")
+    .split(/(\u0000[^\u0001]*\u0001)/).map((p) => p.startsWith("\u0000") ? [...p.slice(1, -1)].map((ch) => `<span class="tw">${esc(ch)}</span>`).join("") : esc(p)).join("");
+  const TERM_WIDE = (c) => (c >= 0x1100 && c <= 0x115f) || (c >= 0x2e80 && c <= 0x303e) || (c >= 0x3041 && c <= 0x33ff) || (c >= 0x3400 && c <= 0x4dbf) || (c >= 0x4e00 && c <= 0x9fff) || (c >= 0xa000 && c <= 0xa4cf) || (c >= 0xac00 && c <= 0xd7a3) || (c >= 0xf900 && c <= 0xfaff) || (c >= 0xfe30 && c <= 0xfe4f) || (c >= 0xff00 && c <= 0xff60) || (c >= 0xffe0 && c <= 0xffe6) || (c >= 0x1f300 && c <= 0x1f64f) || (c >= 0x1f900 && c <= 0x1f9ff) || (c >= 0x20000 && c <= 0x3fffd);
+  function fitTerm(tv = $("#term-view")) {
+    if (!tv || tv.hidden || !tv._cols) return;
+    if (!tv._unit) { // width of one cell per px of font size, measured once in the view's own font
+      const probe = document.createElement("span");
+      probe.style.cssText = "position:absolute;visibility:hidden;font-size:100px;white-space:pre";
+      probe.textContent = "0".repeat(50);
+      tv.appendChild(probe); tv._unit = probe.getBoundingClientRect().width / 5000; probe.remove();
+      tv.style.fontSize = ""; tv._base = parseFloat(getComputedStyle(tv).fontSize);
+    }
+    const cs = getComputedStyle(tv), avail = tv.clientWidth - parseFloat(cs.paddingLeft) - parseFloat(cs.paddingRight) - 1;
+    if (!(avail > 0 && tv._unit > 0)) return;
+    const px = Math.max(7, Math.min(tv._base, avail / (tv._cols * tv._unit)));
+    tv.style.fontSize = `${px.toFixed(2)}px`;
+  }
+  new ResizeObserver(() => fitTerm()).observe($("#term-view"));
   async function pollTerminal() {
     const name = ov.name;
     try {
       const r = await api("GET", `/api/agents/${enc(name)}/screen`, undefined, { quiet: true });
       if (name !== ov.name) return;
-      const html = ansiHtml((r?.text || "").replace(/\n+$/, "")) || esc(t_("(터미널 화면 없음)"));
+      const text = (r?.text || "").replace(/\n+$/, "");
+      const html = ansiHtml(text) || esc(t_("(터미널 화면 없음)"));
       const tv = $("#term-view");
+      const cols = r?.cols || Math.max(0, ...text.replace(/\x1b\[[0-9;:]*[A-Za-z]/g, "").split("\n").map(cellWidth));
+      if (tv._cols !== cols) { tv._cols = cols; fitTerm(tv); }
       if (tv._h !== html) { const bottom = tv.scrollHeight - tv.scrollTop - tv.clientHeight < 40; tv.innerHTML = html; tv._h = html; if (bottom) tv.scrollTop = tv.scrollHeight; }
     } catch (e) { H("#term-view").innerHTML = esc(`${t_("터미널 화면을 불러올 수 없음:")} ${e.message}`); }
   }

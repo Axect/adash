@@ -3222,7 +3222,7 @@ fn handle(sh: &Shared, mut req: Request) {
             match term::screen_ansi(&h) {
                 Ok(text) => {
                     let plain = term::screen(&h).unwrap_or_default();
-                    reply_json(req, 200, &json!({"handle": h, "text": text, "auth": crate::auth::detect(&a.agent_type, &plain)}))
+                    reply_json(req, 200, &json!({"handle": h, "text": text, "cols": term::pane_cols(&h), "auth": crate::auth::detect(&a.agent_type, &plain)}))
                 }
                 Err(e) => reply_json(req, 502, &json!({"error": e})),
             }

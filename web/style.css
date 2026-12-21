@@ -298,7 +298,9 @@ code.path { font: var(--fs-xs) var(--mono); color: var(--muted); user-select: al
 .auth-url { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; flex: 1; }
 .auth-code { font-size: 1.15em; letter-spacing: .08em; }
 .auth-paste input { flex: 1; font-family: var(--mono); }
-.term-view { flex: 1; margin: 0; overflow: auto; padding: 14px 18px; font: .8em/1.4 var(--mono); white-space: pre-wrap; overflow-wrap: anywhere; font-variant-ligatures: none; background: var(--bg); }
+/* one screen row per line (fitTerm scales the font to the pane's columns); Nerd Font icons from a symbols font */
+.term-view { flex: 1; margin: 0; overflow: auto; padding: 14px 18px; font: .8em/1.25 var(--mono); font-family: var(--mono), "Symbols Nerd Font Mono", "JetBrainsMono Nerd Font Mono", monospace; white-space: pre; font-variant-ligatures: none; background: var(--bg); }
+.tw { display: inline-block; width: 2ch; overflow: hidden; vertical-align: top; text-align: center; } /* a wide character: exactly 2 cells */
 .adv { display: inline-flex; align-items: center; gap: 4px; cursor: pointer; }
 /* Phase B: magi, multi-select, slash menu, palette, edges */
 .lrow .pick { display: none; flex: none; margin: 0; }
