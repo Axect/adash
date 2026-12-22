@@ -268,23 +268,33 @@ fn short_window(label: &str) -> String {
 }
 
 /// omp credential → account (cached 60 s: the panel polls).
-fn omp_account(id: i64) -> Option<Value> {
+fn omp_account(id: i64, provider: Option<&str>) -> Option<Value> {
     static CACHE: LazyLock<Mutex<HashMap<i64, (i64, Option<Value>)>>> = LazyLock::new(Default::default);
     if let Some((at, v)) = CACHE.plock().get(&id) {
         if now_ms() - at < 60_000 {
             return v.clone();
         }
     }
-    let v = omp_account_read(id);
+    let v = omp_account_read(id, provider);
     CACHE.plock().insert(id, (now_ms(), v.clone()));
     v
 }
 
 /// omp credential → masked account and its latest limits (omp's own usage history).
-fn omp_account_read(id: i64) -> Option<Value> {
+/// A new login replaces the credential row, so a session last run before it names an id
+/// that is gone; it then shows the provider's login when exactly one is active.
+fn omp_account_read(id: i64, provider: Option<&str>) -> Option<Value> {
     let db = rusqlite::Connection::open_with_flags(crate::util::home().join(".omp/agent/agent.db"), rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY).ok()?;
-    let (provider, data): (String, String) =
-        db.query_row("SELECT provider, data FROM auth_credentials WHERE id = ?1", [id], |r| Ok((r.get(0)?, r.get(1)?))).ok()?;
+    let own = db.query_row("SELECT id, provider, data FROM auth_credentials WHERE id = ?1", [id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?))).ok();
+    let (id, provider, data): (i64, String, String) = match own {
+        Some(row) => row,
+        None => {
+            let mut st = db.prepare("SELECT id, provider, data FROM auth_credentials WHERE provider = ?1 AND disabled_cause IS NULL").ok()?;
+            let rows: Vec<(i64, String, String)> = st.query_map([provider?], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?))).ok()?.filter_map(Result::ok).collect();
+            let [row] = <[_; 1]>::try_from(rows).ok()?;
+            row
+        }
+    };
     let d: Value = serde_json::from_str(&data).unwrap_or(Value::Null);
     let email = d["email"].as_str().unwrap_or("").to_string();
     let account = d["accountId"].as_str().unwrap_or("").to_string();
@@ -373,7 +383,7 @@ pub fn view(a: &crate::collect::Agent) -> Value {
         json!({"used": used, "limit": limit, "pct": limit.map(|w| ((used as f64 / w as f64) * 1000.0).round() / 10.0), "compactions": acc.compactions, "lastCompactionAt": acc.last_compaction})
     });
     let account = match kind {
-        "omp" => acc.credential.and_then(omp_account),
+        "omp" => acc.credential.and_then(|c| omp_account(c, acc.provider.as_deref())),
         "codex" => acc.rate_limits.as_ref().map(|r| json!({"provider": "openai", "account": null, "windows": codex_limits(r)})),
         _ => None,
     };

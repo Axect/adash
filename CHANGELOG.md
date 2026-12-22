@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- After logging in to a provider again in omp, agents that last ran before the new login show the account and its limits again: their session names the replaced login, so the info panel now uses that provider's login when exactly one is active, instead of showing no account.
 - An `<svg>…</svg>` block written straight into an answer, without a ```` ```svg ```` fence, renders as a picture like a fenced one (with **Show source**) instead of showing as lines of markup text.
 - A ```` ```svg ```` fence the agent forgot to close ends at its `</svg>`: the picture renders instead of a broken image, and the rest of the answer shows as text instead of being swallowed into the SVG source.
 - The terminal view draws the screen like a terminal: each row stays on one line (the font scales so the pane's columns fit the view, down to 7 px, then it scrolls sideways), so box borders no longer break into two pieces with a blank-looking line between rows; Hangul/CJK characters take exactly two cells so borders after them line up; Nerd Font status icons come from an installed symbols font instead of empty boxes. The screen API returns the pane width (`cols`).
