@@ -2841,10 +2841,12 @@
     // sleep / wake / pin buttons appear only when they apply to part of the selection
     const sel = [...bulk], asl = sel.filter((n) => bulkAsleep(n)), run = sel.filter((n) => agentBy(n));
     const pinned = sel.filter((n) => bulkPinned(n));
+    const fastN = sel.filter((n) => fastCapable(agentBy(n))).length;
+    const fastBtn = fastN ? `<div class="menu-wrap"><button data-pop="pop-bulk-fast" title="${esc(L2("/fast on|off 보내기 (omp·Claude Code)", "Send /fast on|off (omp, Claude Code)"))}">${esc(L2(`빠른 모드${fastN < sel.length ? ` ${fastN}` : ""}`, `Fast mode${fastN < sel.length ? ` ${fastN}` : ""}`))} ▾</button><div id="pop-bulk-fast" class="pop" hidden><button data-act="bulk-fast" data-on="1">${esc(L2("켜기", "Turn on"))}</button><button data-act="bulk-fast" data-on="0">${esc(L2("끄기", "Turn off"))}</button></div></div>` : "";
     const sleepBtns = `${run.length ? `<button data-act="bulk-sleep">${esc(L2(`잠재우기${run.length < sel.length ? ` ${run.length}` : ""}`, `Sleep${run.length < sel.length ? ` ${run.length}` : ""}`))}</button>` : ""}${asl.length ? `<button data-act="bulk-wake">${esc(L2(`깨우기${asl.length < sel.length ? ` ${asl.length}` : ""}`, `Wake${asl.length < sel.length ? ` ${asl.length}` : ""}`))}</button>` : ""}${pinned.length < sel.length ? `<button data-act="bulk-pin" title="${esc(L2("잠들지 않게 고정", "Keep awake"))}">${esc(L2("고정", "Pin"))}</button>` : ""}${pinned.length ? `<button data-act="bulk-unpin">${esc(L2(`고정 해제${pinned.length < sel.length ? ` ${pinned.length}` : ""}`, `Unpin${pinned.length < sel.length ? ` ${pinned.length}` : ""}`))}</button>` : ""}`;
     bar.innerHTML = `<b>${bulk.size}개 선택</b><span class="muted small">${[...bulk].map(esc).join(", ")}</span><span class="spacer"></span>
       <button data-act="bulk-msg">메시지 보내기</button><button data-act="bulk-ack">확인함</button>${sleepBtns}
-      <button data-act="bulk-snooze" data-min="60">${L2("미루기 1시간", "Snooze 1 h")}</button><div class="menu-wrap"><button data-pop="pop-bulk-snz" title="${esc(L2("다른 시간으로 미루기", "Snooze for another time"))}">▾</button><div id="pop-bulk-snz" class="pop" hidden>${snzMenuHtml("bulk-snooze")}</div></div><button data-act="bulk-close" class="danger">종료…</button><button data-act="bulk-clear">선택 해제</button>`;
+      <button data-act="bulk-snooze" data-min="60">${L2("미루기 1시간", "Snooze 1 h")}</button><div class="menu-wrap"><button data-pop="pop-bulk-snz" title="${esc(L2("다른 시간으로 미루기", "Snooze for another time"))}">▾</button><div id="pop-bulk-snz" class="pop" hidden>${snzMenuHtml("bulk-snooze")}</div></div>${fastBtn}<button data-act="bulk-close" class="danger">종료…</button><button data-act="bulk-clear">선택 해제</button>`;
   }
   async function broadcast(body) {
     const r = await api("POST", "/api/broadcast", { targets: [...bulk], force: false, ...body }).catch(() => null);
@@ -2885,6 +2887,7 @@
   async function bulkAction(kind, b) {
     if (kind === "clear") { bulk.clear(); render(); return renderBulkBar(); }
     if (["sleep", "wake", "pin", "unpin"].includes(kind)) return bulkSleepPin(kind);
+    if (kind === "fast") { b.closest(".pop")?.setAttribute("hidden", ""); await setFast([...bulk], b.dataset.on === "1"); return renderBulkBar(); }
     if (kind === "close") {
       // One confirmation for the whole selection; asleep rows are only forgotten once it is accepted.
       const zz = [...bulk].map((n) => !agentBy(n) && model.agents.find((x) => x.name === n && x.asleep)).filter(Boolean);
@@ -3028,6 +3031,30 @@
     const left = idle ? h * 3600000 - (Date.now() - (a.stateSince || Date.now())) : null;
     const when = left == null ? "" : left <= 0 ? L2(" · 곧 잠듦", " · sleeps soon") : L2(` · ${fmtMin(left / 60000)} 남음`, ` · in ${fmtMin(left / 60000)}`);
     return `<dt>${esc(L2("잠들기", "Sleep"))}</dt><dd>${esc(L2(`${h}시간 쉬면 잠듦`, `after ${h} h idle`))}${esc(when)}</dd>`;
+  }
+  // 빠른 모드 (`/fast on|off`, priority tier): omp records the tier in its session, so its state
+  // shows; Claude Code records none, so only the two buttons.
+  const fastCapable = (a) => !!a && !a.remote && /^(omp|claude|claude-code)$/.test(a.agentType || "");
+  function fastLine(a) {
+    if (!fastCapable(a)) return "";
+    const f = a.usage?.fast, n = esc(a.name);
+    const btn = (on) => `<button type="button" class="linkish" data-act="fast-set" data-name="${n}" data-on="${on ? 1 : 0}">${esc(on ? L2("켜기", "turn on") : L2("끄기", "turn off"))}</button>`;
+    const dt = `<dt>${esc(L2("빠른 모드", "Fast mode"))}</dt>`;
+    if (!f) return `${dt}<dd><span class="muted">${esc(L2("상태 기록 없음", "not recorded"))}</span> · ${btn(true)} · ${btn(false)}</dd>`;
+    const why = f.source === "config" ? L2("omp 설정 기본값", "omp config default") : L2("이 세션에서 설정", "set in this session");
+    return `${dt}<dd title="${esc(`${f.tier || "none"} · ${why}`)}">${esc(f.on ? L2("켜짐", "on") : L2("꺼짐", "off"))}${f.on && f.tier ? ` <span class="muted small">(${esc(f.tier)})</span>` : ""} · ${btn(!f.on)}</dd>`;
+  }
+  // Sends `/fast on|off` to each capable agent; others are skipped and named.
+  async function setFast(names, on) {
+    const cmd = `/fast ${on ? "on" : "off"}`, ok = [], held = [], skip = [];
+    for (const n of names) {
+      if (!fastCapable(agentBy(n))) { skip.push(n); continue; }
+      try { const r = await api("POST", `/api/agents/${enc(n)}/send`, { text: cmd }, { quiet: true }); (r?.delivered ? ok : held).push(n); }
+      catch { held.push(n); }
+    }
+    const what = on ? L2("빠른 모드 켬", "fast mode on") : L2("빠른 모드 끔", "fast mode off");
+    toast([ok.length && `${what}: ${ok.join(", ")}`, held.length && `${L2("보내지 못함", "not sent")}: ${held.join(", ")}`, skip.length && `${L2("지원 안 함", "unsupported")}: ${skip.join(", ")}`].filter(Boolean).join(" · ") || what, 5000);
+    if (!FIXTURE) refresh(); else render();
   }
   function subagentsHtml(a) {
     const l = a?.subagents || []; if (!l.length) return "";
@@ -4657,6 +4684,7 @@ html = `<dl class="kv"><dt>제목</dt><dd>${esc(a.title || "-")}</dd>
           <dt>모델</dt><dd>${a.remote ? esc([a.usage?.model || a.model || L2("알 수 없음", "unknown"), a.usage?.thinking ? `thinking ${a.usage.thinking}` : ""].filter(Boolean).join(" · ")) : `<button type="button" class="model-btn" data-model-pick="${n}" title="${esc(L2("모델·effort 바꾸기", "Change model / effort"))}">${esc([a.usage?.model || a.model || L2("알 수 없음", "unknown"), a.usage?.thinking ? `thinking ${a.usage.thinking}` : ""].filter(Boolean).join(" · "))} <span class="muted">▾</span></button>`}</dd>
           <dt>상태</dt><dd>${esc(a.state === "approval" && a.auth?.dialog ? L2("선택 대기", "Selection waiting") : stateKo(a.state))} · ${fmtMin(sinceMin(a))}${a.snoozedUntil ? ` · ${L2("미룸", "snoozed")} ~${fmtUntil(a.snoozedUntil)}` : ""}</dd>
           ${sleepLine(a)}
+          ${fastLine(a)}
           ${cacheState(a) ? `<dt>캐시</dt><dd${cacheBasis(a) ? ` title="${esc(cacheBasis(a))}"` : ""}><span class="badge ${esc(cacheState(a))}">${CACHE_KO[cacheState(a)] || esc(cacheState(a))}</span>${cacheExp(a) && cacheState(a) !== "cold" ? ` <span class="cd" data-exp="${cacheExp(a)}" data-basis="${esc(cacheBasis(a))}"></span>` : ""}</dd>` : ""}
           ${a.tool ? `<dt>도구</dt><dd>${esc(a.tool)}</dd>` : ""}
           ${subagentsHtml(a)}
@@ -5624,6 +5652,7 @@ html = `<dl class="kv"><dt>제목</dt><dd>${esc(a.title || "-")}</dd>
     else if (a === "m-push") openPushSettings();
     else if (a === "dev-approve" || a === "dev-revoke") { $("#dlg").close(); act("POST", `/api/devices/${enc(id)}/${a === "dev-approve" ? "approve" : "revoke"}`, {}, a === "dev-approve" ? "기기를 승인했습니다" : "기기를 해제했습니다"); }
     else if (a === "magi") openMagi(name || ov.name, b.dataset.k);
+    else if (a === "fast-set") setFast([name], b.dataset.on === "1");
     else if (a === "aj-close") { answerJobs.delete(ov.name); renderAskCard(); render(); }
     else if (a === "aj-retry") { const j = answerJobs.get(ov.name); answerJobs.delete(ov.name); if (j?.body) answerAsk(j.body); }
     else if (a === "magi-deliver" || a === "magi-cancel") {

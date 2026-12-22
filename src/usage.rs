@@ -29,6 +29,8 @@ pub struct Acc {
     pub(crate) rate_limits: Option<Value>,
     /// thinking / reasoning level as the session last recorded it
     pub(crate) thinking: Option<String>,
+    /// omp: service tier per provider family as `/fast` last set it ({"openai": "priority"})
+    pub(crate) service_tier: Option<Value>,
 }
 
 static FILES: LazyLock<Mutex<HashMap<PathBuf, Acc>>> = LazyLock::new(Default::default);
@@ -51,6 +53,10 @@ fn feed(kind: &str, v: &Value, a: &mut Acc) {
 pub(crate) fn feed_omp(v: &Value, a: &mut Acc) {
     if v["type"] == "thinking_level_change" {
         a.thinking = v["thinkingLevel"].as_str().filter(|s| !s.is_empty()).map(String::from);
+        return;
+    }
+    if v["type"] == "service_tier_change" {
+        a.service_tier = Some(v["serviceTier"].clone());
         return;
     }
     // a model switch counts from the moment it is recorded, not from the next answer
@@ -319,6 +325,36 @@ fn omp_account_read(id: i64, provider: Option<&str>) -> Option<Value> {
     Some(json!({"provider": provider, "account": if email.is_empty() { mask(&account) } else { mask(&email) }, "credentialId": id, "windows": limits}))
 }
 
+/// omp's service tier family for a provider id: `/fast` and `tier.*` key on "openai",
+/// "anthropic", "google" ("openai-codex" → "openai", "google-ai-ultra" → "google").
+fn tier_family(provider: &str) -> &str {
+    ["openai", "google"].into_iter().find(|f| provider.starts_with(f)).unwrap_or(provider)
+}
+
+/// Fast mode of an omp session: the tier `/fast` last recorded for the model's provider
+/// family, else omp's `tier.<family>` default from config.yml. Priority and ultrafast are fast.
+fn omp_fast(provider: &str, recorded: Option<&Value>) -> Value {
+    let fam = tier_family(provider);
+    let tier = match recorded.map(|r| &r[fam]) {
+        Some(t) if !t.is_null() => t.as_str().map(String::from),
+        _ => omp_tier_default(fam),
+    };
+    let on = matches!(tier.as_deref(), Some("priority" | "ultrafast"));
+    json!({"on": on, "tier": tier, "source": if recorded.is_some_and(|r| !r[fam].is_null()) { "session" } else { "config" }})
+}
+
+/// `tier.<family>` from ~/.omp/agent/config.yml (cached 60 s: the state polls every agent).
+fn omp_tier_default(fam: &str) -> Option<String> {
+    static CACHE: LazyLock<Mutex<(i64, Value)>> = LazyLock::new(|| Mutex::new((0, Value::Null)));
+    let mut c = CACHE.plock();
+    if now_ms() - c.0 > 60_000 {
+        let text = std::fs::read_to_string(crate::util::home().join(".omp/agent/config.yml")).unwrap_or_default();
+        let y: serde_yaml::Value = serde_yaml::from_str(&text).unwrap_or(serde_yaml::Value::Null);
+        *c = (now_ms(), serde_json::to_value(&y["tier"]).unwrap_or(Value::Null));
+    }
+    c.1[fam].as_str().filter(|t| *t != "none").map(String::from)
+}
+
 fn codex_limits(r: &Value) -> Vec<Value> {
     ["primary", "secondary"]
         .iter()
@@ -382,6 +418,9 @@ pub fn view(a: &crate::collect::Agent) -> Value {
         let used = inp + if kind == "codex" { out } else { 0 };
         json!({"used": used, "limit": limit, "pct": limit.map(|w| ((used as f64 / w as f64) * 1000.0).round() / 10.0), "compactions": acc.compactions, "lastCompactionAt": acc.last_compaction})
     });
+    // before the first answer the session names no provider: the launch model's ("openai-codex/…") does
+    let provider = acc.provider.clone().or_else(|| a.model.as_deref().and_then(|m| m.split_once('/')).map(|(p, _)| p.to_string()));
+    let fast = if kind == "omp" { provider.as_deref().map(|p| omp_fast(p, acc.service_tier.as_ref())) } else { None };
     let account = match kind {
         "omp" => acc.credential.and_then(|c| omp_account(c, acc.provider.as_deref())),
         "codex" => acc.rate_limits.as_ref().map(|r| json!({"provider": "openai", "account": null, "windows": codex_limits(r)})),
@@ -394,13 +433,26 @@ pub fn view(a: &crate::collect::Agent) -> Value {
             "cost": (acc.cost * 1000.0).round() / 1000.0, "startedAt": acc.first_ts,
         },
         "model": model, "provider": acc.provider, "thinking": thinking,
-        "account": account,
+        "account": account, "fast": fast,
     })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn fast_mode_follows_the_recorded_tier_of_the_model_family() {
+        let mut a = Acc::default();
+        feed_omp(&serde_json::from_str(r#"{"type":"service_tier_change","serviceTier":{"openai":"priority"}}"#).unwrap(), &mut a);
+        let t = a.service_tier.as_ref();
+        assert_eq!(omp_fast("openai-codex", t)["on"], true);
+        assert_eq!(omp_fast("openai-codex", t)["source"], "session");
+        feed_omp(&serde_json::from_str(r#"{"type":"service_tier_change","serviceTier":{"openai":"none","anthropic":"priority"}}"#).unwrap(), &mut a);
+        let t = a.service_tier.as_ref();
+        assert_eq!(omp_fast("openai-codex", t)["on"], false);
+        assert_eq!(omp_fast("anthropic", t)["on"], true);
+    }
 
     #[test]
     fn totals_context_and_compactions_from_records() {

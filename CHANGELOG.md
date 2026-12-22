@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Fast mode can be managed from the dashboard: the info panel of an omp or Claude Code agent has a **Fast mode** line with a button that sends `/fast on` or `/fast off`, and the selection bar has **Fast mode ▾** (turn on / turn off) for every omp and Claude Code agent in the selection. For omp the line shows whether fast mode is on and its tier, from the session's own record or omp's `tier.*` default; Claude Code records no state, so it shows both buttons.
+
 ## 0.7.2 — 2026-12-22
 
 - After logging in to a provider again in omp, agents that last ran before the new login show the account and its limits again: their session names the replaced login, so the info panel now uses that provider's login when exactly one is active, instead of showing no account.
