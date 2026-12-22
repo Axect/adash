@@ -3899,10 +3899,12 @@
     const n = ds.filter((_, k) => composerItem(k + 1)).length, pk = $("#decision-card .dc-picked");
     if (pk) pk.textContent = L2(`선택 ${n}/${ds.length}`, `${n}/${ds.length} chosen`);
   }
+  // An open ask supersedes the "정하실 것" list of the answer before it (agents often ask the same
+  // questions with the ask tool right after writing them): one card, the ask's.
   function renderDecisions() {
     const card = $("#decision-card");
     const a = ov.open && ov.name && agentBy(ov.name);
-    const ds = decisionsOf(a);
+    const ds = a?.ask ? [] : decisionsOf(a);
     if (!ds.length) { card.hidden = true; H("#decision-card").innerHTML = ""; return; }
     card.hidden = false;
     const key = decKey(ov.name, ds), picked = ds.filter((_, i) => composerItem(i + 1)).length;
@@ -3920,6 +3922,23 @@
       <div class="ask-submit"><span class="muted small">${esc(L2("고르면 입력창에 번호와 함께 들어갑니다 · 보내기로 전달", "Picks go into the input box with their number · Send delivers them"))}</span>${pk}<button data-act="dec-all">${L2("모두 답하기", "Answer all")}</button></div>`;
   }
   function toggleDecFold() { const c = $("#decision-card"); if (!c.dataset.key) return; setDecFold(c.dataset.key, !c.classList.contains("folded")); renderDecisions(); }
+  // Answering the ask answers the decisions it repeated: drop them, and the input-box lines picked
+  // from them ("n. <option>[, <option>]"); any other text stays.
+  function settleDecisionsByAsk(name) {
+    const s = agentBy(name), ds = decisionsOf(s);
+    if (!ds.length) return;
+    s.decisions = []; s.decisionsAnswered = true;
+    if (name !== ov.name) return;
+    const qs = decQs(ds), ta = $("#composer-text");
+    const kept = ta.value.split("\n").filter((l) => {
+      const m = l.match(/^\s*(\d+)\.\s*(.*)$/), x = m && qs[+m[1] - 1];
+      if (!x) return true;
+      const labels = x.options.map((o) => o.label), parts = m[2].split(/,\s*/).map((p) => p.trim()).filter(Boolean);
+      return !(parts.length && parts.every((p) => labels.includes(p)));
+    });
+    ta.value = kept.join("\n").trim() ? kept.join("\n") : "";
+    renderDecisions();
+  }
   function answerAllDecisions() {
     const ds = decisionsOf(agentBy(ov.name));
     ds.forEach((_, i) => { if (composerItem(i + 1) == null) setComposerItem(i + 1, ""); });
@@ -4387,6 +4406,7 @@
     if (answerJobs.get(name)?.state === "running") return;
     const n = body.answers?.length || 1;
     setJob(name, { state: "running", step: "queued", k: 0, n, body, reason: null, verified: null, askedAt: agentBy(name)?.ask?.askedAt ?? null });
+    settleDecisionsByAsk(name);
     let r;
     try { r = await api("POST", `/api/agents/${enc(name)}/answer`, body, { quiet: true }); }
     catch (e) {

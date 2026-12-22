@@ -3,6 +3,7 @@
 ## Unreleased
 
 - Fast mode can be managed from the dashboard: the info panel of an omp or Claude Code agent has a **Fast mode** line with a button that sends `/fast on` or `/fast off`, and the selection bar has **Fast mode ▾** (turn on / turn off) for every omp and Claude Code agent in the selection. For omp the line shows whether fast mode is on and its tier, from the session's own record or omp's `tier.*` default; Claude Code records no state, so it shows both buttons.
+- An agent that asks with its ask tool the same questions it just listed under "Decisions" no longer shows two cards: while the ask is open only its card is shown, and answering it settles the decisions and removes the lines picked from them in the input box (other text stays).
 
 ## 0.7.2 — 2026-12-22
 
