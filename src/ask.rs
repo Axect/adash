@@ -107,7 +107,7 @@ pub fn from_html(html: &str, call_id: &str, at: i64) -> Option<Ask> {
     let mut select: Option<(String, Vec<String>, Option<usize>)> = None;
     let mut in_option = false;
     let mut skip = 0usize; // inside script/style
-    // inside <textarea>…</textarea>: its default value, not part of the label or the intro
+                           // inside <textarea>…</textarea>: its default value, not part of the label or the intro
     let mut in_textarea = false;
     let mut last = 0usize;
     let flush_text = |text: &mut String, intro: &mut Vec<Value>| {
