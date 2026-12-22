@@ -833,6 +833,9 @@ fn op_answer_form(a: &crate::collect::Agent, ask: &crate::ask::Ask, j: &Value, p
         // where to look when the target is not on the screen: down first, back up at the end
         let mut dir = "Down";
         let mut last_cur: Option<String> = None;
+        // ↑/↓ inside a multi-line text field move its text cursor, not the field cursor: when a
+        // step leaves the cursor row unchanged, Tab / Shift+Tab (omp's next / previous field) once
+        let mut tabbed = false;
         for _ in 0..80 {
             let r = rows();
             if r.iter().all(|x| x.0.is_empty()) {
@@ -858,17 +861,23 @@ fn op_answer_form(a: &crate::collect::Agent, ask: &crate::ask::Ask, j: &Value, p
             // the target elsewhere on the screen, also inside an answered field omp 19 folds to one
             // row of shortened choices ("a…   ✓ b…   c…")
             let t = r.iter().position(|x| !x.1 && form_row_has(&x.0, label));
-            let k = match t {
+            let stuck = last_cur.as_deref() == Some(r[cur].0.as_str());
+            let mut k = match t {
                 Some(t) if t < cur => "Up",
                 Some(_) => "Down",
-                None => {
-                    // not visible: keep one direction until the cursor stops moving, then turn
-                    if last_cur.as_deref() == Some(r[cur].0.as_str()) {
-                        dir = if dir == "Down" { "Up" } else { "Down" };
-                    }
-                    dir
-                }
+                None => dir,
             };
+            if stuck && !tabbed && r[cur].0.trim() != "Submit" {
+                tabbed = true;
+                k = if k == "Up" { "BTab" } else { "Tab" };
+            } else if stuck && t.is_none() {
+                // not visible and the cursor stopped moving even across fields: turn
+                dir = if dir == "Down" { "Up" } else { "Down" };
+                k = dir;
+            }
+            if !stuck {
+                tabbed = false;
+            }
             last_cur = Some(r[cur].0.clone());
             key(k)?;
             std::thread::sleep(Duration::from_millis(120));
@@ -891,16 +900,18 @@ fn op_answer_form(a: &crate::collect::Agent, ask: &crate::ask::Ask, j: &Value, p
     // retype when it differs, then give up before submitting
     let fill = |t: &str, check: &dyn Fn() -> bool, clear_done: &dyn Fn() -> bool| -> Result<(), (u16, String)> {
         for _ in 0..2 {
-            // the cursor of a prefilled field (an HTML default value) sits at its start: go to the
-            // end, kill the line; a multi-line value loses one line per round
-            for _ in 0..8 {
-                key("End")?;
+            // the cursor of a prefilled field (an HTML default value, a textarea's many lines) sits
+            // somewhere in it: each round empties the cursor's line (Ctrl+U, Ctrl+K) and joins the
+            // lines around it (Backspace, Delete), until the field reads empty
+            for _ in 0..40 {
                 key("C-u")?;
+                key("C-k")?;
                 std::thread::sleep(Duration::from_millis(120));
                 if clear_done() {
                     break;
                 }
                 key("BSpace")?;
+                key("DC")?;
             }
             term::send_text(&h, t).map_err(|e| (502u16, e))?;
             std::thread::sleep(Duration::from_millis(350));

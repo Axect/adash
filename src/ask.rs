@@ -107,6 +107,8 @@ pub fn from_html(html: &str, call_id: &str, at: i64) -> Option<Ask> {
     let mut select: Option<(String, Vec<String>, Option<usize>)> = None;
     let mut in_option = false;
     let mut skip = 0usize; // inside script/style
+    // inside <textarea>…</textarea>: its default value, not part of the label or the intro
+    let mut in_textarea = false;
     let mut last = 0usize;
     let flush_text = |text: &mut String, intro: &mut Vec<Value>| {
         let t = clean(text);
@@ -130,7 +132,7 @@ pub fn from_html(html: &str, call_id: &str, at: i64) -> Option<Ask> {
         let m = c.get(0).unwrap();
         let between = &html[last..m.start()];
         last = m.end();
-        if skip == 0 {
+        if skip == 0 && !in_textarea {
             if in_legend {
                 legend.get_or_insert_with(String::new).push_str(between);
             } else if in_option {
@@ -235,7 +237,9 @@ pub fn from_html(html: &str, call_id: &str, at: i64) -> Option<Ask> {
                     free(&v.1, &at.get("placeholder").cloned().unwrap_or_default(), &mut qs);
                 }
             }
+            ("textarea", true) => in_textarea = false,
             ("textarea", false) => {
+                in_textarea = true;
                 let at = attrs(a);
                 let v = ("textarea".to_string(), at.get("name").cloned().unwrap_or_default(), String::new(), false);
                 if in_label {
@@ -1051,6 +1055,19 @@ mod tests {
         )
         .unwrap();
         assert_eq!(r.questions.iter().map(|q| (q.id.as_str(), q.optional)).collect::<Vec<_>>(), [("who", false), ("notes", true), ("p", false)]);
+        // 2026-12-22 REVIEW: a textarea's default text is its value, not part of its label (the
+        // label is what the answer driver looks for on the screen)
+        let d = from_html(
+            r#"<form><p>초안만 남길게.</p><label>입력할 문구<textarea name="draft" rows="16">Hi Professor,
+
+I've updated it.</textarea></label><label><input type="radio" name="action" value="draft" checked>초안만 입력</label><label><input type="radio" name="action" value="stop">입력 보류</label></form>"#,
+            "c4",
+            1,
+        )
+        .unwrap();
+        let dq: Vec<(&str, &str, usize)> = d.questions.iter().map(|q| (q.id.as_str(), q.question.as_str(), q.options.len())).collect();
+        assert_eq!(dq[0], ("draft", "입력할 문구", 0));
+        assert!(d.questions.iter().all(|q| !q.question.contains("Professor")));
         // 2026-12-17 REVIEW: radios in labels with no fieldset; the paragraph before them is the question
         let l = from_html(
             r#"<form><p>R1부터 바로 올릴까요?</p><label><input type="radio" name="pause" value="round">라운드 동안 중지</label><label><input type="radio" name="pause" value="once">R1 동안만</label><label><input type="radio" name="pause" value="wait">보류</label><label>메모 <input type="text" name="note"></label></form>"#,
