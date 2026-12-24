@@ -10,7 +10,7 @@
 //! `unsupported_country` body is `blocked`; DNS/TCP/TLS failure or timeout is `down`.
 use crate::util::{now_ms, LockExt};
 use serde_json::{json, Value};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::{LazyLock, Mutex};
 
 pub const PROVIDERS: &[(&str, &str)] = &[
@@ -35,6 +35,10 @@ pub struct Probe {
 /// acted on).
 pub const HOLD_MS: i64 = 30_000;
 
+/// A loss is notified only after it lasted this long (2026-12-24: home Wi-Fi IPv6/DNS blips of
+/// 30-60 s made every fresh probe fail while open connections kept working).
+pub const ALERT_MS: i64 = 120_000;
+
 #[derive(Default)]
 pub struct Net {
     pub probes: HashMap<String, Probe>,
@@ -42,6 +46,8 @@ pub struct Net {
     pub pending: HashMap<String, (&'static str, i64)>,
     /// provider → times its shown state changed (the last hour)
     pub flips: HashMap<String, Vec<i64>>,
+    /// providers whose loss was notified (their recovery is notified too)
+    pub alerted: HashSet<String>,
     pub since: i64,
     /// test-only: provider → URL override (unroutable address); notifications/retries off
     pub test_override: HashMap<String, String>,
@@ -78,10 +84,22 @@ fn agent_proxy_env() -> Vec<(String, String)> {
         .collect()
 }
 
+/// One probe; a failure is checked once more with a longer limit before it counts (a slow DNS
+/// answer during a router blip is not an outage).
 fn probe_one(provider: &str, url: &str, env: &[(String, String)]) -> Probe {
+    let p = probe_once(provider, url, env, 5);
+    if p.state == "down" {
+        probe_once(provider, url, env, 10)
+    } else {
+        p
+    }
+}
+
+fn probe_once(provider: &str, url: &str, env: &[(String, String)], max_s: u32) -> Probe {
     let t0 = std::time::Instant::now();
     let mut cmd = std::process::Command::new("curl");
-    cmd.args(["-sS", "--max-time", "5", "-r", "0-2047", "-o", "-", "-w", "\n%{http_code}", url]);
+    let max = max_s.to_string();
+    cmd.args(["-sS", "--max-time", &max, "-r", "0-2047", "-o", "-", "-w", "\n%{http_code}", url]);
     // exactly the agents' proxy setting: none unless they have one
     for k in ["HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy", "ALL_PROXY", "all_proxy", "NO_PROXY", "no_proxy"] {
         cmd.env_remove(k);
@@ -154,6 +172,24 @@ pub fn apply(net: &mut Net, round: Vec<Probe>) -> Vec<Change> {
         net.since = now_ms();
     }
     changes
+}
+
+/// Providers whose loss has now lasted `ALERT_MS` and was not notified yet (marked notified).
+pub fn due_alerts(net: &mut Net, now: i64) -> Vec<String> {
+    let mut due: Vec<String> = net
+        .probes
+        .values()
+        .filter(|p| p.state != "ok" && p.since > 0 && now - p.since >= ALERT_MS && !net.alerted.contains(&p.provider))
+        .map(|p| p.provider.clone())
+        .collect();
+    due.sort_by_key(|p| PROVIDERS.iter().position(|x| x.0 == p));
+    net.alerted.extend(due.iter().cloned());
+    due
+}
+
+/// Of the providers that came back, those whose loss had been notified (unmarked).
+pub fn recovered_alerts(net: &mut Net, back: &[String]) -> Vec<String> {
+    back.iter().filter(|p| net.alerted.remove(p.as_str())).cloned().collect()
 }
 
 pub fn overall(net: &Net) -> &'static str {
@@ -362,6 +398,31 @@ mod tests {
         assert_eq!(ch, vec![("anthropic".to_string(), "ok", "down", 0)]);
         assert_eq!(n.probes["anthropic"].since, 50_000, "down since it was first seen");
         assert_eq!(n.flips["anthropic"].len(), 1);
+    }
+
+    // 2026-12-24: 30-60 s IPv6/DNS blips on home Wi-Fi raised "network down" every day or two
+    #[test]
+    fn a_loss_is_notified_after_two_minutes_and_its_recovery_only_then() {
+        let mut n = Net::default();
+        apply(&mut n, vec![probe("anthropic", "ok", 0), probe("openai", "ok", 0)]);
+        apply(&mut n, vec![probe("anthropic", "down", 10_000), probe("openai", "ok", 10_000)]);
+        apply(&mut n, vec![probe("anthropic", "down", 40_000), probe("openai", "ok", 40_000)]);
+        assert_eq!(n.probes["anthropic"].state, "down");
+        assert!(due_alerts(&mut n, 60_000).is_empty(), "down for 50 s: no notification");
+        let ch = {
+            apply(&mut n, vec![probe("anthropic", "ok", 70_000), probe("openai", "ok", 70_000)]);
+            apply(&mut n, vec![probe("anthropic", "ok", 100_000), probe("openai", "ok", 100_000)])
+        };
+        assert_eq!(ch.len(), 1);
+        assert!(recovered_alerts(&mut n, &["anthropic".into()]).is_empty(), "never notified: no recovery notice");
+
+        apply(&mut n, vec![probe("openai", "blocked", 200_000), probe("anthropic", "ok", 200_000)]);
+        apply(&mut n, vec![probe("openai", "blocked", 230_000), probe("anthropic", "ok", 230_000)]);
+        assert!(due_alerts(&mut n, 300_000).is_empty());
+        assert_eq!(due_alerts(&mut n, 320_000), vec!["openai".to_string()]);
+        assert!(due_alerts(&mut n, 330_000).is_empty(), "notified once");
+        assert_eq!(recovered_alerts(&mut n, &["openai".into()]), vec!["openai".to_string()]);
+        assert!(n.alerted.is_empty());
     }
 
     fn err(status: i64, msg: &str, at: i64) -> crate::session::ErrInfo {

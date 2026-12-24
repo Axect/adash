@@ -1023,7 +1023,11 @@
     const n = state?.network;
     if (!n || n.state === "ok" || !n.state) return null;
     const bad = (n.providers || []).filter((p) => p.state !== "ok").map((p) => provLabel(p.provider));
-    return { level: n.state === "down" ? "down" : "partial", text: n.state === "down" ? "네트워크 끊김 · VPN 확인" : `일부 제공자 접속 불가 (${bad.join("·") || "?"})`, tip: (n.providers || []).map(netLine).join("\n") + (n.since ? `\n${hhmm(n.since)}부터` : "") };
+    const tip = (n.providers || []).map(netLine).join("\n") + (n.since ? `\n${hhmm(n.since)}부터` : "");
+    // under 2 minutes: a blip being confirmed (sends wait, no alarm)
+    if (n.since && Date.now() - n.since < 120000) return { level: "partial", text: "연결 확인 중", tip };
+    const blocked = (n.providers || []).some((p) => p.state === "blocked");
+    return { level: n.state === "down" ? "down" : "partial", text: n.state === "down" ? (blocked ? "제공자 차단 · VPN 확인" : "네트워크 끊김") : `일부 제공자 접속 불가 (${bad.join("·") || "?"})`, tip };
   }
   function renderNet() {
     const sum = netSummary(), pill = $("#net-pill"), ban = $("#net-banner");

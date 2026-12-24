@@ -57,29 +57,54 @@ fn scan_btw(snap: &Snapshot) {
     }
 }
 
-/// Log provider transitions, notify, and after a recovery retry agents stopped by a network
-/// error while it was down (once each, 3 s apart). Test overrides never notify or retry.
+/// Notify a loss once it lasted `ALERT_MS` (shorter blips only hold sends, silently), and its
+/// recovery only when the loss was notified. Test rounds never notify.
+fn on_network_alerts(changes: &[crate::network::Change]) {
+    let mut n = crate::network::NET.plock();
+    if !n.test_override.is_empty() {
+        return;
+    }
+    let back: Vec<String> = changes.iter().filter(|c| c.2 == "ok" && c.1 != "ok").map(|c| c.0.clone()).collect();
+    let recovered = crate::network::recovered_alerts(&mut n, &back);
+    let due = crate::network::due_alerts(&mut n, crate::util::now_ms());
+    let blocked = due.iter().any(|p| n.probes.get(p).is_some_and(|x| x.state == "blocked"));
+    drop(n);
+    let names = |ps: &[String]| ps.iter().map(|p| crate::network::display(p)).collect::<Vec<_>>().join("·");
+    if !due.is_empty() {
+        let (title, body) = if blocked {
+            (
+                format!("제공자 차단: {} 2분째 접속 불가 (VPN 확인)", names(&due)),
+                "지역 제한으로 거절됩니다. 이 제공자를 쓰는 에이전트의 자동 전송은 접속이 돌아올 때까지 보류합니다.",
+            )
+        } else {
+            (
+                format!("네트워크 끊김: {} 2분째 접속 불가", names(&due)),
+                "새 연결이 되지 않습니다 (회선·DNS). 이 제공자를 쓰는 에이전트의 자동 전송은 접속이 돌아올 때까지 보류합니다.",
+            )
+        };
+        crate::notify::send(&title, body, None);
+    }
+    if !recovered.is_empty() {
+        crate::notify::send(&format!("네트워크 복구: {}", names(&recovered)), "접속이 돌아왔습니다.", None);
+    }
+}
+
+/// Log provider transitions (with the probe's error); after a recovery retry agents stopped by a
+/// network error while it was down (once each, 3 s apart). Test overrides never retry.
 fn on_network_changes(sh: &Shared, changes: &[crate::network::Change], test_round: bool) {
     if changes.is_empty() {
         return;
     }
     let test = test_round || !crate::network::NET.plock().test_override.is_empty();
     if let Some(db) = sh.analytics.plock().as_ref() {
+        let net = crate::network::NET.plock();
         for (p, from, to, _) in changes {
-            db.log_action("network", p, &json!({"from": from, "to": to, "test": test}));
+            let error = net.probes.get(p).and_then(|x| x.error.clone());
+            db.log_action("network", p, &json!({"from": from, "to": to, "test": test, "error": error}));
         }
     }
     if test {
         return;
-    }
-    let lost: Vec<&str> = changes.iter().filter(|c| c.2 != "ok").map(|c| crate::network::display(&c.0)).collect();
-    if !lost.is_empty() {
-        let all: Vec<&str> = crate::network::NET.plock().probes.values().filter(|p| p.state != "ok").map(|p| crate::network::display(&p.provider)).collect();
-        crate::notify::send(
-            &format!("네트워크 끊김: {} 접속 불가 (VPN 확인)", all.join("·")),
-            "이 제공자를 쓰는 에이전트의 자동 전송만 접속이 돌아올 때까지 보류합니다.",
-            None,
-        );
     }
     let back: Vec<(String, i64)> = changes.iter().filter(|c| c.2 == "ok" && c.1 != "ok").map(|c| (c.0.clone(), c.3)).collect();
     if back.is_empty() {
@@ -101,11 +126,11 @@ fn on_network_changes(sh: &Shared, changes: &[crate::network::Change], test_roun
     } else {
         vec![]
     };
-    let names: Vec<String> = back.iter().map(|b| crate::network::display(&b.0).to_string()).collect();
-    crate::notify::send(&format!("네트워크 복구: 오류 에이전트 {}개 자동 재시도", targets.len()), &format!("{} 접속이 돌아왔습니다.", names.join("·")), None);
     if targets.is_empty() {
         return;
     }
+    let names: Vec<String> = back.iter().map(|b| crate::network::display(&b.0).to_string()).collect();
+    crate::notify::send(&format!("오류 에이전트 {}개 자동 재시도", targets.len()), &format!("{} 접속이 돌아왔습니다.", names.join("·")), None);
     let Some(sh) = SHARED.get().cloned() else { return };
     std::thread::spawn(move || {
         for (i, a) in targets.iter().enumerate() {
@@ -2579,6 +2604,7 @@ pub fn serve(port: u16) -> Res<()> {
             guarded("network", || {
                 let ch = crate::network::check();
                 on_network_changes(&sh, &ch, false);
+                on_network_alerts(&ch);
             });
             std::thread::sleep(Duration::from_secs(crate::network::interval_s()));
         });
