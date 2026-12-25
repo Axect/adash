@@ -337,12 +337,13 @@ pub fn restart(snap: &Snapshot, a: &Agent, j: &Value) -> Result<Value, ApiErr> {
     }
     // "다시 보내기": the last message again, once the harness is up
     if let (Some(t), Some(h)) = (j["resend"].as_str().filter(|t| !t.trim().is_empty()), opened["handle"].as_str()) {
-        let (h, t) = (h.to_string(), t.to_string());
+        let (h, t, kind) = (h.to_string(), t.to_string(), a.agent_type.clone());
         std::thread::spawn(move || {
             for _ in 0..30 {
                 std::thread::sleep(Duration::from_secs(3));
                 let Ok(l) = term::screen(&h) else { continue };
-                if l.iter().any(|x| x.trim() == ">" || x.starts_with("> ") || x.contains("? for shortcuts")) {
+                let empty = term::input_screen(&h).ok().and_then(|i| crate::threads::composer_empty(&kind, "screen", &i)) == Some(true);
+                if empty || l.iter().any(|x| x.trim() == ">" || x.starts_with("> ") || x.contains("? for shortcuts")) {
                     std::thread::sleep(Duration::from_secs(2));
                     let _ = if t.contains('\n') { term::send_paste(&h, &t) } else { term::send_line(&h, &t) };
                     return;

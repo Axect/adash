@@ -379,6 +379,22 @@ fn op_retry(sh: &Shared, a: &crate::collect::Agent) -> Result<Value, (u16, Strin
         return Err((409, format!("{} is not stopped on an error (state {})", a.name, a.state)));
     }
     let h = a.handle.clone().ok_or((409, "agent has no terminal".to_string()))?;
+    if a.retry.as_ref().is_some_and(|r| r["restart"] == true) {
+        // omp without a model: restart, then send what was left unsent in its input box. Its
+        // failed Enter puts the cursor before the text, so the cursor-cut draft reads empty: read
+        // the whole box (no word prediction runs without a model)
+        let draft = a
+            .draft
+            .as_ref()
+            .and_then(|d| d["text"].as_str())
+            .filter(|t| !t.trim().is_empty())
+            .map(String::from)
+            .or_else(|| term::screen(&h).ok().and_then(|l| threads::composer_text(&a.agent_type, "screen", &l)).flatten());
+        let snap = sh.snap.plock().clone();
+        let v = crate::lifecycle::restart(&snap, a, &json!({"confirmWorking": true, "discardDraft": true, "resend": draft}))
+            .map_err(|(c, v)| (c, v["error"].as_str().map(String::from).unwrap_or_else(|| v.to_string())))?;
+        return Ok(json!({"name": a.name, "resumed": v["ok"] == true, "restarted": true, "resent": draft, "handle": v["open"]["handle"]}));
+    }
     let mode = retry_mode(&a.agent_type);
     // omp's retry clears the input box: never with the user's unsent text in it
     if a.draft.as_ref().is_some_and(|d| d["text"].as_str().is_some_and(|t| !t.trim().is_empty())) {
@@ -1822,11 +1838,17 @@ fn attach_drafts(sh: &Shared, snap: &mut Snapshot) {
             a.last_error = Some(crate::session::ErrInfo {
                 status: None,
                 message: v["message"].as_str().unwrap_or("").to_string(),
-                provider: Some("google".into()),
+                provider: (a.agent_type == "antigravity").then(|| "google".into()),
                 model: v["model"].as_str().map(String::from).or(a.model.clone()),
                 at: v["since"].as_i64().unwrap_or(a.state_since),
             });
-            a.retry = Some(retry_info(&a.agent_type));
+            a.retry = Some(if a.agent_type == "omp" && v["modelMissing"] == true {
+                // a retry key or message cannot help without a model: start it again (the catalog
+                // is read anew) and send the unsent text left in its input box
+                json!({"label": "다시 시작", "how": "모델 없이 떠 있는 omp 를 다시 시작하고, 입력창에 남은 글을 보냅니다", "restart": true})
+            } else {
+                retry_info(&a.agent_type)
+            });
             a.state = "error".into();
             a.state_since = v["since"].as_i64().unwrap_or(a.state_since);
             a.needs_human = a.snoozed_until.is_none();
@@ -2153,6 +2175,7 @@ fn scan_auth(sh: &Arc<Shared>) {
             let since = prev.get(h).and_then(|p| p["since"].as_i64()).map_or(json!(now_ms()), |s| json!(s));
             found.insert(h.clone(), json!({"reason": "expired", "phrase": v["message"], "url": null, "code": null, "since": since}));
         } else if let Some(mut v) = crate::auth::agy_error(&a.agent_type, &lines)
+            .or_else(|| crate::auth::omp_no_model(&a.agent_type, &lines))
             .or_else(|| crate::auth::omp_retry(&a.agent_type, &lines).filter(|_| a.state != "working" && a.last_error.is_none()))
         {
             v["kind"] = json!("error");

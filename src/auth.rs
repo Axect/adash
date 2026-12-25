@@ -196,6 +196,29 @@ pub fn agy_error(kind: &str, screen: &[String]) -> Option<Value> {
     Some(json!({"message": msg, "modelMissing": missing, "auth": auth}))
 }
 
+/// omp running without a model: its footer shows "no-model" (it started with a model the
+/// provider's catalog lacks, e.g. a plan without it); every message then fails with "No model
+/// selected" and stays in the input box. {message, modelMissing}.
+pub fn omp_no_model(kind: &str, screen: &[String]) -> Option<Value> {
+    if kind != "omp" {
+        return None;
+    }
+    let rows: Vec<&str> = screen.iter().map(|l| l.as_str()).filter(|l| !l.trim().is_empty()).collect();
+    let tail = &rows[rows.len().saturating_sub(4)..];
+    if !tail.iter().any(|l| l.split(" · ").any(|seg| seg.trim().ends_with("no-model"))) {
+        return None;
+    }
+    let wanted = rows.iter().rev().find_map(|l| {
+        let t = l.trim();
+        t.strip_prefix("Warning: Model \"").and_then(|r| r.strip_suffix("\" not found")).map(String::from)
+    });
+    let message = match &wanted {
+        Some(m) => format!("Model \"{m}\" not found: omp has no model (No model selected)"),
+        None => "No model selected: omp has no model".to_string(),
+    };
+    Some(json!({"message": message, "modelMissing": true, "model": wanted}))
+}
+
 /// omp's retry hint at the bottom of the screen (" F5 to retry", after a failed or cut turn):
 /// {message}. Only in the last rows (the hint goes once the turn is retried).
 pub fn omp_retry(kind: &str, screen: &[String]) -> Option<Value> {
@@ -331,6 +354,25 @@ mod tests {
         // omp's Ask form and the input frame are not selection boxes
         assert!(approval("omp", &s(&["╭─ Ask · 1/2 ──", "│ \u{f054} A", "│ ↑/↓ navigate", "╰──"])).is_none());
         assert!(approval("omp", &s(&["╭──────────────╮", "│ > hi", "╰──────────────╯"])).is_none());
+    }
+
+    #[test]
+    fn omp_without_a_model() {
+        let scr = s(&[
+            " Warning: Model \"openai-codex/gpt-6.3-astra\" not found",
+            " Connected to MCP servers: slack.",
+            "──────────",
+            " 그럼 진행하자.",
+            "──────────",
+            " \u{f0d57} · \u{ec19} no-model · \u{f115} ~/Research · \u{e70f} 187K/? \u{f0068} · $9.76",
+        ]);
+        let v = omp_no_model("omp", &scr).unwrap();
+        assert_eq!(v["model"], "openai-codex/gpt-6.3-astra");
+        assert_eq!(v["modelMissing"], true);
+        // a normal footer, another harness, or the word in conversation text: nothing
+        let ok = s(&[" hello no-model talk", "──────────", " \u{f0d57} · \u{ec19} GPT-6.3 Astra · \u{f115} ~/Research"]);
+        assert!(omp_no_model("omp", &ok).is_none());
+        assert!(omp_no_model("claude", &scr).is_none());
     }
 
     #[test]
