@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.8.0 — 2026-12-25
 
 - Network alarms no longer fire on short blips: a provider probe that fails is checked once more with a 10 s limit, a loss is notified only after it lasted 2 minutes (shorter ones only hold adash's own sends, and the top bar shows "Checking connection"), a recovery is notified only after a notified loss, and "check VPN" appears only when a provider refuses the network. Each logged transition records the probe's error (DNS, timeout, connection).
 - Fast mode can be managed from the dashboard: the info panel of an omp or Claude Code agent has a **Fast mode** line with a button that sends `/fast on` or `/fast off`, and the selection bar has **Fast mode ▾** (turn on / turn off) for every omp and Claude Code agent in the selection. For omp the line shows whether fast mode is on and its tier, from the session's own record or omp's `tier.*` default; Claude Code records no state, so it shows both buttons.
