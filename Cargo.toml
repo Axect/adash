@@ -32,6 +32,7 @@ include_dir = "0.7"
 libc = "0.2"
 toml = "0.8"
 chrono-tz = { version = "0.10", default-features = false, features = ["std"] }
+image = { version = "0.25.9", default-features = false, features = ["png", "jpeg", "webp", "gif"] }
 
 [profile.release]
 opt-level = 3

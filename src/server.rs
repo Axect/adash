@@ -3505,6 +3505,10 @@ fn handle(sh: &Shared, mut req: Request) {
             }
             match crate::transcript::image_at(&a.agent_type, &path, off, i) {
                 Ok((mime, bytes)) => {
+                    let (mime, bytes) = match q("thumb").and_then(|_| crate::thumb::jpeg(&bytes)) {
+                        Some(t) => ("image/jpeg".to_string(), t),
+                        None => (mime, bytes),
+                    };
                     let r = Response::from_data(bytes)
                         .with_header(ctype(&mime))
                         .with_header(Header::from_bytes("X-Content-Type-Options", "nosniff").unwrap())
@@ -3542,6 +3546,11 @@ fn handle(sh: &Shared, mut req: Request) {
                     }
                     match std::fs::read(&path) {
                         Ok(data) => {
+                            let small = ct.starts_with("image/") && query.split('&').any(|kv| kv == "thumb=1");
+                            let (ct, data) = match small.then(|| crate::thumb::jpeg(&data)).flatten() {
+                                Some(t) => ("image/jpeg", t),
+                                None => (ct, data),
+                            };
                             let mut r = base(Response::from_data(data))
                                 .with_header(ctype(ct))
                                 .with_header(Header::from_bytes("X-Content-Type-Options", "nosniff").unwrap());

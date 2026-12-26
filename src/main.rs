@@ -50,6 +50,7 @@ mod term;
 mod theme;
 mod theme_import;
 mod threads;
+mod thumb;
 mod transcript;
 mod uploads;
 mod usage;

@@ -8,6 +8,7 @@
   - Opening the dashboard shows the last board at once, also without a connection, then updates it. Phones start from a cached UI; a new version loads itself in the background.
   - A silent connection is noticed after 10 s ("Slow connection") and replaced after 16 s; retries come at most 2 s apart, and turning the screen on or changing networks reconnects at once. Breaks under 3 s show no banner, and a dropped request no longer replaces an open chat or the timeline.
   - A message sent without a connection waits in the chat ("Sent automatically once connected") and is sent when the link is back, for up to 10 minutes, also after a reload. It is typed into the agent once, however often the request is repeated.
+  - Pictures in a chat (tool results, your attachments) load as small previews; opening one loads the original. A picture that did not load is tried again after 2 s and 8 s, on reconnect and on a tap, instead of staying "Image not available".
 
 ## 0.8.0 — 2026-12-25
 

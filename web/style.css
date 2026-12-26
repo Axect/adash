@@ -737,6 +737,7 @@ button.ta-link.live { color: var(--ui-link); background: none; cursor: pointer; 
 .md .atts img.att-img { width: auto; height: 120px; max-width: 220px; margin: 0; object-fit: cover; }
 /* tool-returned images: a row of thumbnails, scrolling sideways when there are many */
 .m.media { align-self: flex-start; max-width: 100%; padding: 0; background: none; border: 0; }
+.md .img-missing.again { cursor: pointer; }
 .m.media .atts { flex-wrap: nowrap; overflow-x: auto; padding-bottom: 2px; }
 .m.media .atts img.att-img { height: 140px; max-width: 280px; flex: none; cursor: zoom-in; border: 1px solid var(--border); border-radius: 6px; }
 .md .img-missing { display: inline-block; margin: 4px 0; padding: 2px 8px; border: 1px dashed var(--border); border-radius: 4px; font: .76em var(--mono); color: var(--muted); }
@@ -815,6 +816,8 @@ a.pathlink .pi { margin-left: 2px; font-size: .75em; color: var(--ui-link); }
 #viewer { position: fixed; inset: 0; z-index: 25; display: flex; align-items: center; justify-content: center; background: rgba(17, 24, 39, .78); }
 #viewer .viewer-body { max-width: 94vw; max-height: 92vh; overflow: auto; }
 #viewer .viewer-body img { display: block; max-width: 94vw; max-height: 92vh; background: #fff; cursor: zoom-out; }
+/* a preview stands in until the original is here */
+#viewer .viewer-body img.loading { width: min(94vw, 960px); opacity: .7; }
 #viewer.doc .viewer-body { width: min(960px, 92vw); padding: 16px 24px; background: var(--card); color: var(--fg); border: 1px solid var(--border); border-radius: 8px; font-size: var(--chat-fs); line-height: 1.65; }
 .viewer-close { position: fixed; top: 14px; right: 18px; z-index: 26; }
 .doc-path { margin-bottom: 8px; }

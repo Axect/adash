@@ -820,7 +820,7 @@
         if (st === "live") {
           connOk();
           if (Date.now() - side > 5000) { side = Date.now(); refreshHistory(); refreshCapacity(false); if (ov.open && ov.name) pollTranscript(); }
-          flushOutbox();
+          flushOutbox(); retryImages();
         } else if (st !== "slow" && st !== "paused") connDownSince ??= Date.now();
         renderConnBanner();
       },
@@ -5137,7 +5137,9 @@ html = `<dl class="kv"><dt>제목</dt><dd>${esc(a.title || "-")}</dd>
   }
   // Non-image attachments in a bubble: icon + name (+ size); a click opens it (PDF in the viewer).
   const fileChips = (files, sizes, link) => (files.length ? `<div class="fatts">${files.map((p) => { const inner = `${fileIcon(p)}<span class="fc-name">${esc(sizes?.get(`name:${p}`) || baseName(p))}</span>${sizes?.get(p) ? `<span class="fc-size">${fmtBytes(sizes.get(p))}</span>` : ""}`; return link ? `<a class="fchip" href="${esc(fileUrl(ov.name, p, Date.now()))}" data-local="${esc(p)}" data-agent="${esc(ov.name)}" title="${esc(p)}">${inner}</a>` : `<span class="fchip" title="${esc(p)}">${inner}</span>`; }).join("")}</div>` : "");
-  const thumbs = (srcs) => (srcs.length ? `<div class="atts">${srcs.map(([src, p]) => `<img class="md-img att-img" src="${esc(src)}" data-path="${esc(p)}" alt="${esc(p)}" loading="lazy">`).join("")}</div>` : "");
+  // Rows of pictures show small previews (?thumb=1); opening one loads the original.
+  const thumbSrc = (src) => (src.startsWith("/api/") ? `${src}${src.includes("?") ? "&" : "?"}thumb=1` : src);
+  const thumbs = (srcs) => (srcs.length ? `<div class="atts">${srcs.map(([src, p]) => `<img class="md-img att-img" src="${esc(thumbSrc(src))}"${thumbSrc(src) === src ? "" : ` data-full="${esc(src)}"`} data-path="${esc(p)}" alt="${esc(p)}" loading="lazy">`).join("")}</div>` : "");
   // Skill invocation (m.skill) and ask answers (kind "ask-answer" + answers[]) get a structured bubble; the raw
   // text stays in the tooltip/search. Same summary is used by 최근 내 활동.
   const askAnswersOf = (m) => (m && (m.kind === "ask-answer" || m.askAnswer) ? m.answers || m.askAnswer || null : null);
@@ -5672,7 +5674,9 @@ html = `<dl class="kv"><dt>제목</dt><dd>${esc(a.title || "-")}</dd>
   document.addEventListener("click", (e) => {
     if (!$("#viewer").hidden && (e.target.closest(".viewer-close") || e.target === $("#viewer") || e.target.closest("#viewer img"))) return closeViewer();
     const img = e.target.closest("img.md-img");
-    if (img) return openViewer(`<img src="${esc(img.getAttribute("src"))}" alt="${esc(img.dataset.path || "")}">`);
+    if (img) return openImage(img);
+    const miss = e.target.closest(".img-missing.again");
+    if (miss) return retryImage(miss);
     const loc = e.target.closest("a[data-local]");
     if (loc) { e.preventDefault(); return openLocal(loc); }
     const cp = e.target.closest("[data-act=copy-code]");
@@ -5868,12 +5872,21 @@ html = `<dl class="kv"><dt>제목</dt><dd>${esc(a.title || "-")}</dd>
     const g = e.target.dataset?.gid; if (!g) return;
     e.target.open ? ov.openGroups.add(g) : ov.openGroups.delete(g);
   }, true);
-  // Missing local image: replace the broken icon with the path it pointed to.
+  // An image that did not load: tried again after 2 s and 8 s (a phone's link drops for a moment), then the path it
+  // pointed to stands in its place; a tap or the next reconnect tries once more.
+  function retryImage(span) {
+    const img = span._img; img.dataset.tries = "2";
+    img.src = img.getAttribute("src"); span.replaceWith(img);
+  }
+  const retryImages = () => document.querySelectorAll(".img-missing.again").forEach(retryImage);
   document.addEventListener("error", (e) => {
     const img = e.target;
     if (!(img instanceof HTMLImageElement) || !img.classList.contains("md-img")) return;
+    const again = (img.getAttribute("src") || "").startsWith("/api/"), n = +img.dataset.tries || 0;
+    if (again && n < 2) { img.dataset.tries = n + 1; setTimeout(() => { if (img.isConnected) img.src = img.getAttribute("src"); }, n ? 8000 : 2000); return; }
     const span = document.createElement("span");
-    span.className = "img-missing";
+    span.className = again ? "img-missing again" : "img-missing";
+    if (again) { span._img = img; span.title = L2("눌러서 다시 불러오기", "Tap to load again"); }
     span.textContent = `${L2("이미지를 불러올 수 없음:", "Image not available:")} ${img.dataset.path || img.getAttribute("src")}`;
     img.replaceWith(span);
   }, true);
@@ -5884,6 +5897,16 @@ html = `<dl class="kv"><dt>제목</dt><dd>${esc(a.title || "-")}</dd>
     v.querySelector(".viewer-body").innerHTML = html;
     v.classList.toggle("doc", !!wide);
     v.hidden = false;
+  }
+  // The preview at once, the original as soon as it is here.
+  function openImage(img) {
+    openViewer(`<img src="${esc(img.getAttribute("src"))}" alt="${esc(img.dataset.path || "")}">`);
+    const full = img.dataset.full; if (!full) return;
+    const shown = $("#viewer .viewer-body img"), big = new Image();
+    shown.classList.add("loading");
+    big.onload = () => { shown.src = full; shown.classList.remove("loading"); };
+    big.onerror = () => { shown.classList.remove("loading"); if (shown.isConnected) toast(L2("원본을 불러오지 못해 미리보기를 보여 줍니다", "Could not load the original; showing the preview")); };
+    big.src = full;
   }
   const closeViewer = () => { $("#viewer").hidden = true; $("#viewer .viewer-body").innerHTML = ""; };
   // The document's path, with buttons that open the file itself on the desktop (not from a phone).
