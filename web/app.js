@@ -4658,7 +4658,8 @@ if (compact && a.agentType) parts.push(`<div class="u-row"><span class="u-k">모
     const a = agentBy(mp.name), d = mp.data;
     const head = `<div class="mp-head"><b>${esc(L2("모델", "Model"))}</b><span class="muted small">${esc(mp.name || "")}${d?.harness ? ` · ${esc(d.harness)}` : ""}</span><span class="spacer"></span><button type="button" id="mp-close" aria-label="${esc(L2("닫기", "Close"))}">✕</button></div>`;
     if (!d) { el.innerHTML = head + `<p class="muted small">${esc(mp.err ? L2(`불러오지 못함: ${mp.err}`, `Could not load: ${mp.err}`) : L2("불러오는 중…", "Loading…"))}</p>`; if (mp.anchor) placePop(el, mp.anchor); return; }
-    const working = a && (a.state === "working" || kindOf(a) === "working");
+    // omp and Claude Code take the change during a turn (the next model call uses it)
+    const working = a && !d.whileWorking && (a.state === "working" || kindOf(a) === "working");
     const cur = d.current || {}, q = mp.q.trim().toLowerCase();
     const list = (d.models || []).filter((m) => !q || `${m.id} ${m.label || ""}`.toLowerCase().includes(q));
     const canM = d.canSetModel !== false, effs = mpEfforts(), canE = d.canSetEffort !== false && effs.length > 0;

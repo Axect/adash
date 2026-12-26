@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Model, effort and fast mode can be changed while an omp or Claude Code agent is working: both harnesses apply the command at once without interrupting the turn, and the next model call uses it. adash used to refuse until the turn ended. The input box must still be empty, and Codex still waits for the end of the turn. Claude Code's "Switch model?" question (asked when the conversation is cached) is answered with yes, and its replies are also read from the screen.
+
 ## 0.8.0 — 2026-12-25
 
 - Network alarms no longer fire on short blips: a provider probe that fails is checked once more with a 10 s limit, a loss is notified only after it lasted 2 minutes (shorter ones only hold adash's own sends, and the top bar shows "Checking connection"), a recovery is notified only after a notified loss, and "check VPN" appears only when a provider refuses the network. Each logged transition records the probe's error (DNS, timeout, connection).

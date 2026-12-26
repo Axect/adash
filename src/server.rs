@@ -673,11 +673,13 @@ pub fn op_send_files(snap: &Snapshot, key: &str, text: &str, images: &[String], 
             json!({"ok": false, "delivered": false, "held": "trust", "queued": true, "detail": "waiting for the folder to be trusted; sent once it is", "mode": mode, "file": null, "name": a.name}),
         );
     }
-    if a.state == "working" && !force {
+    // `/fast on|off` runs in the harness at once, also during a turn; the input box must still be free
+    let mid_turn = a.state == "working" && crate::model_switch::mid_turn_command(&a.agent_type, text);
+    if a.state == "working" && !force && !mid_turn {
         return held("working");
     }
     if !force {
-        match threads::gate(a) {
+        match if mid_turn { threads::composer_gate(a) } else { threads::gate(a) } {
             Gate::Ok => {}
             Gate::Busy(r) if r.contains("working") => return held("working"),
             Gate::Busy(r) if r.contains("draft") => {

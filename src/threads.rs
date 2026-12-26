@@ -289,6 +289,11 @@ pub fn gate(agent: &Agent) -> Gate {
     if agent.state == "working" {
         return Gate::Busy("target working".into());
     }
+    composer_gate(agent)
+}
+
+/// Is the input box free to type in, whatever the agent does?
+pub fn composer_gate(agent: &Agent) -> Gate {
     let Some(h) = &agent.handle else { return Gate::Busy("no live terminal".into()) };
     let read = term::input_screen(h).map(|t| ("screen".to_string(), t)).or_else(|_| term::tail(h));
     match read {

@@ -148,6 +148,17 @@ fn caps(kind: &str) -> (bool, bool, bool, &'static str) {
     }
 }
 
+/// Harnesses that run `/fast`, `/effort` and the model command at once while a turn runs, without
+/// interrupting it (tested: omp 19.8, Claude Code 2.1.358).
+pub fn mid_turn(kind: &str) -> bool {
+    matches!(kind, "omp" | "claude")
+}
+
+/// `text` is a fast-mode command `kind` runs during a turn: it is no message, so it steers nothing.
+pub fn mid_turn_command(kind: &str, text: &str) -> bool {
+    mid_turn(kind) && matches!(text.trim(), "/fast on" | "/fast off")
+}
+
 /// `GET /api/agents/{name}/models`.
 pub fn view(a: &Agent) -> Value {
     let (can_model, can_effort, persists, how) = caps(&a.agent_type);
@@ -171,7 +182,7 @@ pub fn view(a: &Agent) -> Value {
         "harness": a.agent_type,
         "current": {"model": u["model"], "effort": u["thinking"]},
         "models": models, "efforts": efforts, "canSetModel": can_model, "canSetEffort": can_effort,
-        "persistsDefault": persists, "how": how,
+        "persistsDefault": persists, "how": how, "whileWorking": mid_turn(&a.agent_type),
     })
 }
 
@@ -242,8 +253,9 @@ fn new_lines(path: &std::path::Path, from: u64) -> String {
 }
 
 /// Did the harness confirm the change? omp: a `thinking_level_change` to the level; Claude
-/// Code: its "Set model to …" / "Set effort level to <level>" command output; Codex: "Model
-/// changed to <model> <effort>" on screen.
+/// Code: its "Set model to …" / "Set effort level to <level>" command output, in the session or
+/// (during a turn) only on screen, so `screen` must hold new lines only; Codex: "Model changed to
+/// <model> <effort>" on screen.
 pub fn confirmed(kind: &str, has_file: bool, appended: &str, screen: &str, model: Option<&str>, effort: Option<&str>) -> bool {
     match kind {
         // a session not written yet (no message so far) has no record: omp's own reply line
@@ -252,15 +264,20 @@ pub fn confirmed(kind: &str, has_file: bool, appended: &str, screen: &str, model
                 || (!has_file && screen.lines().any(|l| l.trim() == format!("Thinking set to {e}.")))
         }),
         "claude" => {
-            let m_ok = model.is_none_or(|_| appended.contains("Set model to"));
-            let e_ok = effort.is_none_or(|e| appended.contains(&format!("Set effort level to {e}")));
-            m_ok && e_ok
+            let said = |s: &str| appended.contains(s) || screen.contains(s);
+            model.is_none_or(|_| said("Set model to")) && effort.is_none_or(|e| said(&format!("Set effort level to {e}")))
         }
         "codex" => screen
             .lines()
             .any(|l| l.contains("Model changed to") && model.is_none_or(|m| l.contains(m)) && effort.is_none_or(|e| l.split_whitespace().any(|w| w == e))),
         _ => false,
     }
+}
+
+/// Claude Code asks before leaving a cached conversation's model ("Switch model?", first option
+/// "Yes, switch to …"). Only with that option highlighted does Enter mean yes.
+fn claude_switch_prompt(screen: &str) -> bool {
+    screen.contains("Switch model?") && screen.lines().any(|l| l.trim_start().starts_with("❯ 1. Yes, switch to"))
 }
 
 /// The row omp's picker highlights (marked with U+F054), trimmed.
@@ -385,19 +402,29 @@ fn omp_switch(h: &str, path: Option<&std::path::Path>, id: &str, label: &str) ->
 
 /// `POST /api/agents/{name}/model {model?, effort?}`: type the command line(s) and confirm.
 pub fn apply(a: &Agent, model: Option<&str>, effort: Option<&str>) -> Result<Value, (u16, String)> {
-    if matches!(a.state.as_str(), "working" | "asking") {
+    let working = a.state == "working";
+    if a.state == "asking" || (working && !mid_turn(&a.agent_type)) {
         return Err((409, format!("{} is {}; change the model when it is waiting", a.name, a.state)));
     }
-    if a.draft.as_ref().and_then(|d| d["text"].as_str()).is_some_and(|t| !t.trim().is_empty()) {
-        return Err((409, "the input box holds unsent text; send or clear it first".into()));
-    }
     let h = a.handle.clone().ok_or((409, "agent has no terminal".to_string()))?;
-    // the input box read now, not the last poll's draft: typed commands would join unsent text
-    let live = crate::term::input_screen(&h)
-        .map(|t| ("screen".to_string(), t))
-        .or_else(|_| crate::term::tail(&h))
-        .ok()
-        .and_then(|(src, tail)| crate::threads::composer_text(&a.agent_type, &src, &tail));
+    // the input box read now, not the last poll's draft (it may show a command sent since): typed
+    // commands would join unsent text
+    let read_box = || {
+        crate::term::input_screen(&h)
+            .map(|t| ("screen".to_string(), t))
+            .or_else(|_| crate::term::tail(&h))
+            .ok()
+            .and_then(|(src, tail)| crate::threads::composer_text(&a.agent_type, &src, &tail))
+    };
+    let mut live = read_box();
+    // a command sent just before (`/fast on`) leaves the box a moment later
+    for _ in 0..4 {
+        if live == Some(None) {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(250));
+        live = read_box();
+    }
     match live {
         Some(None) => {}
         Some(Some(_)) => return Err((409, "the input box holds unsent text; send or clear it first".into())),
@@ -414,9 +441,12 @@ pub fn apply(a: &Agent, model: Option<&str>, effort: Option<&str>) -> Result<Val
         // `/switch <id>` when this omp has it (exact, no picker); else the Alt+P picker
         let pid = crate::session::scan_procs().remove(&h).and_then(|v| v.into_iter().find(|p| p.kind == "omp")).map(|p| p.pid);
         how = match pid.filter(|p| omp_has_switch(*p)) {
+            // the picker path sends Esc when it fails to open, which would interrupt a running turn
+            None if working => return Err((409, format!("{} is working and its omp has no /switch; change the model when it is waiting", a.name))),
             Some(_) => match omp_switch_command(&h, path.as_deref(), m, &label) {
                 Ok(()) => "/switch",
                 Err((404, e)) => return Err((404, e)),
+                Err(e) if working => return Err(e),
                 Err(_) => omp_switch(&h, path.as_deref(), m, &label).map(|_| "Alt+P")?,
             },
             None => omp_switch(&h, path.as_deref(), m, &label).map(|_| "Alt+P")?,
@@ -426,14 +456,44 @@ pub fn apply(a: &Agent, model: Option<&str>, effort: Option<&str>) -> Result<Val
         }
     }
     let start = path.as_deref().and_then(|p| std::fs::metadata(p).ok()).map(|m| m.len()).unwrap_or(0);
+    let claude = a.agent_type == "claude";
+    let before = if claude { crate::term::screen(&h).unwrap_or_default() } else { vec![] };
+    // Claude Code shows each reply in one line the next command replaces: collect them
+    let mut seen = String::new();
+    let read = |seen: &mut String| {
+        let now = crate::term::screen(&h).unwrap_or_default();
+        if !claude {
+            return now.join("\n");
+        }
+        for l in now.iter().filter(|l| !before.contains(l)) {
+            seen.push_str(l);
+            seen.push('\n');
+        }
+        seen.clone()
+    };
     for l in &lines {
         crate::term::send_line(&h, l).map_err(|e| (502, e))?;
         std::thread::sleep(Duration::from_millis(600));
+        if claude && l.starts_with("/model ") {
+            for _ in 0..5 {
+                let now = crate::term::screen(&h).unwrap_or_default().join("\n");
+                if claude_switch_prompt(&now) {
+                    crate::term::send_keys(&h, &["Enter"]).map_err(|e| (502, e))?;
+                    std::thread::sleep(Duration::from_millis(600));
+                    break;
+                }
+                if now.contains("Set model to") {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(300));
+            }
+        }
+        read(&mut seen);
     }
     for _ in 0..16 {
         std::thread::sleep(Duration::from_millis(500));
         let appended = path.as_deref().map(|p| new_lines(p, start)).unwrap_or_default();
-        let screen = crate::term::screen(&h).map(|v| v.join("\n")).unwrap_or_default();
+        let screen = read(&mut seen);
         if confirmed(&a.agent_type, path.is_some(), &appended, &screen, model, effort) {
             let mut sent: Vec<String> = if model.is_some() && a.agent_type == "omp" { vec![how.into()] } else { vec![] };
             sent.extend(lines.iter().cloned());
@@ -447,6 +507,17 @@ pub fn apply(a: &Agent, model: Option<&str>, effort: Option<&str>) -> Result<Val
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn mid_turn_changes_are_limited_to_known_harnesses_and_commands() {
+        assert!(mid_turn_command("omp", "/fast on") && mid_turn_command("claude", " /fast off\n"));
+        assert!(!mid_turn_command("codex", "/fast on") && !mid_turn_command("omp", "/fast on and fix the bug") && !mid_turn_command("omp", "go on"));
+        // Claude Code 2.1.358 during a turn: the reply is on screen only
+        assert!(confirmed("claude", true, "", "   Set model to Opus 5.6 and saved as your default for new sessions", Some("opus"), None));
+        assert!(!confirmed("claude", true, "", "Set effort level to medium (saved", None, Some("high")));
+        assert!(claude_switch_prompt("  Switch model?\n  ❯ 1. Yes, switch to Opus 5.6\n    2. No, go back"));
+        assert!(!claude_switch_prompt("  Switch model?\n    1. Yes, switch to Opus 5.6\n  ❯ 2. No, go back"));
+    }
 
     fn opts() -> Vec<ModelOpt> {
         vec![
