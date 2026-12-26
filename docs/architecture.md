@@ -40,6 +40,14 @@ With `[remote] peers` ([configuration.md](configuration.md#agents-of-other-hosts
 
 Each loop round runs under `catch_unwind`; locks recover from poisoning; every external command has a deadline.
 
+## Live updates
+
+`GET /api/events` is a server-sent event stream: `hello`, then the whole state (`full`) or, with `?since=<version>`, only what changed after it, then a `patch` per change and `hb` after 4 s of silence. One hub per UI language builds the state once for every open page (on each snapshot and right after an action), diffs it field by field and keeps the last 400 patches for pages that come back. Nothing is built while no page listens; a device revoked on the desktop loses its stream. `web/sync.js` applies the patches, watches for silence and reconnects; if the stream cannot be opened, the page falls back to `GET /api/state`.
+
+`/api/state` carries the threads that are open or moved within a day. `GET /api/threads?limit=&before=` lists all of them, newest first.
+
+A dashboard message carries a `clientId`. The server records it (`sent.json`, two days) before typing and answers a repeat with the first result, so the browser can safely resend a message whose answer it never got; a send cut off by a crash is reported as unconfirmed, never typed again. `checkOnly: true` asks for the result without sending.
+
 ## Conversation view
 
 `GET /api/agents/{name}/transcript` parses the session file per harness into messages (user, assistant, tool, system, shell, error, side questions) with a cursor so the browser fetches only what is new. Without a session file the chat shows the terminal screen.

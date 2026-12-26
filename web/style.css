@@ -634,6 +634,8 @@ body[data-links="all"] #timeline .conn { display: none; }
 .m.user.pending { opacity: .6; }
 .m.user.pending:not(.stale)::after { content: "전송 중"; display: block; font-size: .72em; color: var(--muted); margin-top: 2px; }
 .m.user.pending.stale { opacity: 1; border: 1px dashed var(--info-warn); }
+.pend-st { flex-wrap: wrap; }
+.pend-st button { flex: none; white-space: nowrap; }
 .pend-st { display: flex; align-items: center; gap: 6px; margin-top: 4px; font-size: .78em; color: var(--info-warn); }
 .pend-st button { height: 22px; padding: 0 8px; font-size: inherit; }
 .m.md { position: relative; }

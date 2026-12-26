@@ -25,6 +25,7 @@ web-push = { version = "0.10", default-features = false }
 openssl = { version = "0.10", optional = true, features = ["vendored"] }
 chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
 tiny_http = "0.12"
+flate2 = "1"
 sha2 = "0.10"
 rusqlite = { version = "0.32", features = ["bundled", "backup", "functions"] }
 include_dir = "0.7"

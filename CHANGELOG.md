@@ -3,6 +3,11 @@
 ## Unreleased
 
 - Model, effort and fast mode can be changed while an omp or Claude Code agent is working: both harnesses apply the command at once without interrupting the turn, and the next model call uses it. adash used to refuse until the turn ended. The input box must still be empty, and Codex still waits for the end of the turn. Claude Code's "Switch model?" question (asked when the conversation is cached) is answered with yes, and its replies are also read from the screen.
+- The dashboard on a phone is fast and survives a bad connection:
+  - The server pushes changes over one stream (`GET /api/events`) instead of the browser asking for the whole state every 2 s. A page that comes back continues from the version it had. Responses and the UI files are gzipped, and `/api/state` carries only open agent-to-agent requests and those of the last day (`GET /api/threads?limit=&before=` pages through the rest, as the list does).
+  - Opening the dashboard shows the last board at once, also without a connection, then updates it. Phones start from a cached UI; a new version loads itself in the background.
+  - A silent connection is noticed after 10 s ("Slow connection") and replaced after 16 s; retries come at most 2 s apart, and turning the screen on or changing networks reconnects at once. Breaks under 3 s show no banner, and a dropped request no longer replaces an open chat or the timeline.
+  - A message sent without a connection waits in the chat ("Sent automatically once connected") and is sent when the link is back, for up to 10 minutes, also after a reload. It is typed into the agent once, however often the request is repeated.
 
 ## 0.8.0 — 2026-12-25
 

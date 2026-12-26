@@ -12,6 +12,13 @@ pub fn thread_needs_human(t: &Thread) -> bool {
     matches!(t.status.as_str(), "held_possible_draft" | "delivery_unconfirmed" | "escalated" | "failed") || (t.status == "answered" && t.from == "human")
 }
 
+/// Threads `/api/state` carries: open ones and those of the last day. Settled older ones are read
+/// from `/api/threads` when the list is opened (hundreds of them were sent with every update).
+pub fn thread_on_board(t: &Thread, now: i64) -> bool {
+    matches!(t.status.as_str(), "queued" | "held_possible_draft" | "relay_held" | "delivery_unconfirmed" | "escalated" | "failed")
+        || t.events.last().map_or(t.created_at, |e| e.at.max(t.created_at)) > now - 86_400_000
+}
+
 /// The one counting rule (top bar, mobile tab, page title, triage header):
 /// 내 차례 = 질문 + 미확인 답변 + 기타 대기. Snoozed agents count nowhere.
 /// - asking: open question (permission prompts count as other)
@@ -149,7 +156,8 @@ pub fn build(snap: &Snapshot, meta: &Meta, threads: &[Thread], tasks: &crate::ta
                 "impact": pm.impact, "leverage": pm.leverage, "cost": pm.cost,
                 "score": round(pm.score()), "deadline": pm.deadline, "note": pm.note,
                 "counts": {"working": p.working, "needsHuman": p.needs},
-                "humanWaitMin": round(p.wait),
+                // whole minutes: a changing fraction would resend every waiting project with each update
+                "humanWaitMin": p.wait.round(),
                 "progress": if p.prog.is_empty() { Value::Null } else { json!(round(p.prog.iter().sum::<f64>() / p.prog.len() as f64)) },
                 "bottleneck": max_wait > 0.0 && p.wait == max_wait,
                 "agents": p.agents,
@@ -201,6 +209,7 @@ pub fn build(snap: &Snapshot, meta: &Meta, threads: &[Thread], tasks: &crate::ta
     queue.sort_by(|a, b| asking(&b.2).cmp(&asking(&a.2)).then(b.0.partial_cmp(&a.0).unwrap()).then(a.1.cmp(&b.1)));
 
     let counts = counts(snap, threads);
+    let now = crate::util::now_ms();
     json!({
         "generatedAt": snap.at,
         "counts": counts,
@@ -208,7 +217,7 @@ pub fn build(snap: &Snapshot, meta: &Meta, threads: &[Thread], tasks: &crate::ta
         "agents": snap.agents,
         "projects": projects_json,
         "queue": queue.into_iter().map(|q| q.2).collect::<Vec<_>>(),
-        "threads": threads.iter().map(Thread::summary).collect::<Vec<_>>(),
+        "threads": threads.iter().filter(|t| thread_on_board(t, now)).map(Thread::summary).collect::<Vec<_>>(),
         "humanTasks": resolve_task_agents(snap, tasks),
         "humanTasksStatus": tasks.status,
     })
@@ -217,6 +226,22 @@ pub fn build(snap: &Snapshot, meta: &Meta, threads: &[Thread], tasks: &crate::ta
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn settled_threads_leave_the_board_after_a_day() {
+        let day = 86_400_000;
+        let t = |status: &str, last: i64| -> Thread {
+            serde_json::from_value(json!({"id": "T", "from": "A", "to": "B", "createdAt": 0, "status": status, "hops": 1,
+                "events": [{"at": last, "kind": "x", "detail": null}]}))
+            .unwrap()
+        };
+        let now = 10 * day;
+        assert!(!thread_on_board(&t("relayed", now - day - 1), now));
+        assert!(thread_on_board(&t("relayed", now - day + 1), now), "an old thread that moved today stays");
+        for open in ["queued", "held_possible_draft", "relay_held", "delivery_unconfirmed", "escalated", "failed"] {
+            assert!(thread_on_board(&t(open, 0), now), "{open} waits for someone, however old");
+        }
+    }
 
     #[test]
     fn counts_follow_the_one_rule() {

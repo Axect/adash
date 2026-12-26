@@ -12,7 +12,7 @@ use crate::util::{now_ms, Res};
 use crate::{state, term};
 use serde_json::{json, Value};
 use std::collections::HashMap;
-use std::io::Read;
+use std::io::{Read, Write};
 use std::sync::{Arc, LazyLock, Mutex};
 use std::time::Duration;
 use tiny_http::{Header, Method, Request, Response, Server};
@@ -1750,6 +1750,7 @@ fn tick(sh: &Shared, notifier: &mut Notifier) {
         ANSWER_JOBS.plock().retain(|_, v| matches!(v["state"].as_str(), Some("queued" | "running")) || v["startedAt"].as_i64().unwrap_or(0) > cutoff);
     }
     *sh.snap.plock() = snap;
+    nudge_pages();
 }
 
 /// Agents without a `lastMessage`: "정하실 것" from
@@ -2418,6 +2419,7 @@ fn refresh(sh: &Shared) {
         // between ticks
         attach_drafts(sh, &mut s);
         *sh.snap.plock() = s;
+        nudge_pages();
     }
 }
 
@@ -2988,13 +2990,99 @@ fn ctype(v: &str) -> Header {
     Header::from_bytes("Content-Type", v).unwrap()
 }
 
+fn takes_gzip(req: &Request) -> bool {
+    req.headers().iter().any(|h| {
+        h.field.equiv("Accept-Encoding")
+            && h.value.as_str().split(',').any(|e| {
+                let (name, q) = e.split_once(';').unwrap_or((e, ""));
+                name.trim() == "gzip" && !matches!(q.trim(), "q=0" | "q=0.0" | "q=0.00" | "q=0.000")
+            })
+    })
+}
+
+fn gzip(data: &[u8], level: u32) -> Vec<u8> {
+    let mut e = flate2::write::GzEncoder::new(Vec::with_capacity(data.len() / 4), flate2::Compression::new(level));
+    let _ = e.write_all(data);
+    e.finish().unwrap_or_default()
+}
+
+/// An embedded web file as served: its ETag and, for text, the gzipped bytes (made once).
+struct WebFile {
+    etag: String,
+    body: std::borrow::Cow<'static, [u8]>,
+    gz: Option<Vec<u8>>,
+}
+
+/// One hash over the whole UI: the service worker keeps one shell per build.
+fn web_build() -> &'static str {
+    static BUILD: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
+        use std::hash::Hasher;
+        fn walk(d: &include_dir::Dir, h: &mut impl Hasher) {
+            for f in d.files() {
+                h.write(f.path().to_string_lossy().as_bytes());
+                h.write(f.contents());
+            }
+            d.dirs().for_each(|d| walk(d, h));
+        }
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        walk(&WEB, &mut h);
+        format!("{:016x}", h.finish())
+    });
+    &BUILD
+}
+
+fn web_file(path: &str) -> Option<Arc<WebFile>> {
+    static FILES: std::sync::LazyLock<Mutex<HashMap<String, Arc<WebFile>>>> = std::sync::LazyLock::new(Default::default);
+    if let Some(f) = FILES.plock().get(path) {
+        return Some(f.clone());
+    }
+    let raw = WEB.get_file(path)?.contents();
+    let body: std::borrow::Cow<'static, [u8]> =
+        if path == "sw.js" { String::from_utf8_lossy(raw).replace("__BUILD__", web_build()).into_bytes().into() } else { raw.into() };
+    let etag = {
+        use std::hash::{Hash, Hasher};
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        body.hash(&mut h);
+        format!("\"{:016x}\"", h.finish())
+    };
+    let text = [".js", ".css", ".html", ".svg", ".json", ".webmanifest"].iter().any(|e| path.ends_with(e));
+    let gz = (text && body.len() > 1024).then(|| gzip(&body, 6));
+    let f = Arc::new(WebFile { etag, body, gz });
+    FILES.plock().insert(path.to_string(), f.clone());
+    Some(f)
+}
+
+/// `/api/state` as the browser gets it (for the event stream).
+fn board_state(en: bool) -> Option<Value> {
+    let (_, mut v) = api(SHARED.get()?, &Method::Get, &["api", "state"], "", "").ok()?;
+    if en {
+        crate::i18n::english(&["api", "state"], &mut v);
+    }
+    Some(v)
+}
+
+/// Event-stream hubs: Korean and English boards.
+static HUBS: std::sync::LazyLock<[Arc<crate::stream::Hub>; 2]> = std::sync::LazyLock::new(|| {
+    let run = format!("{:x}-{:x}", now_ms(), std::process::id());
+    [false, true].map(|en| crate::stream::Hub::new(format!("{run}-{}", if en { "en" } else { "ko" }), Box::new(move || board_state(en))))
+});
+
+/// Something on the board changed: open pages hear of it now instead of with the next round.
+fn nudge_pages() {
+    HUBS.iter().for_each(|h| h.nudge());
+}
+
 fn reply_json(req: Request, code: u16, v: &Value) {
-    let _ = req.respond(
-        Response::from_string(v.to_string())
-            .with_status_code(code)
-            .with_header(ctype("application/json; charset=utf-8"))
-            .with_header(Header::from_bytes("Cache-Control", "no-store").unwrap()),
-    );
+    let body = v.to_string();
+    let gz = body.len() > 1024 && takes_gzip(&req);
+    let mut r = Response::from_data(if gz { gzip(body.as_bytes(), 4) } else { body.into_bytes() })
+        .with_status_code(code)
+        .with_header(ctype("application/json; charset=utf-8"))
+        .with_header(Header::from_bytes("Cache-Control", "no-store").unwrap());
+    if gz {
+        r = r.with_header(Header::from_bytes("Content-Encoding", "gzip").unwrap());
+    }
+    let _ = req.respond(r);
 }
 
 fn handle(sh: &Shared, mut req: Request) {
@@ -3470,16 +3558,11 @@ fn handle(sh: &Shared, mut req: Request) {
         }
         (Method::Get, [first, ..]) if *first != "api" => {
             let path = if url.trim_matches('/').is_empty() { "index.html".to_string() } else { segs.join("/") };
-            match WEB.get_file(&path) {
+            match web_file(&path) {
                 Some(f) => {
                     // revalidate every time: a new build's CSS/JS must replace the cached copy
                     // (ETag = content hash; unchanged files answer 304)
-                    let etag = {
-                        use std::hash::{Hash, Hasher};
-                        let mut h = std::collections::hash_map::DefaultHasher::new();
-                        f.contents().hash(&mut h);
-                        format!("\"{:016x}\"", h.finish())
-                    };
+                    let etag = &f.etag;
                     if hdr("If-None-Match").is_some_and(|v| v.split(',').any(|t| t.trim() == etag)) {
                         let r = Response::from_data(Vec::new())
                             .with_status_code(304)
@@ -3489,7 +3572,8 @@ fn handle(sh: &Shared, mut req: Request) {
                         return;
                     }
                     // defence in depth: scripts only from here, no plugins, no framing, no sniffing
-                    let r = Response::from_data(f.contents())
+                    let gz = f.gz.as_ref().filter(|_| takes_gzip(&req));
+                    let mut r = Response::from_data(gz.map_or(&f.body[..], |g| &g[..]))
                         .with_header(Header::from_bytes("ETag", etag.as_bytes()).unwrap())
                         .with_header(Header::from_bytes("Cache-Control", "no-cache").unwrap())
                         .with_header(ctype(mime_for(&path).unwrap_or("application/octet-stream")))
@@ -3498,6 +3582,12 @@ fn handle(sh: &Shared, mut req: Request) {
                             Header::from_bytes("Content-Security-Policy", "script-src 'self'; object-src 'none'; frame-ancestors 'none'; base-uri 'self'")
                                 .unwrap(),
                         );
+                    if f.gz.is_some() {
+                        r = r.with_header(Header::from_bytes("Vary", "Accept-Encoding").unwrap());
+                    }
+                    if gz.is_some() {
+                        r = r.with_header(Header::from_bytes("Content-Encoding", "gzip").unwrap());
+                    }
                     let _ = req.respond(r);
                 }
                 None => reply_json(req, 404, &json!({"error": format!("no file /{path}")})),
@@ -3507,10 +3597,29 @@ fn handle(sh: &Shared, mut req: Request) {
         (_, ["api", "agents", _, "open"]) if device.is_some() => {
             reply_json(req, 403, &json!({"error": "files open on the desktop only; view it in the dashboard"}));
         }
+        (Method::Get, ["api", "events"]) => {
+            let en = query.split('&').any(|kv| kv == "lang=en");
+            note_ui_lang(&crate::util::state_dir(), &UI_EN, en);
+            let since = query.split('&').find_map(|kv| kv.strip_prefix("since=")).map(percent_decode);
+            let gz = takes_gzip(&req);
+            // a revoked phone stops hearing the board, not only asking for it
+            let allowed = || device.as_ref().is_none_or(|id| sh.devices.plock().devices.iter().any(|d| d.id == *id && d.approved && !d.revoked));
+            crate::stream::serve(&HUBS[en as usize], req.into_writer(), gz, since.as_deref(), allowed);
+        }
         _ => {
-            let r = api(sh, &method, &segs, &body, &query);
-            if r.as_ref().is_ok_and(|(c, _)| *c < 400) {
+            // a message with the browser's id is typed once, however often the request is repeated
+            let msg = matches!((&method, segs.as_slice()), (Method::Post, ["api", "agents", _, "send"] | ["api", "remote", _, _, "send"])).then(jbody);
+            let id = msg.as_ref().and_then(|j| j["clientId"].as_str()).filter(|i| crate::sent::valid(i));
+            let run = || api(sh, &method, &segs, &body, &query);
+            let (r, repeat) = match id {
+                Some(id) => crate::sent::once(id, msg.as_ref().is_some_and(|j| j["checkOnly"] == true), run),
+                None => (run(), false),
+            };
+            if !repeat && r.as_ref().is_ok_and(|(c, _)| *c < 400) {
                 log_action(sh, &method, &segs, &body);
+            }
+            if method != Method::Get {
+                nudge_pages();
             }
             // ?lang=en: English for the labels the server writes (agent message bodies stay as written)
             let en = query.split('&').any(|kv| kv == "lang=en");
@@ -4625,7 +4734,12 @@ fn api(sh: &Shared, method: &Method, segs: &[&str], body: &str, query: &str) -> 
             let _w = sh.write.plock();
             op_deliver_anyway(id).map(|v| (200, v)).map_err(bad)
         }
-        (Method::Get, ["api", "threads"]) => Ok((200, json!(threads::load_all().iter().map(threads::Thread::summary).collect::<Vec<_>>()))),
+        // newest first; `?limit=` with `?before=<createdAt>` reads it page by page
+        (Method::Get, ["api", "threads"]) => {
+            let limit = q("limit").and_then(|l| l.parse().ok()).unwrap_or(usize::MAX);
+            let before = q("before").and_then(|b| b.parse().ok()).unwrap_or(i64::MAX);
+            Ok((200, json!(threads::load_all().iter().filter(|t| t.created_at < before).take(limit).map(threads::Thread::summary).collect::<Vec<_>>())))
+        }
         (Method::Get, ["api", "meta"]) => Ok((200, json!(Meta::load()))),
         (Method::Put, ["api", "meta"]) => {
             let m: Meta = serde_json::from_value(j).map_err(|e| (400, format!("bad meta: {e}")))?;

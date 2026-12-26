@@ -609,7 +609,14 @@
     if (!r) return null;
     return REMOTE_OPS.has(m[2] || "") ? `/api/remote/${enc(r.host)}/${enc(r.handle)}/${m[2]}${m[3] || ""}` : false;
   }
-  async function api(method, path, body, { quiet = false } = {}) {
+  // No answer at all (link down, timeout, the proxy without adash behind it), as opposed to an answer from adash.
+  const netFail = (e) => !e.status || ([502, 503, 504].includes(e.status) && !e.data);
+  // A dead link can leave a request open for minutes: reads give up after `timeout` ms.
+  async function fetchT(path, opt, timeout) {
+    try { return await fetch(path, timeout ? { ...opt, signal: AbortSignal.timeout(timeout) } : opt); }
+    catch (e) { throw e.name === "TimeoutError" ? new Error(L2("응답이 없습니다", "no response")) : e; }
+  }
+  async function api(method, path, body, { quiet = false, timeout = method === "GET" ? 45000 : 0 } = {}) {
     const rp = remoteApiPath(path);
     if (rp === false) {
       const msg = L2("다른 호스트의 에이전트에서는 쓸 수 없습니다", "not available for agents on another host");
@@ -621,7 +628,7 @@
     // The server rejects state-changing requests without X-Adash (CSRF guard).
     const opt = { method, headers: method === "GET" ? {} : { "X-Adash": "1" } };
     if (body !== undefined) { opt.headers["Content-Type"] = "application/json"; opt.body = JSON.stringify(body); }
-    const r = await fetch(path, opt);
+    const r = await fetchT(path, opt, timeout);
     let j = null; try { j = await r.json(); } catch { /* empty body */ }
     if (!r.ok) {
       if (r.status === 403 && j?.error === "device_pending") showPairing(j);
@@ -644,7 +651,20 @@
     if (fxShift == null) fxShift = Date.now() - (await (await fetch("fixture.json")).json()).generatedAt;
     return fxMove(await (await fetch(url)).json());
   }
-  async function refresh() {
+  // While the event stream is live the server sends every change by itself; asking for the whole state is the
+  // fallback (`force`) and never overlaps itself: a call during a running one runs once more after it.
+  let refreshing = null, refreshAgain = false;
+  function refresh(force = false) {
+    if (!FIXTURE && !force && sync?.live()) return Promise.resolve();
+    if (refreshing) { refreshAgain = true; return refreshing; }
+    return (refreshing = refreshNow().finally(() => { refreshing = null; if (refreshAgain) { refreshAgain = false; refresh(force); } }));
+  }
+  function receive(js) {
+    // server notices (a new agent in an archived / hidden project …): each one toasts once
+    for (const n of js.notices || []) if (n.at > (receive.noticeAt ??= Date.now() - 60000)) { receive.noticeAt = n.at; toast(window.ADASH_LANG === "en" ? n.textEn || n.text : n.text, 6000); }
+    setState(js);
+  }
+  async function refreshNow() {
     try {
       if (FIXTURE) {
         if (!fixtureData) {
@@ -666,14 +686,12 @@
         // Demo only: flip an agent between working and done+unread to see the working → my-turn landing.
         window.__adashDemo ||= { flip: (name) => { const a = fixtureData.agents.find((x) => x.name === name); if (!a) return; const w = a.state === "working"; Object.assign(a, w ? { state: "done", needsHuman: true, unread: true, tool: null } : { state: "working", needsHuman: false, unread: false, tool: "bash" }); a.stateSince = now(); refresh(); } };
       } else {
-        const r = await fetch("/api/state");
-        if (r.status === 403) { const j = await r.json().catch(() => null); if (j?.error === "device_pending") return showPairing(j); }
+        const r = await fetchT("/api/state", {}, 20000);
+        if (r.status === 403) { forgetBoard(); const j = await r.json().catch(() => null); if (j?.error === "device_pending") return showPairing(j); }
         if (!r.ok) throw new Error(`HTTP ${r.status}`);
         hidePairing();
         const js = await r.json();
-        // server notices (a new agent in an archived / hidden project …): each one toasts once
-        for (const n of js.notices || []) if (n.at > (refresh.noticeAt ??= Date.now() - 60000)) { refresh.noticeAt = n.at; toast(window.ADASH_LANG === "en" ? n.textEn || n.text : n.text, 6000); }
-        setState(js);
+        if (!sync?.live()) receive(js); // the stream caught up meanwhile: its state is newer
       }
     } catch (e) { $("#status").textContent = `연결 실패: ${e.message}`; connLost(e); }
   }
@@ -718,14 +736,14 @@
   }
   // Restart-when-idle reservations (agent names); see the outdated section below.
   const odPending = new Set();
-  function setState(s) {
+  function setState(s, savedAt = 0) {
     themeVersionSeen(s?.themeVersion);
     state = scopeState(s);
     setRemote(s?.remote);
     // the server's restart-when-idle list is authoritative: a restarted or cancelled agent drops its ↻ at once
     if (Array.isArray(state?.restartPending)) { odPending.clear(); state.restartPending.forEach((n) => odPending.add(n)); }
-    $("#status").textContent = `갱신 ${new Date(FIXTURE ? s.generatedAt : Date.now()).toLocaleTimeString("ko-KR")}`;
-    connOk();
+    $("#status").textContent = `갱신 ${new Date(FIXTURE ? s.generatedAt : savedAt || Date.now()).toLocaleTimeString("ko-KR")}`;
+    if (savedAt) connLastOk = savedAt; else connOk();
     if (!$("#dlg").open) render();
     highlightLaunched();
   }
@@ -755,9 +773,11 @@
     el.innerHTML = down.map((p) => `<span class="bb-icon" aria-hidden="true">◇</span><b>${peerDown(p)}</b><span>${p.at ? L2(`마지막 목록 ${hhmm(p.at)} · 에이전트 ${p.agents}개를 흐리게 표시`, `last list ${hhmm(p.at)} · ${p.agents} agent${p.agents === 1 ? "" : "s"} shown greyed`) : L2("아직 목록을 받지 못함", "no list received yet")}${p.error ? ` (${esc(p.error)})` : ""}</span>`).join(`<span class="sep"></span>`);
   }
   function startUpdates() {
-    refresh().then(() => { refreshHistory(); refreshCapacity(false); });
-    setInterval(() => refreshCapacity(false), 60000);
-    setInterval(refreshHistory, 15000);
+    if (FIXTURE) refresh().then(() => { refreshHistory(); refreshCapacity(false); });
+    // nobody looks, or nothing would answer: no request (coming back asks at once, see startSync)
+    const idle = () => !FIXTURE && (document.hidden || connDownSince != null);
+    setInterval(() => { if (!idle()) refreshCapacity(false); }, 60000);
+    setInterval(() => { if (!idle()) refreshHistory(); }, 15000);
     // One resize path: a burst of resize events redraws once, 60 ms after the last one, and only
     // when the viewport size really changed (lanes, Now column and summary are refitted by render).
     let rsT = 0, rsW = innerWidth, rsH = innerHeight;
@@ -769,18 +789,95 @@
         if (state) render();
       }, 60);
     });
-    setInterval(() => { if (ov.open && ov.name) { pollTranscript(); } }, 2000);
+    setInterval(() => { if (ov.open && ov.name && !idle()) { pollTranscript(); } }, 2000);
     setInterval(tickCountdowns, 1000);
     setInterval(renderWorkLine, 1000);
-    if (FIXTURE) return;
-    let poll = null;
-    const startPoll = () => { if (!poll) poll = setInterval(refresh, 2000); };
-    if (!window.EventSource) return startPoll();
-    let es, got = false;
-    try { es = new EventSource("/api/events"); } catch { return startPoll(); }
-    es.addEventListener("state", (ev) => { got = true; try { setState(JSON.parse(ev.data)); } catch { /* ignore */ } });
-    es.onerror = () => { es.close(); startPoll(); };
-    setTimeout(() => { if (!got) { es.close(); startPoll(); } }, 5000);
+    if (!FIXTURE) startSync();
+  }
+  // A page left open for long asks for a new build when it is looked at again (at most hourly).
+  let swReg = null, swAt = Date.now();
+  function updateShell() { if (swReg && Date.now() - swAt > 3600000) { swAt = Date.now(); swReg.update().catch(() => null); } }
+  // ---------- live link (web/sync.js): the last board is drawn at once, then the stream brings what changed ----------
+  let sync = null;
+  const BOARD_KEY = `adash.board.${window.ADASH_LANG || "ko"}`;
+  function saveBoard() {
+    const s = sync?.saved();
+    if (!s || !connLastOk || s.id === saveBoard.id) return;
+    try { localStorage.setItem(BOARD_KEY, JSON.stringify({ ...s, at: connLastOk })); saveBoard.id = s.id; } catch { localStorage.removeItem(BOARD_KEY); } // storage full
+  }
+  // Access refused (device revoked or not approved yet): nothing of the board stays on it.
+  function forgetBoard() { sync?.forget(); for (const l of ["ko", "en"]) localStorage.removeItem(`adash.board.${l}`); }
+  function startSync() {
+    let saved = null, side = 0;
+    try { saved = JSON.parse(localStorage.getItem(BOARD_KEY)); } catch { /* unreadable: start empty */ }
+    sync = window.AdashSync.create({
+      mobile: isMobile,
+      // rendering writes into what it gets; the stream's own copy must stay as the server sent it
+      onState: (s) => receive(structuredClone(s)),
+      onFail: () => refresh(true),
+      onStatus: (st) => {
+        linkSlow = st === "slow";
+        if (st === "live") {
+          connOk();
+          if (Date.now() - side > 5000) { side = Date.now(); refreshHistory(); refreshCapacity(false); if (ov.open && ov.name) pollTranscript(); }
+          flushOutbox();
+        } else if (st !== "slow" && st !== "paused") connDownSince ??= Date.now();
+        renderConnBanner();
+      },
+    });
+    if (saved?.state && saved.id) {
+      try { setState(structuredClone(saved.state), saved.at); } catch { saved = null; }
+    }
+    sync.start(saved);
+    setInterval(sync.tick, 1000);
+    setInterval(saveBoard, 60000);
+    setInterval(() => { if (connDownSince == null) flushOutbox(); }, 5000);
+    document.addEventListener("visibilitychange", () => { sync.hidden(document.hidden); if (document.hidden) saveBoard(); else { sync.wake(); updateShell(); } });
+    window.addEventListener("pagehide", saveBoard);
+    window.addEventListener("pageshow", (e) => { if (e.persisted) sync.wake(true); });
+    window.addEventListener("online", () => sync.wake(true));
+    // Wi-Fi ↔ mobile data ("change" also fires for speed estimates: only a new kind of link counts)
+    let kind = navigator.connection?.type;
+    navigator.connection?.addEventListener?.("change", () => { const k = navigator.connection.type; if (k !== kind) { kind = k; if (k !== "none") sync.wake(true); } });
+  }
+
+  // ---------- outbox: a message whose request got no answer waits here (also over a reload) and is sent again with
+  // the same id once the link is back; the server types each id once and answers repeats with the first result ----------
+  const OUTBOX_KEY = "adash.outbox", OUTBOX_MS = 10 * 60000;
+  const outbox = () => { try { return JSON.parse(localStorage.getItem(OUTBOX_KEY)) || []; } catch { return []; } };
+  const agentKey = (a) => a?.remoteKey || a?.identity || null;
+  function putOutbox(list) { localStorage.setItem(OUTBOX_KEY, JSON.stringify(list)); renderConnBanner(); if (ov.open && ov.name) renderChat(); }
+  const editOutbox = (id, ch) => putOutbox(ch ? outbox().map((x) => (x.id === id ? { ...x, ...ch } : x)) : outbox().filter((x) => x.id !== id));
+  function queueSend(name, body) {
+    const { clientId, ...rest } = body;
+    putOutbox([...outbox(), { id: clientId, name, key: agentKey(agentBy(name)), body: rest, at: Date.now() }]);
+  }
+  async function flushOutbox() {
+    if (flushOutbox.busy || FIXTURE) return;
+    flushOutbox.busy = true;
+    try {
+      for (let it; (it = outbox().find((x) => !x.fail));) {
+        // Too late, or another session under that name: only ask whether the first try arrived.
+        const moved = agentKey(agentBy(it.name)) !== it.key, check = moved || Date.now() - it.at > OUTBOX_MS;
+        let r;
+        try { r = await api("POST", `/api/agents/${enc(it.name)}/send`, { ...it.body, clientId: it.id, ...(check ? { checkOnly: true } : {}) }, { quiet: true, timeout: 100000 }); }
+        catch (e) {
+          if (netFail(e)) return; // still no link: next time
+          failSend(it, { fail: e.message });
+          continue;
+        }
+        if (r?.delivered || r?.queued) { editOutbox(it.id, null); toast(L2(`${it.name} · 연결되어 보냈습니다`, `${it.name} · back online, message delivered`), 3000); if (ov.open && ov.name === it.name) pollTranscript(); }
+        else if (r?.held === "not_sent") failSend(it, { fail: moved ? L2("에이전트가 끝났거나 바뀌어 보내지 않았습니다", "The agent ended or changed; not sent") : L2("10분 넘게 연결되지 않아 보내지 않았습니다", "No connection for over 10 minutes; not sent") });
+        else { const why = HELD_KO[/draft/.test(r?.held || "") ? "draft" : r?.held] || r?.reason || r?.held || "?"; failSend(it, { fail: L2(`전달 보류: ${why}`, `Held: ${t(why)}`), held: true }); }
+      }
+    } finally { flushOutbox.busy = false; }
+  }
+  function failSend(it, ch) { editOutbox(it.id, ch); toast(`${it.name} · ${ch.fail}`, 8000); }
+  function outboxHtml(it) {
+    const n = (it.body.images?.length || 0) + (it.body.files?.length || 0);
+    const btn = (act, label) => `<button type="button" data-act="${act}" data-id="${esc(it.id)}">${label}</button>`;
+    const st = it.fail ? `${esc(it.fail)} ${btn("outbox-resend", L2("다시 보내기", "Send again"))}${it.held ? ` ${btn("outbox-force", L2("그래도 보내기", "Send anyway"))}` : ""}` : esc(L2("연결되면 자동으로 보냅니다", "Sent automatically once connected"));
+    return `<div class="m user pending stale md">${it.body.text.trim() ? md(it.body.text, it.name) : ""}${n ? `<div class="muted small">${esc(L2(`첨부 ${n}개`, `${n} attachment${n > 1 ? "s" : ""}`))}</div>` : ""}<div class="pend-st" data-no-i18n>${st} ${btn("outbox-drop", L2("지우기", "Dismiss"))}</div></div>`;
   }
 
   // ---------- history (swimlanes) ----------
@@ -794,7 +891,7 @@
         history = scopeHistory(fixtureHistory(hours));
       } else history = scopeHistory(await api("GET", `/api/history?hours=${hours}`, undefined, { quiet: true }));
       historyErr = null;
-    } catch (e) { history = null; historyErr = e.message; }
+    } catch (e) { if (!(netFail(e) && history)) { history = null; historyErr = e.message; } } // no answer: the last timeline stays
     if (state && !$("#dlg").open) render();
   }
   // Fixture stand-in for GET /api/history: clip the 72 h fixture to the window and derive project totals.
@@ -1066,17 +1163,26 @@
   let backendDownSince = null;
   // adash server unreachable (/api/state failed): separate from the tmux banner; always says when the last good
   // state arrived and that the board is no longer updating.
-  let connLastOk = null, connDownSince = null;
-  function connOk() { connLastOk = Date.now(); if (connDownSince != null) { connDownSince = null; renderConnBanner(); } }
+  let connLastOk = null, connDownSince = null, linkSlow = false;
+  function connOk() { connLastOk = Date.now(); connErr = ""; if (connDownSince != null) { connDownSince = null; renderConnBanner(); } }
   function connLost(e) { connDownSince ??= Date.now(); connErr = e?.message || ""; renderConnBanner(); }
   let connErr = "";
   function renderConnBanner() {
     const el = $("#conn-banner");
     if (!el) return;
-    el.hidden = connDownSince == null;
-    if (connDownSince == null) return;
+    // a link that returns within 3 s (screen on, Wi-Fi ↔ mobile data) is not worth a banner
+    const wait = connDownSince == null ? 0 : connDownSince + 3000 - Date.now();
+    clearTimeout(renderConnBanner.t);
+    if (wait > 0) renderConnBanner.t = setTimeout(renderConnBanner, wait);
+    el.hidden = !linkSlow && (connDownSince == null || wait > 0);
+    if (el.hidden) return;
+    if (connDownSince == null) {
+      el.innerHTML = `<span class="bb-icon" aria-hidden="true">◇</span><b>${L2("연결이 느립니다", "Slow connection")}</b><span>${L2("서버 신호를 기다리는 중", "Waiting for the server")}</span>`;
+      return;
+    }
+    const queued = outbox().filter((x) => !x.fail).length;
     const last = connLastOk ? new Date(connLastOk).toLocaleTimeString("ko-KR") : null;
-    el.innerHTML = `<span class="bb-icon" aria-hidden="true">◆</span><b>adash 서버에 연결할 수 없습니다</b><span>${last ? `마지막 수신 ${last} · 마지막으로 받은 상태를 표시하고 있으며 현재 갱신되지 않습니다` : "아직 상태를 받지 못했습니다. adash 서버 연결을 확인하세요"}${connErr ? ` (${esc(connErr)})` : ""}</span><span class="spacer"></span><button type="button" data-act="recheck">다시 연결</button>`;
+    el.innerHTML = `<span class="bb-icon" aria-hidden="true">◆</span><b>adash 서버에 연결할 수 없습니다</b><span>${last ? `마지막 수신 ${last} · 마지막으로 받은 상태를 표시하고 있으며 현재 갱신되지 않습니다` : "아직 상태를 받지 못했습니다. adash 서버 연결을 확인하세요"}${connErr ? ` (${esc(connErr)})` : ""}${queued ? L2(` · 연결되면 보낼 메시지 ${queued}개`, ` · ${queued} message${queued > 1 ? "s" : ""} waiting to be sent`) : ""}</span><span class="spacer"></span><button type="button" data-act="recheck">다시 연결</button>`;
   }
   setInterval(() => { if (connDownSince != null) renderConnBanner(); }, 15000);
   function renderBackendBanner() {
@@ -3738,7 +3844,7 @@
     ov.polling = true;
     try {
       const after = ov.tx && ov.tx.source !== "terminal" && ov.tx.cursor ? `&after=${enc(ov.tx.cursor)}` : "";
-      const r = await api("GET", `/api/agents/${enc(name)}/transcript?limit=200${after}`, undefined, { quiet: true });
+      const r = await api("GET", `/api/agents/${enc(name)}/transcript?limit=200${after}`, undefined, { quiet: true, timeout: 20000 });
       if (name !== ov.name) return;
       // replace:true (e.g. a btw inserted mid-conversation) = the full list again; otherwise append new ids and
       // refresh ones the server re-sent (btw status pending → answered, streaming answers).
@@ -3751,7 +3857,7 @@
       }
       ov.tx.unavailable = false;
     } catch (e) {
-      if (name !== ov.name) return;
+      if (name !== ov.name || (netFail(e) && ov.tx && !ov.tx.unavailable)) return; // a dropped request: the conversation stays
       // Backend without the transcript endpoint: fall back to the last message from /api/state.
       const a = agentBy(name);
       ov.tx = { source: null, mappingConfidence: null, unavailable: e.message, cursor: null, messages: a?.lastMessage ? [{ id: "last", role: "assistant", text: a.lastMessage, ts: a.stateSince, tool: null }] : [] };
@@ -4852,6 +4958,7 @@ html = `<dl class="kv"><dt>제목</dt><dd>${esc(a.title || "-")}</dd>
       else if (/^\s*<system-reminder\b/.test(m.text || "")) blocks.push([`${m.id}:${ov.openGroups.has(m.id)}`, reminderRow(m)]);
       else blocks.push([m.id, `<div class="m system${tx?.source === "terminal" ? " term" : ""}" title="${esc(tsTitle(m.ts))}">${esc(m.text)}</div>`]);
     }
+    outbox().filter((x) => x.name === ov.name).forEach((x) => blocks.push([`o:${x.id}:${x.fail || ""}`, outboxHtml(x)]));
     (ov.cmdRuns || []).filter((c) => c.at > Date.now() - 10 * 60_000).forEach((c, i) => blocks.push([`c:${i}:${c.at}`, `<div class="m system cmd-run"><code>${esc(c.cmd)}</code> ${esc(L2("실행", "ran"))}${c.out.length ? ` · ${esc(c.out.join(" · "))}` : ""}</div>`]));
     ov.pending.forEach((p, i) => blocks.push([`p:${i}:${p.stale ? 1 : 0}`, `<div class="m user pending md${p.stale ? " stale" : ""}">${p.text.trim() ? md(p.text, ov.name) : ""}${thumbs(p.urls.map((u, k) => [u, p.images[k]]))}${fileChips(p.files || [], p.sizes, false)}${p.stale ? `<div class="pend-st">${L2("전달 안 됨 · 30초 동안 세션 기록에 없음", "Not delivered · not in the session record after 30 s")} <button type="button" data-act="pending-resend" data-i="${i}">${L2("다시 보내기", "Send again")}</button> <button type="button" data-act="pending-drop" data-i="${i}">${L2("지우기", "Dismiss")}</button></div>` : ""}</div>`]));
     // Empty conversation (no messages yet, or a new session whose session file does not exist yet, source
@@ -5254,8 +5361,24 @@ html = `<dl class="kv"><dt>제목</dt><dd>${esc(a.title || "-")}</dd>
     // the agent may record the message before this request returns (a slow reply, a restart of
     // adash): the bubble matches messages from just before the click on
     const clickAt = Date.now();
-    try { r = await api("POST", `/api/agents/${enc(name)}/send`, sendBody); }
-    catch (e) { $("#send-result").textContent = `실패: ${e.message}`; return; }
+    sendBody.clientId = crypto.randomUUID();
+    // No link, or earlier messages to this agent still wait for it: this one goes after them.
+    let queue = !FIXTURE && (connDownSince != null || outbox().some((x) => x.name === name && !x.fail));
+    if (!queue) {
+      try { r = await api("POST", `/api/agents/${enc(name)}/send`, sendBody, { timeout: 45000 }); }
+      catch (e) {
+        if (!netFail(e) || dismissDialog) { if (name === ov.name) $("#send-result").textContent = `실패: ${e.message}`; return; }
+        queue = true;
+      }
+    }
+    if (queue) {
+      ready.forEach((a) => a.url && URL.revokeObjectURL(a.url));
+      if (name === ov.name) { if (ta.value.replace(/\s+$/, "") === text) ta.value = ""; $("#send-result").textContent = ""; ov.atts = ov.atts.filter((a) => !ready.includes(a)); renderAtts(); }
+      composerTextBy.delete(name); recallReset();
+      queueSend(name, sendBody);
+      if (connDownSince == null) flushOutbox();
+      return;
+    }
     if (name !== ov.name) return;
     if (r?.warning === "network_down") toast(`${name} · 보냈지만 제공자에 접속할 수 없는 상태입니다`, 4000);
     if (r && r.delivered) {
@@ -5304,8 +5427,22 @@ html = `<dl class="kv"><dt>제목</dt><dd>${esc(a.title || "-")}</dd>
     openChat(next, "info");
   }
 
+  // The board carries open threads and those of the last day; the rest is read page by page when this list is open.
+  const oldThreads = { list: [], more: true, busy: false, err: null };
+  async function loadThreads(retry = false) {
+    if (FIXTURE || oldThreads.busy || !oldThreads.more || (oldThreads.err && !retry)) return;
+    oldThreads.busy = true; oldThreads.err = null;
+    try {
+      const last = oldThreads.list[oldThreads.list.length - 1], N = 100;
+      const r = await api("GET", `/api/threads?limit=${N}${last ? `&before=${last.createdAt}` : ""}`, undefined, { quiet: true });
+      oldThreads.list.push(...r); oldThreads.more = r.length === N;
+    } catch (e) { oldThreads.err = e.message; }
+    oldThreads.busy = false;
+    if (ov.open && ov.tab === "threads") renderThreads();
+  }
   function renderThreads() {
-    const ts = state.threads || [];
+    if (ov.tab === "threads" && !oldThreads.list.length) loadThreads();
+    const ts = [...new Map([...oldThreads.list, ...(state.threads || [])].map((t) => [t.id, t])).values()].sort((a, b) => b.createdAt - a.createdAt);
     const runs = magiRuns().filter((r) => r.phase !== "cancelled");
     const runsHtml = runs.length ? `<div class="mg-sec-runs"><div class="muted small">magi 요청 ${runs.length}</div>${runs.map((r) => magiRunHtml(r, true)).join("")}</div>` : "";
     H("#threads").innerHTML = runsHtml + (ts.length ? `<table><thead><tr><th>상태</th><th>보낸→받는</th><th>요청 / 답변</th></tr></thead><tbody>` +
@@ -5314,7 +5451,9 @@ html = `<dl class="kv"><dt>제목</dt><dd>${esc(a.title || "-")}</dd>
         ${t.status === "held_possible_draft" ? `<button class="primary" data-act="deliver" data-id="${esc(t.id)}">그래도 전송</button>` : t.status === "relay_held" ? `<button class="primary" data-act="relay-force" data-id="${esc(t.id)}" data-to="${esc(t.to)}">초안과 함께 전달</button>` : ""}</td>
         <td>${esc(t.from || "사람")} → ${esc(t.to)}<div class="muted small">${t.createdAt ? new Date(t.createdAt).toLocaleString("ko-KR") : ""}</div></td>
         <td>${esc(t.request)}${t.replyPreview ? `<div class="muted">↳ ${esc(t.replyPreview)}</div>` : ""}<div><code class="path">${esc(t.dir)}</code></div></td></tr>`).join("") +
-      `</tbody></table>` : `<p class="muted">스레드 없음</p>`);
+      `</tbody></table>` : oldThreads.busy ? `<p class="muted">불러오는 중…</p>` : `<p class="muted">스레드 없음</p>`) +
+      (oldThreads.err ? `<p class="muted small">${esc(L2("이전 요청을 불러오지 못했습니다", "Could not load earlier requests"))}: ${esc(oldThreads.err)} <button type="button" data-act="threads-more">${L2("다시 시도", "Retry")}</button></p>`
+        : !FIXTURE && oldThreads.list.length && oldThreads.more ? `<p><button type="button" data-act="threads-more">${L2("이전 요청 더 보기", "Show earlier requests")}</button></p>` : "");
   }
 
   // A task's linked agent: one on this host opens its chat (live name and state); a gone one shows its
@@ -5632,7 +5771,14 @@ html = `<dl class="kv"><dt>제목</dt><dd>${esc(a.title || "-")}</dd>
     else if (a === "view") setView(b.dataset.v);
     else if (a === "btw-close") btwCall(ov.name, "close");
     else if (a === "net-details") netDetails();
-    else if (a === "recheck") { refresh(); refreshHistory(); }
+    else if (a === "recheck") { sync?.wake(true); refresh(true); refreshHistory(); }
+    else if (a === "threads-more") loadThreads(true);
+    else if (a === "outbox-drop") editOutbox(id, null);
+    else if (a === "outbox-resend" || a === "outbox-force") {
+      const it = outbox().find((x) => x.id === id); if (!it) return;
+      editOutbox(id, { id: crypto.randomUUID(), key: agentKey(agentBy(it.name)), at: Date.now(), fail: undefined, held: undefined, body: { ...it.body, ...(a === "outbox-force" ? { force: true } : {}) } });
+      flushOutbox();
+    }
     else if (a === "filter-all") { filter = "all"; localStorage.setItem("adash.filter", filter); render(); }
     else if (a === "close-agent") {
       const z = !agentBy(name) && model.agents.find((x) => x.name === name && x.asleep);
@@ -6082,7 +6228,12 @@ html = `<dl class="kv"><dt>제목</dt><dd>${esc(a.title || "-")}</dd>
     $("#dlg").addEventListener("close", () => { delete $("#dlg").dataset.dev; devPrompt = null; }, { once: true });
   }
   setInterval(pollDevices, 15000);
-  if ("serviceWorker" in navigator && (location.protocol === "https:" || location.hostname === "127.0.0.1" || location.hostname === "localhost")) navigator.serviceWorker.register("sw.js").catch(() => null);
+  if ("serviceWorker" in navigator && (location.protocol === "https:" || location.hostname === "127.0.0.1" || location.hostname === "localhost")) navigator.serviceWorker.register("sw.js").then((r) => { swReg = r; }).catch(() => null);
+  // A new build took over (phones start from the cached one): load it now, unless something is being written.
+  if (navigator.serviceWorker?.controller && !/^(127\.0\.0\.1|localhost)$/.test(location.hostname)) navigator.serviceWorker.addEventListener("controllerchange", () => {
+    if (Date.now() - loadedAt < 20000 && !$("#composer-text").value.trim() && !$("#dlg").open) location.reload();
+    else toast(L2("adash 새 버전이 준비되었습니다. 새로고침하면 적용됩니다", "A new version of adash is ready; reload to use it"), 8000);
+  }, { once: true });
   navigator.serviceWorker?.addEventListener("message", (e) => { const u = e.data?.open && new URL(e.data.open, location.href); const n = u?.searchParams.get("agent"); if (n) openChat(n); });
   const startAgent = new URLSearchParams(location.search).get("agent");
   if (startAgent) { const t0 = setInterval(() => { if (state) { clearInterval(t0); openChat(startAgent); } }, 200); }
