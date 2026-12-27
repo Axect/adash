@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.9.0 — 2026-12-27
 
 - Model, effort and fast mode can be changed while an omp or Claude Code agent is working: both harnesses apply the command at once without interrupting the turn, and the next model call uses it. adash used to refuse until the turn ended. The input box must still be empty, and Codex still waits for the end of the turn. Claude Code's "Switch model?" question (asked when the conversation is cached) is answered with yes, and its replies are also read from the screen.
 - The dashboard on a phone is fast and survives a bad connection:
