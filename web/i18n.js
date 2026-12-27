@@ -88,6 +88,7 @@ window.adashPickLang = (saved, langs) => (saved === "en" || saved === "ko" ? sav
     "이 기간에 에이전트 간 메시지 없음": "No agent-to-agent messages in this window", "메시지": "Message", "회신 전달": "Reply relayed", "답 없음": "no answer",
     "에이전트 간 메시지 기록 없음 (백엔드가 human/agent 를 나눠 보내면 여기에 표시)": "No agent-to-agent history yet (shown once the backend splits human/agent)",
     // ----- chat overlay -----
+    "정상 종료한 뒤 같은 세션으로 다시 엶 · 다른 창에서 다시 로그인했거나 설정을 바꿨을 때": "Exits cleanly, then reopens the same session · after signing in elsewhere or changing settings",
     "터미널 열기": "Open terminal", "이 에이전트의 tmux 터미널 열기": "Open this agent's tmux terminal", "검토 ▾": "Review ▾", "검토 요청": "Request review",
     "검토 역할 에이전트에게 적대적 검토를 맡김 (magi)": "Ask the critic agent for an adversarial review (magi)", "직접 검토 요청…": "Custom review request…",
     "대상 에이전트와 요청 내용을 직접 정해서 보냄": "Pick the target agent and write the request yourself", "제안 역할 에이전트에게 선택지·시안 제안을 맡김 (magi)": "Ask the proposer agent for options/drafts (magi)",

@@ -10,6 +10,7 @@
   - A message sent without a connection waits in the chat ("Sent automatically once connected") and is sent when the link is back, for up to 10 minutes, also after a reload. It is typed into the agent once, however often the request is repeated.
   - Pictures in a chat (tool results, your attachments) load as small previews; opening one loads the original. A picture that did not load is tried again after 2 s and 8 s, on reconnect and on a tap, instead of staying "Image not available".
   - An open chat shows a new message as soon as it is written, instead of asking every 2 s.
+  - The chat has more room on a phone: one header row (name with context, cost and limit under it, chat / terminal, ⋯, close) instead of three. Review, propose, snooze, name, open terminal and display settings are in ⋯; tapping the usage line opens the usage section; the copy button appears when you tap a message instead of covering its first line.
 - The dashboard no longer stalls when it is opened after a pause: a ClickUp or Morgen list that is due loads in the background instead of holding up the board (up to 20 s when that service did not answer), and a task you change while it loads keeps your change.
 
 ## 0.8.0 — 2026-12-25

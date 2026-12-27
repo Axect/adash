@@ -211,6 +211,7 @@
     const target = pb && document.getElementById(pb.dataset.pop);
     const keep = !pb && e.target.closest(".view-pop, #model-pop, .snz-custom");
     const opening = target && target.hidden;
+    if (opening && target.id === "pop-agent") fitOvHead(); // copies of the folded menus as they are now
     if (!keep) $$(".pop").forEach((p) => { p.hidden = true; });
     $$("[data-pop]").forEach((b) => b.classList.remove("on"));
     if (opening) { target.hidden = false; pb.classList.add("on"); placePop(target, pb, { align: pb.closest(".ov-head") ? "left" : "right" }); }
@@ -4838,6 +4839,8 @@ html = `<dl class="kv"><dt>제목</dt><dd>${esc(a.title || "-")}</dd>
     const um = $("#usage-m"), uh = a && isMobile() ? usageHtml(a, true) : "";
     um.hidden = !uh;
     if (uh && uh !== ov.lastUsageM) { const open = um.open; um.innerHTML = uh; um.open = open; ov.lastUsageM = uh; }
+    const us = uh ? um.querySelector("summary .muted")?.textContent || "" : "", sub = $("#ov-sub");
+    sub.hidden = !uh; if (sub.textContent !== us) sub.textContent = us;
     if (uh && a) uhMount(a, um);
     // agy conversations decoded from the db keep the raw terminal screen as a second view.
     // every agent with a terminal: its screen as a second view, with keys to send (login screens, pickers…)
@@ -5619,6 +5622,8 @@ html = `<dl class="kv"><dt>제목</dt><dd>${esc(a.title || "-")}</dd>
   const interruptDlg = (name) => dialog(`<h3>${esc(name)} 중단</h3><p>진행 중인 작업을 중단(인터럽트)합니다. 계속할까요?</p>`, "중단", () => act("POST", `/api/agents/${enc(name)}/interrupt`, undefined, "중단 요청 보냄"));
   // Chat header (v46): buttons never wrap; when the row is too narrow the lowest-priority items fold into the ⋯ menu
   // (their menu entries are copied there). Info panel: below 900 px it folds behind an 정보 toggle (overlay).
+  // Phone: one row (name with the usage line under it, chat/terminal, ⋯, close); everything else is in ⋯, first.
+  const OV_PHONE = ['[data-pop="pop-review"]', '[data-k="propose"]', '[data-pop="pop-snooze"]', '[data-pop="pop-name"]', '[data-act="focus"]', ".font-btn"];
   const OV_FOLD = [".ov-keys", '[data-pop="pop-name"]', '[data-k="propose"]', '[data-pop="pop-review"]', '[data-pop="pop-snooze"]'];
   function fitOvHead() {
     const ovEl = $(".ov"), head = $(".ov-head"), more = $("#pop-agent");
@@ -5626,21 +5631,29 @@ html = `<dl class="kv"><dt>제목</dt><dd>${esc(a.title || "-")}</dd>
     const mobile = isMobile();
     ovEl.classList.toggle("narrow", !mobile && ovEl.clientWidth < 900);
     if (!ovEl.classList.contains("narrow")) ovEl.classList.remove("side-open");
-    const items = OV_FOLD.map((s) => { const el = head.querySelector(s); return el?.closest(".menu-wrap") || el; }).filter(Boolean);
-    items.forEach((el) => el.classList.remove("fold"));
+    // (looked up outside the menus: they hold copies and items of the same kind)
+    const find = (list) => list.map((s) => [...head.children].map((c) => (c.matches(s) ? c : c.matches(".menu-wrap") && c.querySelector(`:scope > ${s}`) ? c : null)).find(Boolean)).filter(Boolean);
+    const items = find(mobile ? OV_PHONE : OV_FOLD);
+    head.querySelectorAll(":scope > .fold").forEach((el) => el.classList.remove("fold"));
     more.querySelectorAll(".fold-mirror").forEach((x) => x.remove());
-    if (mobile) return;
-    const folded = [];
-    for (const el of items) { if (head.scrollWidth <= head.clientWidth + 1) break; el.classList.add("fold"); folded.push(el); }
+    const folded = [], mirrors = [], remote = $("#overlay").classList.contains("ov-remote");
+    const title = (label) => { const h = document.createElement("div"); h.className = "fold-mirror fold-mirror-h"; h.textContent = label; mirrors.push(h); };
+    for (const el of items) { if (!mobile && head.scrollWidth <= head.clientWidth + 1) break; el.classList.add("fold"); folded.push(el); }
     for (const el of folded) {
-      if (el.classList.contains("ov-keys")) continue;
+      if (el.classList.contains("ov-keys") || (remote && !el.matches(".font-btn"))) continue;
       const pop = el.querySelector(".pop"), btn = el.matches("button") ? el : el.querySelector("[data-pop]");
       const label = (btn?.textContent || "").replace("▾", "").trim();
-      const box = document.createElement("div"); box.className = "fold-mirror"; box.style.display = "contents";
-      if (pop) box.innerHTML = `<div class="fold-mirror-h">${esc(label)}</div>${[...pop.children].filter((c) => !c.hidden).map((c) => c.outerHTML.replace(/\sid="[^"]*"/g, "")).join("")}`;
-      else { const c = btn.cloneNode(false); c.removeAttribute("title"); c.classList.remove("fold"); c.innerHTML = `<b>${esc(label)}</b>`; box.innerHTML = `<div class="fold-mirror-h"></div>`; box.append(c); }
-      more.append(box);
+      const add = (c) => { c.removeAttribute("id"); c.classList.remove("fold", "primary"); c.classList.add("fold-mirror"); mirrors.push(c); return c; };
+      if (pop) {
+        title(label);
+        for (const c of pop.children) if (!c.hidden) add(c.cloneNode(true)).classList.toggle("fold-short", c.dataset.min > 0);
+      } else {
+        const font = el.matches(".font-btn"), c = add(btn.cloneNode(false)), hint = font ? L2("글꼴·글자 크기·테마", "Fonts, text size, theme") : btn.title;
+        c.removeAttribute("title");
+        c.innerHTML = `<b>${esc(font ? L2("표시 설정", "Display settings") : label)}</b>${mobile && hint ? `<span>${esc(hint)}</span>` : ""}`;
+      }
     }
+    if (mobile && mirrors.length) { title(L2("에이전트", "Agent")); more.prepend(...mirrors); } else more.append(...mirrors);
   }
   new ResizeObserver(() => fitOvHead()).observe($(".ov"));
   new ResizeObserver(() => fitOvHead()).observe($(".ov-head"));
@@ -5875,6 +5888,14 @@ html = `<dl class="kv"><dt>제목</dt><dd>${esc(a.title || "-")}</dd>
     if (e.target.classList.contains("ask-text") && e.key === "Enter" && !e.isComposing) { e.preventDefault(); if (enterSends() || e.ctrlKey || e.metaKey) submitAsk(); }
     // Option cards are role=button divs: Enter/Space pick them like buttons.
     else if ((e.key === "Enter" || e.key === " ") && e.target.matches?.('.ask-opt[data-act="ask-pick"]')) { e.preventDefault(); e.stopPropagation(); e.target.click(); }
+  });
+  // Phone: the usage line under the name opens the usage section; a tap on a message shows its copy button.
+  $("#ov-sub").addEventListener("click", () => { const um = $("#usage-m"); um.open = !um.open; });
+  $("#chat-log").addEventListener("click", (e) => {
+    if (!isMobile() || e.target.closest("a, button, summary, img, input, .pathlink, .skchip") || !getSelection().isCollapsed) return;
+    const m = e.target.closest(".m.md");
+    document.querySelectorAll("#chat-log .m.tapped").forEach((x) => { if (x !== m) x.classList.remove("tapped"); });
+    m?.classList.toggle("tapped");
   });
   $("#chat-log").addEventListener("toggle", (e) => {
     const g = e.target.dataset?.gid; if (!g) return;
