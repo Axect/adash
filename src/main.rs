@@ -233,7 +233,7 @@ fn pad(s: &str, w: usize) -> String {
 fn cmd_task(a: &Args) -> Res<()> {
     match a.pos.first().map(String::as_str) {
         Some("list") | None => {
-            let v = tasks::view(&Meta::load(), a.has("refresh"));
+            let v = tasks::view(&Meta::load(), if a.has("refresh") { tasks::List::Now } else { tasks::List::Due });
             if a.has("json") {
                 println!("{}", serde_json::to_string_pretty(&json!({"humanTasks": v.items, "status": v.status})).unwrap());
                 return Ok(());
@@ -289,7 +289,7 @@ fn cmd_ls(a: &Args) -> Res<()> {
     let (_, snap) = collect_now()?;
     let meta = Meta::load();
     let threads = threads::load_all();
-    let tasks = tasks::view(&meta, false);
+    let tasks = tasks::view(&meta, tasks::List::Due);
     let st = state::build(&snap, &meta, &threads, &tasks);
     if a.has("json") {
         // sleeping agents: not running, but a tell / ask wakes them (`state: "asleep"`)

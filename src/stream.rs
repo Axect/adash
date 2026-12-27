@@ -18,6 +18,8 @@ const REBUILD: Duration = Duration::from_secs(3);
 const SETTLE: Duration = Duration::from_millis(120);
 /// Longest silence on an open stream (the browser calls the link slow after 10 s).
 const HEARTBEAT: Duration = Duration::from_secs(4);
+/// How often the conversation a page shows is looked at.
+const TALK: Duration = Duration::from_millis(300);
 /// Changes kept for pages that come back.
 const KEEP: usize = 400;
 /// Fields that name an array's items, in order of preference.
@@ -287,27 +289,39 @@ fn chunk(out: &mut impl Write, b: &[u8]) -> std::io::Result<()> {
     out.flush()
 }
 
-/// Serve one page until it goes away or `allowed` turns false (its device was revoked).
-pub fn serve(hub: &Arc<Hub>, out: impl Write, gzip: bool, since: Option<&str>, allowed: impl Fn() -> bool) {
+/// Serve one page until it goes away or `allowed` turns false (its device was revoked). `talk`
+/// names the agent whose conversation the page shows when it grew (`talk`: the page reads it).
+pub fn serve(hub: &Arc<Hub>, out: impl Write, gzip: bool, since: Option<&str>, allowed: impl Fn() -> bool, mut talk: impl FnMut() -> Option<String>) {
     let _member = hub.join();
     let mut have = since.and_then(|s| hub.version(s));
     let Ok(mut w) = Wire::open(out, gzip) else { return };
     let mut send = || -> std::io::Result<()> {
         // resume: only changes follow (the browser need not wait for a whole state)
         w.event("hello", &json!({"resume": have.is_some_and(|h| hub.resumes(h))}).to_string())?;
+        let mut spoke = Instant::now();
         while allowed() {
-            match hub.next(have, HEARTBEAT) {
+            if let Some(name) = talk() {
+                w.event("talk", &json!({"agent": name}).to_string())?;
+                spoke = Instant::now();
+            }
+            match hub.next(have, TALK) {
                 Next::Full(seq, v) => {
                     w.event("full", &format!("{{\"id\":{},\"state\":{v}}}", json!(hub.id(seq))))?;
                     have = Some(seq);
+                    spoke = Instant::now();
                 }
                 Next::Patches(ps) => {
                     for (seq, p) in ps {
                         w.event("patch", &format!("{{\"id\":{},\"base\":{},\"p\":{p}}}", json!(hub.id(seq)), json!(hub.id(seq - 1))))?;
                         have = Some(seq);
                     }
+                    spoke = Instant::now();
                 }
-                Next::Quiet => w.event("hb", "{}")?,
+                Next::Quiet if spoke.elapsed() >= HEARTBEAT => {
+                    w.event("hb", "{}")?;
+                    spoke = Instant::now();
+                }
+                Next::Quiet => {}
             }
         }
         Ok(())
@@ -407,11 +421,26 @@ mod tests {
         let asked = AtomicU64::new(0);
         let mut buf = Vec::new();
         // approved for the first event, revoked before the next
-        serve(&hub, &mut buf, false, None, || asked.fetch_add(1, Ordering::SeqCst) == 0);
+        serve(&hub, &mut buf, false, None, || asked.fetch_add(1, Ordering::SeqCst) == 0, || None);
         let s = String::from_utf8(buf).unwrap();
         assert_eq!((s.matches("event: full").count(), s.matches("event: ").count()), (1, 2), "hello and one state: {s}");
         assert!(s.ends_with("0\r\n\r\n"), "the body is ended, so the browser sees the close");
         assert_eq!(hub.inner.plock().subs, 0);
+    }
+
+    #[test]
+    fn a_page_hears_that_its_conversation_grew() {
+        let (hub, _) = counting_hub();
+        let (rounds, mut said) = (AtomicU64::new(0), 0);
+        let mut buf = Vec::new();
+        let talk = || {
+            said += 1;
+            (said == 2).then(|| "A \"b\"".to_string())
+        };
+        serve(&hub, &mut buf, false, None, || rounds.fetch_add(1, Ordering::SeqCst) < 4, talk);
+        let s = String::from_utf8(buf).unwrap();
+        assert_eq!(s.matches("event: talk\ndata: {\"agent\":\"A \\\"b\\\"\"}").count(), 1, "{s}");
+        assert!(!s.contains("event: hb"), "looking at the conversation is not a sign of life every time: {s}");
     }
 
     #[test]

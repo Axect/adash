@@ -428,7 +428,10 @@ fn load_cu() -> CuCache {
     std::fs::read_to_string(cu_path()).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default()
 }
 
+static CU_EDITS: AtomicU64 = AtomicU64::new(0);
+
 fn save_cu(c: &CuCache) {
+    CU_EDITS.fetch_add(1, Ordering::SeqCst);
     if cfg!(test) {
         return;
     }
@@ -547,25 +550,46 @@ pub fn task_links(comments: Option<&Links>, tracks: &Tracks, id: &str, host: &st
     out
 }
 
-/// `force`: list again now (the refresh button), unless a 429 wait or the 15 s gap forbids it.
-pub fn view(force: bool) -> View {
-    let (now, refresh) = (now_ms(), refresh_ms());
-    let tracks = load_tracks();
-    let (host, lists, tz) = (host_label(), lists(), tz());
-    with_cu(|c| {
-        let mut fetched = false;
-        if c.base.should_fetch(now, refresh, force) {
+fn relist_cu(force: bool) -> bool {
+    let refresh = refresh_ms();
+    let begin = |c: &mut CuCache, again: bool| {
+        let now = now_ms();
+        if !again {
+            if !c.base.should_fetch(now, refresh, force) {
+                return false;
+            }
             // another adash process on this host (the CLI, the service) may have listed already
             let disk = load_cu();
             if disk.base.attempt_at > c.base.attempt_at {
                 *c = disk;
             }
-            if c.base.should_fetch(now, refresh, force) && background_ok(now) {
-                fetch_list(c, now, force);
-                save_cu(c);
-                fetched = true;
+            if !c.base.should_fetch(now, refresh, force) {
+                return false;
             }
         }
+        if c.base.retry_at > now || !background_ok(now) {
+            return false;
+        }
+        c.base.attempt_at = now;
+        true
+    };
+    let new = relist(&CU, load_cu, &CU_EDITS, begin, |c| fetch_list(c, now_ms(), force));
+    new.inspect(save_cu).is_some()
+}
+
+pub fn view(list: List) -> View {
+    let refresh = refresh_ms();
+    let fetched = list.run(
+        || {
+            let now = now_ms();
+            with_cu(|c| c.base.should_fetch(now, refresh, false)) && background_ok(now)
+        },
+        relist_cu,
+    );
+    let now = now_ms();
+    let tracks = load_tracks();
+    let (host, lists, tz) = (host_label(), lists(), tz());
+    with_cu(|c| {
         let nz = |x: i64| if x > 0 { json!(x) } else { Value::Null };
         let items = c
             .base

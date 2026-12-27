@@ -20,6 +20,7 @@ use regex::Regex;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering::SeqCst};
 use std::sync::{LazyLock, Mutex};
 
 pub type ApiErr = (u16, String);
@@ -488,7 +489,11 @@ fn load_disk() -> Cache {
     std::fs::read_to_string(cache_path()).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default()
 }
 
+/// Counts changes of the cached tasks (see `relist`).
+static EDITS: AtomicU64 = AtomicU64::new(0);
+
 fn save_disk(c: &Cache) {
+    EDITS.fetch_add(1, SeqCst);
     if cfg!(test) {
         return;
     }
@@ -517,14 +522,69 @@ fn fetch_into(c: &mut Cache, now: i64) {
     }
 }
 
+/// Run `fetch` on a copy of the cache, so nobody waits on the lock for the network, and put the
+/// result back. `begin` (under the lock) says whether a list is due and marks the attempt, which
+/// keeps a second caller from listing too. A change made meanwhile (`edits` moved: you finished a
+/// task) is newer than the list: list again instead of undoing it. Returns the new cache.
+fn relist<C: Clone>(cache: &Mutex<Option<C>>, load: fn() -> C, edits: &AtomicU64, begin: impl Fn(&mut C, bool) -> bool, fetch: impl Fn(&mut C)) -> Option<C> {
+    for round in 0..3 {
+        let (mut copy, seen) = {
+            let mut g = cache.plock();
+            let c = g.get_or_insert_with(load);
+            if !begin(c, round > 0) {
+                return None;
+            }
+            (c.clone(), edits.load(SeqCst))
+        };
+        fetch(&mut copy);
+        let mut g = cache.plock();
+        if edits.load(SeqCst) == seen {
+            *g = Some(copy.clone());
+            return Some(copy);
+        }
+    }
+    None
+}
+
+/// How a view may list the backend's tasks again.
+#[derive(Clone, Copy, PartialEq)]
+pub enum List {
+    /// when due, before answering (the CLI)
+    Due,
+    /// when due, in the background: the answer is what is known now (the server's board, which
+    /// must not wait for another service)
+    Behind,
+    /// now (the refresh button), unless a 429 wait or the 15 s gap forbids it
+    Now,
+}
+
+impl List {
+    /// Bring the cache up to date; true when this call listed. `due`: is a list due?
+    fn run(self, due: impl FnOnce() -> bool, relist: fn(bool) -> bool) -> bool {
+        match self {
+            List::Due => relist(false),
+            List::Now => relist(true),
+            List::Behind => {
+                if due() {
+                    std::thread::spawn(move || {
+                        if relist(false) {
+                            crate::server::nudge_pages();
+                        }
+                    });
+                }
+                false
+            }
+        }
+    }
+}
+
 /// Tasks for `/api/state` and `adash ls`, with the backend's status.
 pub struct View {
     pub items: Vec<Value>,
     pub status: Value,
 }
 
-/// `force`: list again now (the refresh button), unless a 429 wait or the 15 s gap forbids it.
-pub fn view(meta: &Meta, force: bool) -> View {
+pub fn view(meta: &Meta, list: List) -> View {
     match backend() {
         Backend::Local => View {
             items: meta
@@ -539,27 +599,40 @@ pub fn view(meta: &Meta, force: bool) -> View {
                 .collect(),
             status: json!({"backend": "local"}),
         },
-        Backend::Morgen => morgen_view(force),
-        Backend::ClickUp => clickup::view(force),
+        Backend::Morgen => morgen_view(list),
+        Backend::ClickUp => clickup::view(list),
     }
 }
 
-fn morgen_view(force: bool) -> View {
-    let (now, refresh) = (now_ms(), refresh_ms());
-    with_cache(|c| {
-        let mut fetched = false;
-        if c.should_fetch(now, refresh, force) {
+fn morgen_relist(force: bool) -> bool {
+    let refresh = refresh_ms();
+    let begin = |c: &mut Cache, again: bool| {
+        let now = now_ms();
+        if !again {
+            if !c.should_fetch(now, refresh, force) {
+                return false;
+            }
             // another adash process on this host (the CLI, the service) may have listed already
             let disk = load_disk();
             if disk.attempt_at > c.attempt_at {
                 *c = disk;
             }
-            if c.should_fetch(now, refresh, force) {
-                fetch_into(c, now);
-                save_disk(c);
-                fetched = true;
+            if !c.should_fetch(now, refresh, force) {
+                return false;
             }
         }
+        c.attempt_at = now;
+        c.retry_at <= now
+    };
+    let new = relist(&CACHE, load_disk, &EDITS, begin, |c| fetch_into(c, now_ms()));
+    new.inspect(save_disk).is_some()
+}
+
+fn morgen_view(list: List) -> View {
+    let refresh = refresh_ms();
+    let fetched = list.run(|| with_cache(|c| c.should_fetch(now_ms(), refresh, false)), morgen_relist);
+    let now = now_ms();
+    with_cache(|c| {
         let nz = |x: i64| if x > 0 { json!(x) } else { Value::Null };
         View {
             items: c.tasks.iter().map(map_task).collect(),
@@ -741,6 +814,32 @@ pub fn attach(id: &str, j: &Value) -> Result<crate::launch::Launched, ApiErr> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_list_never_undoes_what_you_changed_while_it_ran() {
+        let cache = Mutex::new(Some(vec!["a", "b"]));
+        let (edits, lists) = (AtomicU64::new(0), AtomicU64::new(0));
+        let new = relist(
+            &cache,
+            Vec::new,
+            &edits,
+            |_, _| true,
+            |c| {
+                // the lock is free while the network answers
+                let mut g = cache.try_lock().expect("the cache can be read during a list");
+                if lists.fetch_add(1, SeqCst) == 0 {
+                    *c = vec!["a", "b", "c"]; // listed before "a" was finished
+                    *g = Some(vec!["b"]);
+                    edits.fetch_add(1, SeqCst);
+                } else {
+                    *c = vec!["b", "c"];
+                }
+            },
+        );
+        assert_eq!((new, lists.load(SeqCst)), (Some(vec!["b", "c"]), 2));
+        assert_eq!(*cache.lock().unwrap(), Some(vec!["b", "c"]));
+        assert!(relist(&cache, Vec::new, &edits, |_, _| false, |_| panic!("not due")).is_none());
+    }
 
     #[test]
     fn link_lines_parse_strip_and_append() {

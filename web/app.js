@@ -789,7 +789,10 @@
         if (state) render();
       }, 60);
     });
-    setInterval(() => { if (ov.open && ov.name && !idle()) { pollTranscript(); } }, 2000);
+    // The stream says when the open conversation grows; asked every 2 s only where it cannot tell (terminal text,
+    // another host, no session file yet, a sent message not in the file yet), else every 15 s to be safe.
+    const told = () => sync?.live() && /^(?!terminal|pending|remote)./.test(ov.tx?.source || "") && !ov.tx.unavailable && !ov.pending.length;
+    setInterval(() => { if (ov.open && ov.name && !idle() && (!told() || Date.now() - ov.polledAt > 15000)) pollTranscript(); }, 2000);
     setInterval(tickCountdowns, 1000);
     setInterval(renderWorkLine, 1000);
     if (!FIXTURE) startSync();
@@ -815,6 +818,8 @@
       // rendering writes into what it gets; the stream's own copy must stay as the server sent it
       onState: (s) => receive(structuredClone(s)),
       onFail: () => refresh(true),
+      onTalk: (name) => { if (ov.open && ov.name === name && !document.hidden) pollTranscript(); },
+      onWatch: (sid, agent) => api("POST", "/api/events/watch", { sid, agent }, { quiet: true }).catch(() => null),
       onStatus: (st) => {
         linkSlow = st === "slow";
         if (st === "live") {
@@ -832,7 +837,7 @@
     setInterval(sync.tick, 1000);
     setInterval(saveBoard, 60000);
     setInterval(() => { if (connDownSince == null) flushOutbox(); }, 5000);
-    document.addEventListener("visibilitychange", () => { sync.hidden(document.hidden); if (document.hidden) saveBoard(); else { sync.wake(); updateShell(); } });
+    document.addEventListener("visibilitychange", () => { sync.hidden(document.hidden); if (document.hidden) saveBoard(); else { sync.wake(); updateShell(); if (ov.open && ov.name) pollTranscript(); } });
     window.addEventListener("pagehide", saveBoard);
     window.addEventListener("pageshow", (e) => { if (e.persisted) sync.wake(true); });
     window.addEventListener("online", () => sync.wake(true));
@@ -3825,14 +3830,17 @@
     if (name) pollTranscript(true);
   }
   function closeChat() {
-    ov.open = false; $("#overlay").hidden = true;
+    ov.open = false; $("#overlay").hidden = true; sync?.watch(null);
     document.body.classList.remove("ov-open");
     render();
   }
 
   async function pollTranscript(initial = false) {
-    if (ov.polling || !ov.name) return;
+    if (!ov.name) return;
+    if (ov.polling) { ov.pollAgain = true; return; } // it grew while an answer was on its way: ask once more after it
     const name = ov.name;
+    ov.pollAgain = false; ov.polledAt = Date.now();
+    sync?.watch(ov.open && !isRemote(name) ? name : null);
     // another host's agent: no transcript here, its last answer from the host's list (the screen is the live view)
     if (isRemote(name)) {
       const a = agentBy(name);
@@ -3861,7 +3869,7 @@
       // Backend without the transcript endpoint: fall back to the last message from /api/state.
       const a = agentBy(name);
       ov.tx = { source: null, mappingConfidence: null, unavailable: e.message, cursor: null, messages: a?.lastMessage ? [{ id: "last", role: "assistant", text: a.lastMessage, ts: a.stateSince, tool: null }] : [] };
-    } finally { ov.polling = false; }
+    } finally { ov.polling = false; if (ov.pollAgain) setTimeout(pollTranscript, 0); }
     if (ov.open && name === ov.name) { renderInfo(); renderWorkLine(); }
     renderChat(initial);
   }

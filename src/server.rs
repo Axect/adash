@@ -3067,8 +3067,21 @@ static HUBS: std::sync::LazyLock<[Arc<crate::stream::Hub>; 2]> = std::sync::Lazy
     [false, true].map(|en| crate::stream::Hub::new(format!("{run}-{}", if en { "en" } else { "ko" }), Box::new(move || board_state(en))))
 });
 
+/// The chat each open page shows: stream id (made by the page) → agent name.
+static WATCHED: std::sync::LazyLock<std::sync::Mutex<std::collections::HashMap<String, Option<String>>>> = std::sync::LazyLock::new(Default::default);
+
+/// The conversation of `name` as its files stand now: another value = something was written.
+fn talk_mark(sh: &Shared, name: &str) -> Option<String> {
+    let path = sh.snap.plock().agents.iter().find(|a| a.name == name)?.session_path.clone()?;
+    let of = |p: &std::path::Path| std::fs::metadata(p).map(|m| (m.len(), crate::util::mtime_ms(p))).unwrap_or_default();
+    // agy writes a database: new steps are in its log first
+    let mut wal = path.clone().into_os_string();
+    wal.push("-wal");
+    Some(format!("{}:{:?}:{:?}:{}", path.display(), of(&path), of(wal.as_ref()), crate::btw::sig(&path)))
+}
+
 /// Something on the board changed: open pages hear of it now instead of with the next round.
-fn nudge_pages() {
+pub fn nudge_pages() {
     HUBS.iter().for_each(|h| h.nudge());
 }
 
@@ -3613,7 +3626,25 @@ fn handle(sh: &Shared, mut req: Request) {
             let gz = takes_gzip(&req);
             // a revoked phone stops hearing the board, not only asking for it
             let allowed = || device.as_ref().is_none_or(|id| sh.devices.plock().devices.iter().any(|d| d.id == *id && d.approved && !d.revoked));
-            crate::stream::serve(&HUBS[en as usize], req.into_writer(), gz, since.as_deref(), allowed);
+            let arg = |k: &str| query.split('&').find_map(|kv| kv.strip_prefix(k)).map(percent_decode).filter(|v| !v.is_empty());
+            let sid = arg("sid=").filter(|s| s.len() <= 64);
+            if let Some(s) = &sid {
+                WATCHED.plock().insert(s.clone(), arg("watch="));
+            }
+            let mut told: Option<(String, Option<String>)> = None;
+            let talk = || {
+                let name = WATCHED.plock().get(sid.as_ref()?)?.clone()?;
+                let now = Some((name.clone(), talk_mark(sh, &name)));
+                if now == told {
+                    return None;
+                }
+                told = now;
+                Some(name)
+            };
+            crate::stream::serve(&HUBS[en as usize], req.into_writer(), gz, since.as_deref(), allowed, talk);
+            if let Some(s) = &sid {
+                WATCHED.plock().remove(s);
+            }
         }
         _ => {
             // a message with the browser's id is typed once, however often the request is repeated
@@ -4001,10 +4032,20 @@ fn api(sh: &Shared, method: &Method, segs: &[&str], body: &str, query: &str) -> 
             }
             crate::stats::stats(&db, from, to, &by).map(|v| (200, v)).map_err(|e| (400, e))
         }
+        // the chat a page shows now; `/api/events` of the same `sid` tells it when that conversation grows
+        (Method::Post, ["api", "events", "watch"]) => {
+            let mut w = WATCHED.plock();
+            let open = j["sid"].as_str().and_then(|s| w.get_mut(s));
+            let known = open.is_some();
+            if let Some(o) = open {
+                *o = j["agent"].as_str().map(String::from);
+            }
+            Ok((200, json!({"ok": known})))
+        }
         (Method::Get, ["api", "state"]) => {
             let meta = Meta::load();
             let ts = threads::load_all();
-            let mut v = state::build(&snap(), &meta, &ts, &crate::tasks::view(&meta, false));
+            let mut v = state::build(&snap(), &meta, &ts, &crate::tasks::view(&meta, crate::tasks::List::Behind));
             v["restoreHeld"] = json!(crate::restore::held());
             v["restartPending"] = json!(crate::outdated::WHEN_IDLE.plock().iter().cloned().collect::<Vec<_>>());
             v["sleep"] = crate::sleep::view();
@@ -4758,7 +4799,7 @@ fn api(sh: &Shared, method: &Method, segs: &[&str], body: &str, query: &str) -> 
         }
         (Method::Post, ["api", "human-tasks", "refresh"]) => {
             // the refresh button: list Morgen / ClickUp again now (unless a 429 wait or the 15 s gap holds it)
-            let v = crate::tasks::view(&Meta::load(), true);
+            let v = crate::tasks::view(&Meta::load(), crate::tasks::List::Now);
             Ok((200, json!({"humanTasks": v.items, "status": v.status})))
         }
         (Method::Post, ["api", "human-tasks", id, "attach"]) => {
