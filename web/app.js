@@ -3533,6 +3533,32 @@
     }
     return out.join("/");
   };
+  // `<img src="…" alt="…" width="…" height="…">` becomes the same token as `![alt](src)`. Raw HTML stays off, so any
+  // other tag or attribute is still shown as text or dropped. A size is only a limit (max-*), which keeps the aspect ratio.
+  mdit.inline.ruler.before("autolink", "img_tag", (state, silent) => {
+    if (state.src.charCodeAt(state.pos) !== 0x3c) return false;
+    const re = /<img\s(?:[^>"']|"[^"]*"|'[^']*')*>/iy;
+    re.lastIndex = state.pos;
+    const m = re.exec(state.src);
+    if (!m) return false;
+    const at = {};
+    for (const a of m[0].slice(4, -1).matchAll(/([a-z-]+)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'>]+))/gi)) at[a[1].toLowerCase()] ??= mdit.utils.unescapeAll(a[2] ?? a[3] ?? a[4]).trim();
+    const src = mdit.normalizeLink((at.src || "").replace(/\/$/, ""));
+    if (!src || !mdit.validateLink(src)) return false;
+    if (!silent) {
+      const t = state.push("image", "img", 0), alt = new state.Token("text", "", 0);
+      alt.content = at.alt || "";
+      t.children = [alt];
+      t.content = alt.content;
+      t.attrs = [["src", src], ["alt", ""]];
+      const size = (v, units) => { const s = new RegExp(`^(\\d+(?:\\.\\d+)?)(${units})?$`, "i").exec(v || ""); return s && `${s[1]}${s[2] || "px"}`; };
+      const w = size(at.width, "px|%|vw|vh|ch|em"), h = size(at.height, "px|vw|vh|ch|em");
+      const style = [w && `max-width:min(100%,${w})`, h && `max-height:${h}`].filter(Boolean).join(";");
+      if (style) t.attrs.push(["style", style]);
+    }
+    state.pos += m[0].length;
+    return true;
+  });
   // `v` (message id) busts the browser cache: a figure regenerated at the same path shows fresh in newer messages.
   const fixtureSizes = new Map(); // fixture: upload path → bytes, so demo bubbles show sizes
   const fileUrl = (agent, p, v) => agentApiPath(`/api/agents/${enc(agent)}/file?path=${enc(p)}${v != null && v !== "" ? `&v=${enc(v)}` : ""}`);

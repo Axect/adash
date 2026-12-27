@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- A picture an agent writes as an HTML tag (`<img src="…" alt="…" width="…">`) is shown as a picture, like `![…](…)`, instead of as the tag's text. Other HTML is still shown as text.
+- Links and pictures with `..` in a relative path (`../../other-project/plot.png`) open. They were refused, although the same file worked with its absolute path; files outside the project and the home folder stay refused.
+
 ## 0.9.0 — 2026-12-27
 
 - Model, effort and fast mode can be changed while an omp or Claude Code agent is working: both harnesses apply the command at once without interrupting the turn, and the next model call uses it. adash used to refuse until the turn ended. The input box must still be empty, and Codex still waits for the end of the turn. Claude Code's "Switch model?" question (asked when the conversation is cached) is answered with yes, and its replies are also read from the screen.

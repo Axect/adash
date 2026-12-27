@@ -408,18 +408,19 @@ impl Ctx<'_> {
         if p.is_empty() {
             return Err((400, "path required".into()));
         }
-        if Path::new(&p).components().any(|c| matches!(c, Component::ParentDir)) {
-            return Err((403, "denied: '..' in path".into()));
-        }
         let roots = self.roots();
         let single = |path: PathBuf| Resolved { path, ambiguous: false, candidates: vec![] };
         // (1) absolute, ~ and file://
         if p == "~" || p.starts_with("~/") || Path::new(&p).is_absolute() {
             return self.check(&expand(&p, Path::new(self.worktree)), &roots).map(single);
         }
-        // (2)–(4) worktree, session cwd, recent tool-call directories
+        // (2)–(4) worktree, session cwd, recent tool-call directories. A path that climbs with `..`
+        // is meant from the agent's own folder, so it is not tried from the tool-call directories.
+        // `check` canonicalizes first: `..` cannot reach anything an absolute path could not.
+        let climbs = Path::new(&p).components().any(|c| matches!(c, Component::ParentDir));
+        let bases = if climbs { std::iter::once(PathBuf::from(self.worktree)).chain(self.cwd.map(Path::to_path_buf)).collect() } else { self.bases() };
         let mut first_denial = None;
-        for base in self.bases() {
+        for base in bases {
             match self.check(&base.join(&p), &roots) {
                 Ok(c) => return Ok(single(c)),
                 Err((403, e)) if first_denial.is_none() => first_denial = Some((403, e)),
@@ -516,7 +517,14 @@ mod tests {
         let ctx = Ctx { worktree: &wt, cwd: None, tool_paths: &tp, index: &idx };
         let r = ctx.resolve("_guide/proposal_notes_v4.md:12-30").unwrap();
         assert!(r.path.ends_with("2027/survey_app/_guide/proposal_notes_v4.md") && !r.ambiguous);
-        assert_eq!(ctx.resolve("../etc/passwd").unwrap_err().0, 403);
+        // `..` is resolved, then held to the same rules as an absolute path
+        let sub = base.join("2027/survey_app");
+        let ctx = Ctx { worktree: &wt, cwd: Some(&sub), tool_paths: &[], index: &idx };
+        assert!(ctx.resolve("../../2027/survey_app/_guide/proposal_notes_v4.md").unwrap().path.ends_with("2027/survey_app/_guide/proposal_notes_v4.md"));
+        let up = "../".repeat(base.canonicalize().unwrap().components().count() + 4);
+        assert_eq!(ctx.resolve(&format!("{up}etc/passwd")).unwrap_err().0, 403);
+        assert_eq!(ctx.resolve(&format!("{wt}/{up}etc/passwd")).unwrap_err().0, 403);
+        assert_eq!(ctx.resolve("../no/such/file.png").unwrap_err().0, 404);
         let _ = std::fs::remove_dir_all(&base);
     }
 }
