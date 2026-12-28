@@ -3945,7 +3945,8 @@
     else { selName = next; render(); requestAnimationFrame(() => $(".lrow.sel")?.scrollIntoView({ block: "nearest" })); }
     return next;
   }
-  async function ackAndNext(name) {
+  // stay: mark read only, the chat stays open (the button above the composer).
+  async function ackAndNext(name, stay = false) {
     if (!name) return;
     try { await api("POST", `/api/agents/${enc(name)}/ack`); } catch { return; }
     // Optimistic: drop it from the unread set now; the next /api/state confirms.
@@ -3960,9 +3961,10 @@
         : L2("이 화면은 처리해야 사라집니다", "This screen stays until it is handled");
       toast(`${name}: ${why} · ${L2("미루기 z", "snooze z")}`, 3500);
       // it is still on my turn: stay on it unless another agent is waiting
-      if (triageOrder().some((n) => n !== name)) nextTriage(name);
+      if (!stay && triageOrder().some((n) => n !== name)) nextTriage(name);
       return;
     }
+    if (stay) { toast(L2("확인했습니다", "Marked read"), 1500); return; }
     // Nothing left on my turn: from the chat, close it and go home (phones: the 내 차례 list).
     if (ov.open && !triageOrder().some((n) => n !== name)) {
       closeChat();
@@ -5034,8 +5036,15 @@ html = `<dl class="kv"><dt>제목</dt><dd>${esc(a.title || "-")}</dd>
   function renderWorkLine() {
     const el = $("#work-line");
     const a = ov.open && ov.name && agentBy(ov.name);
-    if (!a || a.state !== "working") { el.hidden = true; return; }
+    const unread = !!a && a.state !== "working" && a.unread && !a.remote;
+    if (!a || (a.state !== "working" && !unread)) { el.hidden = true; return; }
     el.hidden = false;
+    if (unread) {
+      const more = triageOrder().filter((n) => n !== a.name).length;
+      const html = `${esc(L2("읽지 않은 답변", "Unread answer"))}<span class="spacer"></span><button data-act="ack">${esc(L2("확인함", "Mark read"))}</button>${more ? `<button data-act="ack-next">${esc(L2(`확인하고 다음 (${more})`, `Read, next (${more})`))}</button>` : ""}`;
+      if (el._h !== html) { el.innerHTML = html; el._h = html; }
+      return;
+    }
     const tool = ov.tx?.tool || a.tool;
     const elapsed = (FIXTURE ? state.generatedAt + (Date.now() - loadedAt) : Date.now()) - (a.stateSince || Date.now());
     const html = `<span class="dot"></span>작업 중${tool ? ` · ${esc(tool)}` : ""} · ${fmtClock(elapsed)}<span class="spacer"></span><button data-act="interrupt" data-name="${esc(a.name)}">중단</button>`;
@@ -5778,6 +5787,8 @@ html = `<dl class="kv"><dt>제목</dt><dd>${esc(a.title || "-")}</dd>
       act("POST", `/api/agents/${enc(name)}/snooze`, { minutes }, minutes ? L2(`${snzLabel(minutes)} 미룸`, `snoozed ${snzLabel(minutes)}`) : L2("미루기 해제", "unsnoozed"));
     }
     else if (a === "interrupt") interruptDlg(name);
+    else if (a === "ack") ackAndNext(ov.name, true);
+    else if (a === "ack-next") ackAndNext(ov.name);
     else if (a === "ask-skip") askSkipDlg(ov.name);
     else if (a === "side-tog") { $(".ov").classList.toggle("side-open"); fitOvHead(); }
     else if (a === "od-all") odDialog(null);

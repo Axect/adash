@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- An unread answer can be marked read inside the chat: "Mark read" above the message box (stays in the chat) and "Read, next" (opens the next one on your turn). On a phone the only way was swiping its card in the list.
 - A picture an agent writes as an HTML tag (`<img src="…" alt="…" width="…">`) is shown as a picture, like `![…](…)`, instead of as the tag's text. Other HTML is still shown as text.
 - Links and pictures with `..` in a relative path (`../../other-project/plot.png`) open. They were refused, although the same file worked with its absolute path; files outside the project and the home folder stay refused.
 
