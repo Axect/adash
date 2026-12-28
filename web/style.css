@@ -668,6 +668,7 @@ details.tg .trow { display: block; font-size: 1em; padding-left: 14px; }
 .pill { position: absolute; left: 50%; bottom: 128px; transform: translateX(-50%); height: 26px; border-radius: 13px; border: 1px solid var(--border); background: var(--card); color: var(--ui-link); }
 .work-line { display: flex; align-items: center; gap: 8px; padding: 6px 16px; border-top: 1px solid var(--border); font-size: .8em; color: var(--muted); }
 .work-line .dot { width: 6px; height: 6px; border-radius: 50%; background: var(--accent); flex: none; }
+.work-line .dot.off { background: var(--signal-error-text); }
 .held-bar { display: flex; align-items: center; gap: 8px; padding: 8px 16px; border-top: 1px solid var(--border); background: color-mix(in srgb, var(--info-held) 10%, var(--card)); font-size: .85em; }
 .send-result { padding: 2px 16px 0; min-height: 18px; }
 .composer { display: flex; gap: 8px; align-items: flex-end; padding: 8px 12px 12px; }

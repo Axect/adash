@@ -1758,7 +1758,7 @@ fn tick(sh: &Shared, notifier: &mut Notifier) {
 fn decisions_from_transcript(sh: &Shared, snap: &mut Snapshot) {
     let mut tc = sh.transcripts.plock();
     for a in snap.agents.iter_mut().filter(|a| a.last_message.trim().is_empty() && a.session_path.is_some() && a.state != "working") {
-        let Ok(v) = tc.transcript(a, None, 40, None, None) else { continue };
+        let Ok(v) = tc.transcript(a, None, 40, None, None, false) else { continue };
         let Some(text) =
             v["messages"].as_array().and_then(|m| m.iter().rev().find(|x| x["role"] == "assistant").and_then(|x| x["text"].as_str().map(String::from)))
         else {
@@ -2246,7 +2246,7 @@ fn scan_external_threads(sh: &Shared) {
         if SEEN.plock().insert(p, mt) == Some(mt) {
             continue;
         }
-        let v = match sh.transcripts.plock().transcript(a, None, 400, None, None) {
+        let v = match sh.transcripts.plock().transcript(a, None, 400, None, None, false) {
             Ok(v) => v,
             Err(_) => continue,
         };
@@ -3879,7 +3879,11 @@ fn api(sh: &Shared, method: &Method, segs: &[&str], body: &str, query: &str) -> 
             let after = q("after").filter(|s| !s.is_empty());
             let want = q("source");
             let around = q("around");
-            sh.transcripts.plock().transcript(&a, after.as_deref(), limit, want.as_deref(), around.as_deref()).map(|v| (200, v)).map_err(|e| (500, e))
+            sh.transcripts
+                .plock()
+                .transcript(&a, after.as_deref(), limit, want.as_deref(), around.as_deref(), q("latest").is_some())
+                .map(|v| (200, v))
+                .map_err(|e| (500, e))
         }
         (Method::Get, ["api", "history"]) => {
             let hours = q("hours").and_then(|h| h.parse::<f64>().ok()).unwrap_or(24.0).clamp(1.0, 168.0);

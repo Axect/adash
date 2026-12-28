@@ -623,11 +623,11 @@ impl TranscriptCache {
         &tf.msgs
     }
 
-    pub fn transcript(&mut self, a: &Agent, after: Option<&str>, limit: usize, want: Option<&str>, around: Option<&str>) -> Res<Value> {
+    pub fn transcript(&mut self, a: &Agent, after: Option<&str>, limit: usize, want: Option<&str>, around: Option<&str>, latest: bool) -> Res<Value> {
         let limit = limit.clamp(1, 2000);
         let src = if want == Some("terminal") { "terminal" } else { source_of(&a.agent_type) };
         if let (Some(path), "antigravity-db") = (&a.session_path, src) {
-            if let Some(v) = self.agy_transcript(a, path, after, limit, around) {
+            if let Some(v) = self.agy_transcript(a, path, after, limit, around, latest) {
                 return Ok(v);
             }
         }
@@ -638,7 +638,7 @@ impl TranscriptCache {
         if let (Some(path), "omp-jsonl" | "claude-jsonl" | "codex-rollout") = (&a.session_path, src) {
             if unreadable(self, path) {
                 crate::harness::degrade(&a.agent_type, "no messages recognized in the session file");
-                return self.transcript(a, after, limit, Some("terminal"), around);
+                return self.transcript(a, after, limit, Some("terminal"), around, latest);
             }
             // the tag carries the btw signature: a btw entry placed mid-list changes it, and the
             // client reloads (replace) instead of appending by count
@@ -649,6 +649,7 @@ impl TranscriptCache {
             // cursor "m<count>:<file tag>"; a cursor from another session file means start over
             let parsed =
                 after.and_then(|c| c.strip_prefix('m')).and_then(|c| c.split_once(':')).filter(|(_, t)| *t == tag).and_then(|(n, _)| n.parse::<usize>().ok());
+            let parsed = parsed.filter(|n| !(latest && too_far(msgs, *n, limit)));
             let replace = after.is_some() && parsed.is_none();
             let (start, end) = window(msgs, parsed, around, limit);
             return Ok(json!({
@@ -717,15 +718,16 @@ impl TranscriptCache {
 impl TranscriptCache {
     /// agy conversation db → messages (user/assistant/tool), incremental by step idx.
     /// None when the db can't be read or decoded (caller falls back to the terminal).
-    fn agy_transcript(&mut self, a: &Agent, db: &Path, after: Option<&str>, limit: usize, around: Option<&str>) -> Option<Value> {
+    fn agy_transcript(&mut self, a: &Agent, db: &Path, after: Option<&str>, limit: usize, around: Option<&str>, latest: bool) -> Option<Value> {
         let msgs = self.agy_messages(db)?;
         let tag: String = db.file_stem().map(|s| s.to_string_lossy().chars().take(8).collect()).unwrap_or_default();
         let parsed =
             after.and_then(|c| c.strip_prefix('m')).and_then(|c| c.split_once(':')).filter(|(_, t)| *t == tag).and_then(|(n, _)| n.parse::<usize>().ok());
+        let parsed = parsed.filter(|n| !(latest && too_far(&msgs, *n, limit)));
         let (start, end) = window(&msgs, parsed, around, limit);
         Some(json!({
             "agent": a.name, "source": "antigravity-db", "mappingConfidence": "exact",
-            "cursor": format!("m{end}:{tag}"), "messages": &msgs[start..end], "state": a.state, "tool": a.tool,
+            "cursor": format!("m{end}:{tag}"), "messages": &msgs[start..end], "replace": after.is_some() && parsed.is_none(), "state": a.state, "tool": a.tool,
         }))
     }
 
@@ -788,6 +790,12 @@ impl TranscriptCache {
     }
 }
 
+/// A page that comes back to a chat (`latest`) after more than one window of new messages, or to a
+/// file that has fewer than it saw, starts over with the latest window instead of paging forward.
+fn too_far(msgs: &[Msg], seen: usize, limit: usize) -> bool {
+    seen > msgs.len() || msgs.len() - seen + 3 > limit
+}
+
 /// Message window: after a cursor, around a message id (centered), else the last `limit`.
 fn window(msgs: &[Msg], after: Option<usize>, around: Option<&str>, limit: usize) -> (usize, usize) {
     let total = msgs.len();
@@ -804,6 +812,15 @@ fn window(msgs: &[Msg], after: Option<usize>, around: Option<&str>, limit: usize
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_page_coming_back_gets_what_is_new_or_the_latest_window() {
+        let msgs: Vec<Msg> = (0..500).map(|i| msg(format!("i{i}"), "user", String::new(), None, None)).collect();
+        assert!(!too_far(&msgs, 500, 200) && !too_far(&msgs, 303, 200));
+        assert_eq!(window(&msgs, Some(303), None, 200), (300, 500), "everything new fits in one answer");
+        assert!(too_far(&msgs, 302, 200), "a gap would be left");
+        assert!(too_far(&msgs, 501, 200), "the file was rewritten shorter");
+    }
 
     #[test]
     fn ask_answers_show_as_user_messages() {

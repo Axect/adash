@@ -50,7 +50,7 @@ A dashboard message carries a `clientId`. The server records it (`sent.json`, tw
 
 ## Conversation view
 
-`GET /api/agents/{name}/transcript` parses the session file per harness into messages (user, assistant, tool, system, shell, error, side questions) with a cursor so the browser fetches only what is new. Without a session file the chat shows the terminal screen.
+`GET /api/agents/{name}/transcript` parses the session file per harness into messages (user, assistant, tool, system, shell, error, side questions) with a cursor so the browser fetches only what is new. The browser keeps the last 200 messages of the 50 last opened chats in IndexedDB (key: agent identity) and resumes from their cursor; with `latest=1` a cursor more than one window behind gets the latest window (`replace`) instead of the next page. Without a session file the chat shows the terminal screen.
 
 ## Questions
 

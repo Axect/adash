@@ -792,7 +792,7 @@
     });
     // The stream says when the open conversation grows; asked every 2 s only where it cannot tell (terminal text,
     // another host, no session file yet, a sent message not in the file yet), else every 15 s to be safe.
-    const told = () => sync?.live() && /^(?!terminal|pending|remote)./.test(ov.tx?.source || "") && !ov.tx.unavailable && !ov.pending.length;
+    const told = () => sync?.live() && /^(?!terminal|pending|remote)./.test(ov.tx?.source || "") && !ov.tx.unavailable && !ov.tx.resumed && !ov.pending.length;
     setInterval(() => { if (ov.open && ov.name && !idle() && (!told() || Date.now() - ov.polledAt > 15000)) pollTranscript(); }, 2000);
     setInterval(tickCountdowns, 1000);
     setInterval(renderWorkLine, 1000);
@@ -810,7 +810,44 @@
     try { localStorage.setItem(BOARD_KEY, JSON.stringify({ ...s, at: connLastOk })); saveBoard.id = s.id; } catch { localStorage.removeItem(BOARD_KEY); } // storage full
   }
   // Access refused (device revoked or not approved yet): nothing of the board stays on it.
-  function forgetBoard() { sync?.forget(); for (const l of ["ko", "en"]) localStorage.removeItem(`adash.board.${l}`); }
+  function forgetBoard() { sync?.forget(); ov.txKey = null; chats.clear(); for (const l of ["ko", "en"]) localStorage.removeItem(`adash.board.${l}`); }
+  // ---------- recent conversations kept on this device (IndexedDB): a chat opens with what it last showed, also
+  // without a link, and then only the newer messages are asked for ----------
+  const CHAT_KEEP = 50, CHAT_MSGS = 200, CHAT_MS = 30 * 86400e3;
+  const chats = (() => {
+    let db = null;
+    const open = () => (db ||= new Promise((ok, no) => {
+      const r = indexedDB.open("adash", 1);
+      r.onupgradeneeded = () => r.result.createObjectStore("chats", { keyPath: "key" }).createIndex("at", "at");
+      r.onsuccess = () => ok(r.result); r.onerror = r.onblocked = () => no(r.error);
+    }));
+    // One transaction; a browser that refuses storage (private window, full disk) just has no saved chats.
+    const run = async (mode, f) => {
+      try {
+        const t = (await open()).transaction("chats", mode), out = f(t.objectStore("chats"));
+        return await new Promise((ok, no) => { t.oncomplete = () => ok(out?.result); t.onerror = t.onabort = () => no(t.error); });
+      } catch { return undefined; }
+    };
+    return {
+      get: (key) => Promise.race([run("readonly", (s) => s.get(key)), new Promise((ok) => setTimeout(ok, 500))]), // never holds up the chat
+      put: (c) => run("readwrite", (s) => {
+        s.put(c);
+        const q = s.index("at").getAllKeys(); // oldest first
+        q.onsuccess = () => q.result.slice(0, -CHAT_KEEP).forEach((k) => s.delete(k));
+        const old = s.index("at").openKeyCursor(IDBKeyRange.upperBound(Date.now() - CHAT_MS));
+        old.onsuccess = () => { const c = old.result; if (c) { s.delete(c.primaryKey); c.continue(); } };
+      }),
+      clear: () => run("readwrite", (s) => s.clear()),
+    };
+  })();
+  function saveChat() {
+    clearTimeout(saveChat.t); saveChat.t = 0;
+    const tx = ov.tx, key = ov.txKey;
+    // only a real session's latest messages (its cursor is "m<count>:<file>"), not a terminal text or a search hit's page
+    if (FIXTURE || !key || !tx?.dirty || tx.resumed || tx.around || !/^m\d+:/.test(tx.cursor || "")) return;
+    tx.dirty = false;
+    chats.put({ key, at: Date.now(), got: tx.got, source: tx.source, mappingConfidence: tx.mappingConfidence, cursor: tx.cursor, messages: tx.messages.slice(-CHAT_MSGS) });
+  }
   function startSync() {
     let saved = null, side = 0;
     try { saved = JSON.parse(localStorage.getItem(BOARD_KEY)); } catch { /* unreadable: start empty */ }
@@ -838,8 +875,8 @@
     setInterval(sync.tick, 1000);
     setInterval(saveBoard, 60000);
     setInterval(() => { if (connDownSince == null) flushOutbox(); }, 5000);
-    document.addEventListener("visibilitychange", () => { sync.hidden(document.hidden); if (document.hidden) saveBoard(); else { sync.wake(); updateShell(); if (ov.open && ov.name) pollTranscript(); } });
-    window.addEventListener("pagehide", saveBoard);
+    document.addEventListener("visibilitychange", () => { sync.hidden(document.hidden); if (document.hidden) { saveBoard(); saveChat(); } else { sync.wake(); updateShell(); if (ov.open && ov.name) pollTranscript(); } });
+    window.addEventListener("pagehide", () => { saveBoard(); saveChat(); });
     window.addEventListener("pageshow", (e) => { if (e.persisted) sync.wake(true); });
     window.addEventListener("online", () => sync.wake(true));
     // Wi-Fi ↔ mobile data ("change" also fires for speed estimates: only a new kind of link counts)
@@ -3112,7 +3149,7 @@
       try {
         const r = await api("GET", `/api/agents/${enc(h.agent)}/transcript?around=${enc(h.messageId)}&limit=200`, undefined, { quiet: true });
         if (ov.name !== h.agent) return;
-        if (r?.messages?.length && !r.messages.some((m) => ov.tx?.messages?.some((x) => x.id === m.id))) ov.tx = { ...r, messages: r.messages };
+        if (r?.messages?.length && !r.messages.some((m) => ov.tx?.messages?.some((x) => x.id === m.id))) ov.tx = { ...r, messages: r.messages, around: true };
         renderChat(true);
       } catch { /* the latest page is shown instead */ }
       requestAnimationFrame(() => { const el = [...$("#chat-log").children].find((c) => c._k === h.messageId); if (el) { el.scrollIntoView({ block: "center" }); el.classList.add("hit"); setTimeout(() => el.classList.remove("hit"), 2000); } });
@@ -3252,6 +3289,15 @@
   const FAMILY_LABEL = { adash: "adash", "okabe-ito": "Okabe–Ito (색약 안전)", dracula: "Dracula", catppuccin: "Catppuccin", "tokyo-night": "Tokyo Night", nord: "Nord", gruvbox: "Gruvbox", solarized: "Solarized", "rose-pine": "Rosé Pine", kanagawa: "Kanagawa", everforest: "Everforest", github: "GitHub", modus: "Modus", one: "One (Atom)", ayu: "Ayu", flexoki: "Flexoki", nightfox: "Nightfox", user: "내 테마" };
   const familyOf = (t) => t.family || (t.source === "user" ? "user" : /^dracula/.test(t.name) ? "dracula" : /^catppuccin/.test(t.name) ? "catppuccin" : /^tokyo-night/.test(t.name) ? "tokyo-night" : /^nord/.test(t.name) ? "nord" : /^gruvbox/.test(t.name) ? "gruvbox" : /^solarized/.test(t.name) ? "solarized" : "adash");
   const swatchHtml = (t) => (t?.swatch?.length ? `<span class="th-sw" aria-hidden="true">${t.swatch.map((c) => `<i style="background:${/^#[0-9a-f]{3,8}$/i.test(c) ? c : "transparent"}"></i>`).join("")}</span>` : "");
+  // One declaration per line ("  --name: value;"); anything else, or a value with unbalanced quotes, is dropped.
+  function themeCss(css) {
+    const decl = css.split("\n").map((l) => /^\s*(--[a-z][a-z0-9-]*):\s*([#\p{L}\p{N} ,._"-]+);\s*$/u.exec(l)).filter((m) => m && (m[2].split('"').length - 1) % 2 === 0).map((m) => `  ${m[1]}: ${m[2]};`);
+    return decl.length ? `:root:root {\n${decl.join("\n")}\n}` : "";
+  }
+  // The last light and dark theme stay on the device: right colours from the first moment, also without a link
+  // (the list of themes and the server's default choice come later).
+  let themesListed = false;
+  const keptTheme = () => `adash.themecss.${wantDark() ? "dark" : "light"}`;
   async function applyTheme() {
     const name = activeTheme(), t = themeList.find((x) => x.name === name);
     document.documentElement.dataset.scheme = (t ? t.dark : wantDark()) ? "dark" : "light";
@@ -3259,10 +3305,9 @@
     // Every theme, light and dark included, comes from the server (the single definition); style.css keeps the
     // same light/dark values only as the fallback before JS runs or when the request fails.
     let css = "";
-    try { const r = await fetch(FIXTURE ? `fixture_theme_${name}.css` : `/api/themes/${encodeURIComponent(name)}.css`, { cache: "no-store" }); if (r.ok) css = await r.text(); } catch { /* fallback: style.css */ }
-    // One declaration per line ("  --name: value;"); anything else, or a value with unbalanced quotes, is dropped.
-    const decl = css.split("\n").map((l) => /^\s*(--[a-z][a-z0-9-]*):\s*([#\p{L}\p{N} ,._"-]+);\s*$/u.exec(l)).filter((m) => m && (m[2].split('"').length - 1) % 2 === 0).map((m) => `  ${m[1]}: ${m[2]};`);
-    $("#theme-css").textContent = decl.length ? `:root:root {\n${decl.join("\n")}\n}` : "";
+    try { const r = await fetch(FIXTURE ? `fixture_theme_${name}.css` : `/api/themes/${encodeURIComponent(name)}.css`, { cache: "no-store" }); if (r.ok) css = await r.text(); } catch { /* the kept one, else style.css */ }
+    if (css && themesListed) localStorage.setItem(keptTheme(), css); else css = localStorage.getItem(keptTheme()) || css;
+    $("#theme-css").textContent = themeCss(css);
     requestAnimationFrame(() => { if (typeof measureTkSlot === "function") measureTkSlot(); });
     document.body.classList.toggle("dense", getComputedStyle(document.documentElement).getPropertyValue("--density").trim() === "compact");
     // Files the server refused (built-in name, bad name, duplicate) are listed too, so a theme that never shows up is explained.
@@ -3277,7 +3322,7 @@
       const fx = FIXTURE ? await fetch("fixture_themes.json").then((x) => (x.ok ? x.json() : null)).catch(() => null) : null;
       const r = fx || FIXTURE ? fx || { version: 1, dir: "~/.config/adash/themes", themes: [{ name: "light", source: "builtin", dark: false }, { name: "dark", source: "builtin", dark: true }, { name: "high-contrast", source: "builtin", dark: false }, { name: "ink", source: "builtin", dark: true }, { name: "solarized-ish", source: "user", base: "dark", dark: true, path: "~/.config/adash/themes/solarized-ish.toml", warnings: ["signal.turn-text on signal.turn-bg: contrast 3.80:1 (text needs 4.5:1)"], errors: [] }], refused: [{ path: "~/.config/adash/themes/dark.toml", reason: "name \"dark\" is a built-in theme" }] }
         : await api("GET", "/api/themes", undefined, { quiet: true });
-      if (r?.themes?.length) themeList = r.themes;
+      if (r?.themes?.length) { themeList = r.themes; themesListed = !FIXTURE; }
       // No saved choice on this device: the server's defaults ([theme] in config; adash dark / catppuccin-latte).
       if (!localStorage.getItem("adash.theme") && r?.defaults) { if (r.defaults.light) themeCfg.light = r.defaults.light; if (r.defaults.dark) themeCfg.dark = r.defaults.dark; }
       if (r?.dir) themeDir = r.dir;
@@ -3331,6 +3376,7 @@
   $("#fp-theme-q")?.addEventListener("input", () => fillThemeSelects());
   // Called from setState: a saved theme file bumps themeVersion → reload the list and the active CSS.
   function themeVersionSeen(v) { if (v == null) return; if (themeVer != null && v !== themeVer) loadThemes(); themeVer = v; }
+  if (!FIXTURE) { document.documentElement.dataset.scheme = wantDark() ? "dark" : "light"; $("#theme-css").textContent = themeCss(localStorage.getItem(keptTheme()) || ""); }
   loadThemes();
 
   // ---------- project hide / close all / archive (v32) ----------
@@ -3840,7 +3886,7 @@
     if (name !== ov.name) {
       // Composer state is per agent: the text draft and attachments (chips, uploads, failures) stay with their agent.
       if (ov.name) composerTextBy.set(ov.name, $("#composer-text").value);
-      ov.name = name; ov.tx = null; ov.pending = []; ov.cmdRuns = []; ov.held = null; ov.openGroups.clear(); ov.lastLogHtml = ""; ov.lastInfoHtml = ""; ov.view = "chat";
+      saveChat(); ov.name = name; ov.tx = null; ov.txKey = null; ov.pending = []; ov.cmdRuns = []; ov.held = null; ov.openGroups.clear(); ov.lastLogHtml = ""; ov.lastInfoHtml = ""; ov.view = "chat";
       $("#send-result").textContent = ""; $("#composer-text").value = composerTextBy.get(name) || ""; renderAtts();
       $("#chat-log").innerHTML = ""; $("#chat-log")._h = null;
       // another host's agent: its screen first (its conversation lives on that host; the chat shows its last answer)
@@ -3857,7 +3903,7 @@
     if (name) pollTranscript(true);
   }
   function closeChat() {
-    ov.open = false; $("#overlay").hidden = true; sync?.watch(null);
+    saveChat(); ov.open = false; $("#overlay").hidden = true; sync?.watch(null);
     document.body.classList.remove("ov-open");
     render();
   }
@@ -3878,9 +3924,22 @@
     }
     ov.polling = true;
     try {
-      const after = ov.tx && ov.tx.source !== "terminal" && ov.tx.cursor ? `&after=${enc(ov.tx.cursor)}` : "";
-      const r = await api("GET", `/api/agents/${enc(name)}/transcript?limit=200${after}`, undefined, { quiet: true, timeout: 20000 });
+      const key = agentKey(agentBy(name));
+      if (ov.tx && ov.txKey !== key) { saveChat(); ov.tx = null; } // the agent went on in another session
+      ov.txKey = key;
+      if (!ov.tx && key && !FIXTURE) {
+        const c = await chats.get(key);
+        if (name !== ov.name) return;
+        if (c && !ov.tx) { ov.tx = { ...c, resumed: true }; renderChat(true); initial = false; }
+      }
+      const get = (q) => api("GET", `/api/agents/${enc(name)}/transcript?limit=${CHAT_MSGS}${q}`, undefined, { quiet: true, timeout: 20000 });
+      const old = ov.tx?.resumed ? ov.tx.messages : null;
+      let r = await get(ov.tx && ov.tx.source !== "terminal" && ov.tx.cursor ? `&after=${enc(ov.tx.cursor)}${old ? "&latest=1" : ""}` : "");
+      // The answer starts with the last 3 messages the cursor covers. Saved ones that do not line up (another
+      // version of the server counted them differently) are dropped.
+      if (old && name === ov.name && !r.replace && r.messages?.[0]?.id !== old[Math.max(0, old.length - 3)]?.id) r = { ...(await get("")), replace: true };
       if (name !== ov.name) return;
+      const was = ov.tx;
       // replace:true (e.g. a btw inserted mid-conversation) = the full list again; otherwise append new ids and
       // refresh ones the server re-sent (btw status pending → answered, streaming answers).
       if (!ov.tx || r.replace || r.source === "terminal" || ov.tx.source !== r.source) ov.tx = { ...r, messages: r.messages || [] };
@@ -3891,6 +3950,9 @@
         ov.tx = { ...r, messages: kept.concat((r.messages || []).filter((m) => !seen.has(m.id))) };
       }
       ov.tx.unavailable = false;
+      ov.tx.around = !r.replace && was?.around; ov.tx.got = Date.now();
+      ov.tx.dirty = was?.dirty || was?.cursor !== r.cursor || (r.replace && r.messages?.length > 0);
+      if (ov.tx.dirty) saveChat.t ||= setTimeout(saveChat, 3000);
     } catch (e) {
       if (name !== ov.name || (netFail(e) && ov.tx && !ov.tx.unavailable)) return; // a dropped request: the conversation stays
       // Backend without the transcript endpoint: fall back to the last message from /api/state.
@@ -5036,6 +5098,15 @@ html = `<dl class="kv"><dt>제목</dt><dd>${esc(a.title || "-")}</dd>
   function renderWorkLine() {
     const el = $("#work-line");
     const a = ov.open && ov.name && agentBy(ov.name);
+    // The banner of a lost link is behind the chat: say here that this is the saved conversation.
+    if (ov.open && ov.name && !$("#conn-banner").hidden && connDownSince != null) {
+      el.hidden = false;
+      const got = ov.tx?.unavailable ? null : ov.tx?.got, d = got && new Date(got);
+      const at = d && d.toLocaleString(window.ADASH_LANG === "en" ? "en-US" : "ko-KR", { ...(d.toDateString() === new Date().toDateString() ? {} : { month: "short", day: "numeric" }), hour: "numeric", minute: "2-digit" });
+      const html = `<span class="dot off"></span>${esc(L2("연결 끊김", "No connection"))}${at ? ` · ${esc(L2(`${at}까지 받은 대화입니다`, `conversation as of ${at}`))}` : ""}`;
+      if (el._h !== html) { el.innerHTML = html; el._h = html; }
+      return;
+    }
     const unread = !!a && a.state !== "working" && a.unread && !a.remote;
     if (!a || (a.state !== "working" && !unread)) { el.hidden = true; return; }
     el.hidden = false;
@@ -5926,6 +5997,10 @@ html = `<dl class="kv"><dt>제목</dt><dd>${esc(a.title || "-")}</dd>
     // Option cards are role=button divs: Enter/Space pick them like buttons.
     else if ((e.key === "Enter" || e.key === " ") && e.target.matches?.('.ask-opt[data-act="ask-pick"]')) { e.preventDefault(); e.stopPropagation(); e.target.click(); }
   });
+  // The chat gets shorter (a line above the message box, the phone's keyboard): its end stays in view.
+  { const log = $("#chat-log"); let end = true;
+    log.addEventListener("scroll", () => { end = log.scrollHeight - log.scrollTop - log.clientHeight < 40; }, { passive: true });
+    new ResizeObserver(() => { if (end) log.scrollTop = log.scrollHeight; }).observe(log); }
   // Phone: the usage line under the name opens the usage section; a tap on a message shows its copy button.
   $("#ov-sub").addEventListener("click", () => { const um = $("#usage-m"); um.open = !um.open; });
   $("#chat-log").addEventListener("click", (e) => {
