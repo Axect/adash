@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.10.0 — 2026-12-28
 
 - Recent conversations are kept on the device (the last 200 messages of the 50 last opened chats, up to 30 days): a chat you opened before shows at once, also without a connection, and only newer messages are downloaded. They are deleted when the device's access is revoked. Without a connection the chat says so and until when it was received, and the page keeps your theme.
 - An unread answer can be marked read inside the chat: "Mark read" above the message box (stays in the chat) and "Read, next" (opens the next one on your turn). On a phone the only way was swiping its card in the list.
