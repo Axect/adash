@@ -220,11 +220,13 @@ impl Collector {
             // trusted mapping (exact / title / pinned): the session record drives the agent's state
             let mapped = sess.exact;
             let (mut code, mut title) = split_title(&p.title, &[project.as_str(), "agy"]);
+            let mut session_title = false;
             if code.is_none() {
                 if let Some(st) = &sess.title {
                     let (c2, t2) = split_title(st, &[]);
                     code = c2;
                     title = t2;
+                    session_title = !title.is_empty();
                 }
             }
             let prompt = if mapped { sess.turn.prompt.clone().unwrap_or_default() } else { String::new() };
@@ -235,7 +237,8 @@ impl Collector {
             if command_title {
                 title = String::new();
             }
-            if code.is_none() && (title.is_empty() || title == "ready" || title.contains(": ") || title.contains(" - ")) {
+            // the session's own title stays even with a ": " in it; a shell title does not
+            if code.is_none() && (title.is_empty() || title == "ready" || (!session_title && (title.contains(": ") || title.contains(" - ")))) {
                 title = if prompt.is_empty() { title } else { prompt_title(&prompt) };
             }
             let mut state = "idle".to_string();

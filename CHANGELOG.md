@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- An agent without a name keeps one label (`<project>-<harness>`, a second one gets " (2)"). The label used to include the first words of the title or your last message, so it changed with every message.
+- An omp session's own title is shown even when it contains a colon; the last message was shown instead.
+
 ## 0.10.0 — 2026-12-28
 
 - Recent conversations are kept on the device (the last 200 messages of the 50 last opened chats, up to 30 days): a chat you opened before shows at once, also without a connection, and only newer messages are downloaded. They are deleted when the device's access is revoked. Without a connection the chat says so and until when it was received, and the page keeps your theme.

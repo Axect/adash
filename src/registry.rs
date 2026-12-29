@@ -103,7 +103,8 @@ impl Registry {
     /// agents ever show the same name, whatever the source: a chosen name (override/self)
     /// claims it first; a title codename equal to a chosen name or shared by several agents is
     /// marked ambiguous and shown as `<CODE> · <first title words>` (≤24 chars); any remaining
-    /// clash gets " (2)", " (3)".
+    /// clash gets " (2)", " (3)" in identity order. The fallback is the bare base: titles change
+    /// with every message, and a name must not.
     pub fn names(&self, wanted: &[(String, Option<String>, String, String)]) -> HashMap<String, (String, &'static str, bool)> {
         let chosen = |id: &str| self.overrides.get(id).map(|n| (n.clone(), "override")).or_else(|| self.self_names.get(id).map(|s| (s.name.clone(), "self")));
         let mut code_count: HashMap<&str, usize> = HashMap::new();
@@ -124,7 +125,7 @@ impl Registry {
         let mut out = HashMap::new();
         // chosen names first so they keep their name when a codename collides
         let mut order: Vec<&(String, Option<String>, String, String)> = wanted.iter().collect();
-        order.sort_by_key(|w| chosen(&w.0).is_none());
+        order.sort_by_key(|w| (chosen(&w.0).is_none(), &w.0));
         for (id, code, base, title) in order {
             let mut v = if let Some((n, src)) = chosen(id) {
                 if taken.contains(&n) {
@@ -137,7 +138,7 @@ impl Registry {
             } else if let Some(c) = code {
                 (with_words(c, title), "title", true)
             } else {
-                (with_words(base, title), "fallback", true)
+                (base.clone(), "fallback", true)
             };
             if taken.contains(&v.0) {
                 let stem = v.0.clone();
@@ -208,6 +209,11 @@ mod name_tests {
         assert_eq!(n["main"], ("PLANNER".to_string(), "override", false));
         assert_eq!(n["astra"].0, "PLANNER · Critique");
         assert!(n["astra"].2, "a codename taken by a chosen name is ambiguous");
+        // an unnamed agent keeps its name when its title changes; a second one is numbered by
+        // identity, whatever order the terminals are listed in
+        assert_eq!(n["argon"].0, "galaxy-survey-omp");
+        let n = r.names(&[w("b", None, "Another title"), w("a", None, "Fix the plot")]);
+        assert_eq!((n["a"].0.as_str(), n["b"].0.as_str()), ("galaxy-survey-omp", "galaxy-survey-omp (2)"));
         // two overrides with the same name: the second is set apart
         r.overrides.insert("astra".into(), "PLANNER".into());
         let n = r.names(&[w("main", None, "a"), w("astra", None, "b")]);
