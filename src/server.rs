@@ -833,6 +833,39 @@ fn form_row_has(row: &str, label: &str) -> bool {
     })
 }
 
+/// Marks omp draws before a choice or a field: radio, checkbox, "answered".
+const FORM_MARKS: &[char] = &['○', '◯', '◉', '●', '☐', '☑', '☒', '✓', '\u{f10c}', '\u{f192}', '\u{f111}', '\u{f096}', '\u{f14a}', '\u{f046}'];
+
+/// A form row without its cursor.
+fn form_text(row: &str) -> &str {
+    row.trim_start_matches(['❯', '›', '▶', '→', '\u{f054}']).trim_start()
+}
+
+/// Is row `i` part of a field (a choice, a field's name, the shortened choices under a folded
+/// field's name, Submit)? The form's own text may repeat a choice's words.
+fn form_field_row(rows: &[(String, bool)], i: usize) -> bool {
+    let marked = |i: usize| form_text(&rows[i].0).starts_with(FORM_MARKS);
+    marked(i) || rows[i].0.trim() == "Submit" || (i > 0 && !rows[i].0.is_empty() && marked(i - 1))
+}
+
+/// Is `row` (the cursor's) the one labelled `label`? The whole row counts, a long label shows
+/// only its first line: two choices may start with the same words.
+fn form_row_is(row: &str, label: &str) -> bool {
+    let sq = |s: &str| s.chars().filter(|c| !c.is_whitespace()).collect::<String>();
+    let want: String = label.chars().take(14).collect();
+    let lead = |s: &str| sq(s.trim_start_matches(|c: char| !c.is_alphanumeric()).trim_end_matches('…'));
+    row.contains(&want) && (sq(row).contains(&sq(label)) || lead(label).starts_with(&lead(row)))
+}
+
+/// The checkbox on a row: on, off, or None when the row shows none.
+fn form_checked(row: &str) -> Option<bool> {
+    match form_text(row).chars().next()? {
+        '☑' | '☒' | '\u{f14a}' | '\u{f046}' => Some(true),
+        '☐' | '\u{f096}' => Some(false),
+        _ => None,
+    }
+}
+
 /// Typed answers the harness recorded differently from what was sent (whitespace aside):
 /// `[{id, label, sent, recorded}]`. omp 18.20 records `[{name, question, answer}]`, a typed
 /// choice as "Other: …".
@@ -898,12 +931,12 @@ fn op_answer_form(a: &crate::collect::Agent, ask: &crate::ask::Ask, j: &Value, p
                 }
                 return Err((409, "the question box is not on the screen; answer in the terminal".into()));
             };
-            if r[cur].0.contains(&want) {
+            if form_row_is(&r[cur].0, label) {
                 return Ok(());
             }
             // the target elsewhere on the screen, also inside an answered field omp 19 folds to one
             // row of shortened choices ("a…   ✓ b…   c…")
-            let t = r.iter().position(|x| !x.1 && form_row_has(&x.0, label));
+            let t = (0..r.len()).find(|i| !r[*i].1 && form_field_row(&r, *i) && form_row_has(&r[*i].0, label));
             let stuck = last_cur.as_deref() == Some(r[cur].0.as_str());
             let mut k = match t {
                 Some(t) if t < cur => "Up",
@@ -990,10 +1023,19 @@ fn op_answer_form(a: &crate::collect::Agent, ask: &crate::ask::Ask, j: &Value, p
                     key("Enter")?;
                 }
                 crate::ask::Answer::Many(ix) => {
-                    for i in ix {
-                        goto(&q.options.get(*i).ok_or((400u16, format!("no option {i} in '{}'", q.id)))?.label)?;
-                        key("Space")?;
-                        std::thread::sleep(Duration::from_millis(150));
+                    if let Some(i) = ix.iter().find(|i| **i >= q.options.len()) {
+                        return Err((400u16, format!("no option {i} in '{}'", q.id)));
+                    }
+                    // Space toggles: only a box that is not as wanted gets it (one checked by the
+                    // form, or by an earlier attempt, would be turned around)
+                    for (i, o) in q.options.iter().enumerate() {
+                        let on = ix.contains(&i);
+                        goto(&o.label)?;
+                        let now = rows().iter().find(|x| x.1).and_then(|x| form_checked(&x.0));
+                        if now.map_or(on, |s| s != on) {
+                            key("Space")?;
+                            std::thread::sleep(Duration::from_millis(150));
+                        }
                     }
                 }
                 crate::ask::Answer::Text(t) => {
@@ -5131,6 +5173,38 @@ mod retry_tests {
 
     /// 2026-11-11: a long description filled the first page of a paged form; the box is there,
     /// the fields are not visible, so the answer must turn the page instead of giving up.
+    #[test]
+    fn form_rows_are_told_from_the_forms_text() {
+        let s: Vec<String> = [
+            "╭─ Ask · 2 of 3 answered ──╮",
+            "│       title: Phase 1A baseline check",
+            "│ Scope",
+            "│ ❯ ◉ Approve",
+            "│   ○ Hold",
+            "│",
+            "│ ✓ Lesson too",
+            "│    ✓ Lesson too",
+            "│",
+            "│ ✓ First scope",
+            "│    ✓ Phase 1A baseline c…   Records only",
+            "│",
+            "│   Submit",
+            "╰──╯",
+        ]
+        .iter()
+        .map(|x| x.to_string())
+        .collect();
+        let r = super::form_rows(&s);
+        let hit = |l: &str| (0..r.len()).find(|i| !r[*i].1 && super::form_field_row(&r, *i) && super::form_row_has(&r[*i].0, l));
+        assert_eq!(hit("Phase 1A baseline check and tests"), Some(9), "the choice, not the text above the fields");
+        assert_eq!((hit("Hold"), hit("Submit")), (Some(3), Some(11)));
+        // choices starting with the same words; a wrapped label shows its first line
+        assert!(super::form_row_is("❯ ○ Phase 1A baseline check and", "Phase 1A baseline check and tests"));
+        assert!(!super::form_row_is("❯ ○ Phase 1A baseline check only", "Phase 1A baseline check and tests"));
+        assert!(super::form_row_is("❯ ○ Other: type your own", "Other") && !super::form_row_is("❯ ○ Approve", "Approve and go"));
+        assert_eq!(["❯ ☑ A", "☐ A", "\u{f14a} A", "○ A"].map(super::form_checked), [Some(true), Some(false), Some(true), None]);
+    }
+
     #[test]
     fn long_form_first_page_has_a_box_but_no_cursor() {
         let mut screen: Vec<String> = vec!["╭─ Ask ─── old box".into(), "│ old".into(), "╰─── 2 fields ───".into(), String::new(), "╭─ Ask · 1/2 ─────".into()];
