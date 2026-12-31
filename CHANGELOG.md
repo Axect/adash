@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Answering an omp form in a narrow terminal: a choice whose label wraps onto a second line is found (it failed with "could not reach … in the question box" even with the cursor on it), and choices whose first line is the same are told apart by their whole text.
+
 ## 0.11.0 — 2026-12-31
 
 - A question an omp agent asks from `eval` code (`tool.ask`) shows as a question with its choices and can be answered in the dashboard, also after the agent's turn ended. No call is recorded for it, so the agent looked busy ("wait") or finished. When the form cannot be read whole (choices its code builds at run time), the card says a question is up and opens the terminal.

@@ -806,6 +806,7 @@ fn parse_answer(j: &Value) -> Option<crate::ask::Answer> {
 /// cursor is on each; empty when no box is drawn.
 fn form_rows(s: &[String]) -> Vec<(String, bool)> {
     let Some(top) = s.iter().rposition(|l| l.starts_with('╭') && l.contains("─ Ask")) else { return vec![] };
+    let framed = s[top].trim_end().ends_with('╮');
     s[top + 1..]
         .iter()
         .take_while(|l| !l.starts_with('├') && !l.starts_with('╰'))
@@ -815,9 +816,45 @@ fn form_rows(s: &[String]) -> Vec<(String, bool)> {
             let (c0, c1, c2) = (c.next(), c.next(), c.next());
             let cur =
                 c0 == Some(' ') && c1.is_some_and(|x| x != ' ' && ("\u{f054}›❯▶>→".contains(x) || ('\u{e000}'..='\u{f8ff}').contains(&x))) && c2 == Some(' ');
-            (l.trim().to_string(), cur)
+            // the box's right border and a scroll bar beside it are not the row's text
+            let text = if framed { l.trim_end().strip_suffix('│').unwrap_or(l) } else { l }.trim();
+            let bare = text.trim_end_matches(['█', '▐', '┃', '│', ' ']);
+            let text = match (framed, bare.is_empty()) {
+                (false, _) => text,
+                (true, false) => bare,
+                // an empty line of a text field keeps its own bar
+                (true, true) if text.starts_with('│') => "│",
+                (true, true) => "",
+            };
+            (text.to_string(), cur)
         })
         .collect()
+}
+
+/// A choice's whole text: its row and the rows its label wraps onto.
+fn form_full(rows: &[(String, bool)], i: usize) -> String {
+    let marked = |i: usize| form_text(&rows[i].0).starts_with(FORM_MARKS);
+    let mut out = rows[i].0.clone();
+    if marked(i) {
+        for (k, (t, cur)) in rows.iter().enumerate().skip(i + 1) {
+            if *cur || t.is_empty() || t.starts_with('│') || t == "Submit" || marked(k) {
+                break;
+            }
+            out.push(' ');
+            out.push_str(t);
+        }
+    }
+    out
+}
+
+/// The row of the cursor's choice group whose whole text is exactly `label`: "Yes" is not
+/// "Yes, and push" above it.
+fn form_exact(rows: &[(String, bool)], cur: usize, label: &str) -> Option<usize> {
+    let sq = |s: &str| s.trim_start_matches(|c: char| !c.is_alphanumeric()).chars().filter(|c| !c.is_whitespace()).collect::<String>();
+    let from = rows[..cur].iter().rposition(|x| x.0.is_empty()).map_or(0, |i| i + 1);
+    let to = rows[cur..].iter().position(|x| x.0.is_empty()).map_or(rows.len(), |i| cur + i);
+    let is = |i: &usize| form_text(&rows[*i].0).starts_with(FORM_MARKS) && sq(&form_full(rows, *i)) == sq(label);
+    Some(cur).filter(is).or_else(|| (from..to).find(is))
 }
 
 /// Does a form row show `label`: its first 14 characters, or (omp 19 folds an answered choice
@@ -931,12 +968,13 @@ fn op_answer_form(a: &crate::collect::Agent, ask: &crate::ask::Ask, j: &Value, p
                 }
                 return Err((409, "the question box is not on the screen; answer in the terminal".into()));
             };
-            if form_row_is(&r[cur].0, label) {
+            let exact = form_exact(&r, cur, label);
+            if exact == Some(cur) || (exact.is_none() && form_row_is(&form_full(&r, cur), label)) {
                 return Ok(());
             }
             // the target elsewhere on the screen, also inside an answered field omp 19 folds to one
             // row of shortened choices ("a…   ✓ b…   c…")
-            let t = (0..r.len()).find(|i| !r[*i].1 && form_field_row(&r, *i) && form_row_has(&r[*i].0, label));
+            let t = exact.or_else(|| (0..r.len()).find(|i| !r[*i].1 && form_field_row(&r, *i) && form_row_has(&r[*i].0, label)));
             let stuck = last_cur.as_deref() == Some(r[cur].0.as_str());
             let mut k = match t {
                 Some(t) if t < cur => "Up",
@@ -5203,6 +5241,36 @@ mod retry_tests {
         assert!(!super::form_row_is("❯ ○ Phase 1A baseline check only", "Phase 1A baseline check and tests"));
         assert!(super::form_row_is("❯ ○ Other: type your own", "Other") && !super::form_row_is("❯ ○ Approve", "Approve and go"));
         assert_eq!(["❯ ☑ A", "☐ A", "\u{f14a} A", "○ A"].map(super::form_checked), [Some(true), Some(false), Some(true), None]);
+    }
+
+    #[test]
+    fn a_wrapped_choice_is_read_without_the_box_border() {
+        // omp 19 in a 69-column terminal
+        let s: Vec<String> = [
+            "╭─ Ask ─────────────────────────────────╮",
+            "│ Training scope                        │",
+            "│ ❯ ◉ Both controls once: brightness    │",
+            "│     condition / loss weight only      │",
+            "│   ○ Both controls once: brightness    │",
+            "│     condition / nothing else        █ │",
+            "│   ○ Yes, and push                     │",
+            "│   ○ Yes                               │",
+            "│                                       │",
+            "│ Note                                  │",
+            "│   │                                   │",
+            "│   Submit                              │",
+            "╰───────────────────────────────────────╯",
+        ]
+        .map(String::from)
+        .to_vec();
+        let r = super::form_rows(&s);
+        let first = "Both controls once: brightness condition / loss weight only";
+        let second = "Both controls once: brightness condition / nothing else";
+        assert!(super::form_row_is(&r[1].0, first), "{:?}", r[1].0);
+        assert_eq!(super::form_exact(&r, 1, first), Some(1));
+        assert_eq!(super::form_exact(&r, 1, second), Some(3), "same first line, other choice");
+        assert_eq!(super::form_exact(&r, 5, "Yes"), Some(6), "not 'Yes, and push'");
+        assert_eq!((r[7].0.as_str(), r[9].0.as_str(), r[10].0.as_str()), ("", "│", "Submit"));
     }
 
     #[test]
