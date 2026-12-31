@@ -550,6 +550,56 @@ pub fn dialog_ask(tail: &[String]) -> Option<Vec<AskQuestion>> {
     (!qs.is_empty()).then_some(qs)
 }
 
+/// An omp Ask box is drawn on the screen (not the transcript's preview, "╭─── Ask …").
+pub fn form_up(screen: &[String]) -> bool {
+    screen.iter().any(|l| l.starts_with("╭─ Ask"))
+}
+
+/// Fields in the box, by its title: "Ask" alone is one, more say "Ask · k of N answered".
+fn form_fields(title: &str) -> Option<usize> {
+    title.split(" of ").nth(1).and_then(|r| r.split_whitespace().next()).map_or(Some(1), |n| n.parse().ok())
+}
+
+/// The form in the `eval` code that called `tool.ask`, for a box `screen_form` cannot read (omp
+/// folds the fields without the cursor; text fields). `recs` = the session's last records. Used
+/// only when it fits the box: as many fields as the title says, each one named on the screen, and
+/// no choice the code builds at run time.
+pub fn code_form(recs: &str, screen: &[String], at: i64) -> Option<Ask> {
+    let top = screen.iter().rposition(|l| l.starts_with("╭─ Ask"))?;
+    let total = form_fields(&screen[top])?;
+    let code = recs.lines().rev().filter(|l| l.contains("ask(")).find_map(|l| {
+        let r: Value = serde_json::from_str(l).ok()?;
+        let c = r["message"]["content"].as_array()?.iter().rfind(|c| c["type"] == "toolCall" && c["name"] == "eval")?;
+        c["arguments"]["code"].as_str().filter(|s| s.contains("ask(") && s.contains("<form")).map(String::from)
+    })?;
+    let html = &code[code.rfind("<form")?..];
+    let html = html[..html.find("</form>")?].replace("\\\"", "\"").replace("\\'", "'").replace("\\n", " ");
+    let mut a = from_html(&html, "", at)?;
+    // text joined from variables: string quotes and "+" or "{…}" left in it
+    let built = |t: &str| t.contains(['{', '}']) || ["'+", "+'", "\"+", "+\"", "' +", "+ '", "\" +", "+ \"", "'''", "`"].iter().any(|x| t.contains(x));
+    let shown = squash(&screen[top + 1..].iter().map(|l| inner(l)).collect::<String>());
+    let on_screen = |t: &str| {
+        let want: String = squash(t).chars().take(14).collect();
+        !want.is_empty() && shown.contains(&want)
+    };
+    if a.questions.len() != total {
+        return None;
+    }
+    for q in &mut a.questions {
+        if q.options.iter().any(|o| o.label.is_empty() || built(&o.label)) {
+            return None;
+        }
+        if built(&q.question) || !on_screen(&q.question) {
+            // a lone checkbox has no legend: omp names the field by its choice
+            let first = q.options.first().filter(|o| on_screen(&o.label))?;
+            q.question = first.label.clone();
+        }
+    }
+    a.question = a.questions[0].question.clone();
+    a.intro.retain(|b| b["text"].as_str().is_some_and(|t| !built(t)) || b["src"].as_str().is_some_and(|t| !built(t)));
+    Some(a)
+}
+
 /// The Ask form as the screen draws it, for an ask no session record holds (omp's `tool.ask()`
 /// called from `eval` code: its HTML is built at run time and only the box shows it). Choice
 /// fields only: None when a field cannot be read whole (a text field, a folded or scrolled-off
@@ -614,10 +664,13 @@ pub fn screen_form(screen: &[String], at: i64) -> Option<Ask> {
             join(&mut para, l);
         }
     }
-    // "Ask" alone is one field; more fields say "Ask · k of N answered"
-    let title = screen[top].trim_end_matches(['─', '╮', ' ']);
-    let total = title.split(" of ").nth(1).and_then(|r| r.split_whitespace().next()).map_or(Some(1), |n| n.parse().ok())?;
-    if qs.len() != total || !para.is_empty() || qs.iter().any(|q| q.options.is_empty()) {
+    let total = form_fields(screen[top].trim_end_matches(['─', '╮', ' ']))?;
+    if total == 1 && qs.len() == 1 && qs[0].question.is_empty() {
+        // a group without a legend: the paragraph above it asks
+        qs[0].question = intro.pop().unwrap_or_default();
+    }
+    // an empty question here is a field omp folded to one row of its choices
+    if qs.len() != total || !para.is_empty() || qs.iter().any(|q| q.options.is_empty() || (total > 1 && q.question.is_empty())) {
         return None;
     }
     Some(Ask {
@@ -1207,5 +1260,40 @@ I've updated it.</textarea></label><label><input type="radio" name="action" valu
         assert!(screen_form(&s(&["╭─ Ask ──╮", "│ Name", "│ │ typed", "│   Submit", "╰──╯"]), 7).is_none());
         assert!(screen_form(&s(&["╭─── Ask 1 question ──╮", "│ ○ A", "╰──╯"]), 7).is_none());
         assert!(screen_form(&s(&["hello"]), 7).is_none());
+    }
+
+    #[test]
+    fn a_folded_form_is_read_from_the_calling_code() {
+        let s = |v: &[&str]| v.iter().map(|l| l.to_string()).collect::<Vec<_>>();
+        let scr = s(&[
+            "╭─ Ask · 0 of 3 answered ──╮",
+            "│ Scope",
+            "│ ❯ ○ All",
+            "│   ○ Four",
+            "│",
+            "│ ○ Lesson too",
+            "│     Lesson t…",
+            "│",
+            "│ ○ Name",
+            "│     type here",
+            "│",
+            "│   Submit",
+            "╰──╯",
+        ]);
+        assert!(form_up(&scr) && screen_form(&scr, 1).is_none());
+        let rec = |extra: &str| {
+            let code = format!(
+                r#"r=await tool.ask({{'html':'<form><p>'+long+'</p><fieldset><legend>Scope</legend><label><input type="radio" name="s" value="a">All</label><label><input type="radio" name="s" value="b">Four{extra}</label></fieldset><p>Text '+draft('x')+'</p><label><input type="checkbox" name="l" value="y">Lesson too</label><label>Name <input type="text" name="n"></label></form>'}})"#
+            );
+            json!({"type":"message","message":{"role":"assistant","content":[{"type":"toolCall","name":"eval","arguments":{"code":code}}]}}).to_string()
+        };
+        let a = code_form(&rec(""), &scr, 1).unwrap();
+        let got: Vec<_> = a.questions.iter().map(|q| (q.id.as_str(), q.question.as_str(), q.options.len(), q.multi)).collect();
+        assert_eq!(got, [("s", "Scope", 2, false), ("l", "Lesson too", 1, true), ("n", "Name", 0, false)]);
+        assert!(a.call_id.is_empty() && a.intro.is_empty(), "{:?}", a.intro);
+        // a choice built at run time, another form than the one on the screen, no such call
+        assert!(code_form(&rec("'+x+'"), &scr, 1).is_none());
+        assert!(code_form(&rec(""), &s(&["╭─ Ask · 0 of 3 answered ──╮", "│ Else", "╰──╯"]), 1).is_none());
+        assert!(code_form("", &scr, 1).is_none());
     }
 }

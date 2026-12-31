@@ -4477,7 +4477,7 @@
     // the box is on screen, its record not read yet: no guessed content, nothing to answer
     if (q.askKind === "pending") {
       card.hidden = false;
-      H("#ask-card").innerHTML = `<div class="ask-head"><span class="ask-tag">${t_("질문")}</span><span class="muted small">${esc(L2("질문이 떴습니다 · 내용을 불러오는 중", "A question is up · loading it"))}</span><span class="spacer"></span><button data-act="focus" data-name="${esc(a.name)}">${t_("터미널 열기")}</button></div>`;
+      H("#ask-card").innerHTML = `<div class="ask-head"><span class="ask-tag">${t_("질문")}</span><span class="muted small">${esc(Date.now() - (q.askedAt || 0) > 20000 ? L2("터미널에 질문이 떠 있습니다 · 여기서는 읽을 수 없는 형식이라 터미널에서 답해 주세요", "A question is up in the terminal · its form cannot be read here, answer it there") : L2("질문이 떴습니다 · 내용을 불러오는 중", "A question is up · loading it"))}</span><span class="spacer"></span><button data-act="focus" data-name="${esc(a.name)}">${t_("터미널 열기")}</button></div>`;
       return;
     }
     card.hidden = false;

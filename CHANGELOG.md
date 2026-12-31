@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- A question an omp agent asks from `eval` code (`tool.ask`) shows as a question with its choices and can be answered in the dashboard, also after the agent's turn ended. No call is recorded for it, so the agent looked busy ("wait") or finished. When the form cannot be read whole (text fields, fields scrolled off), the card says a question is up and opens the terminal.
+- A question an omp agent asks from `eval` code (`tool.ask`) shows as a question with its choices and can be answered in the dashboard, also after the agent's turn ended. No call is recorded for it, so the agent looked busy ("wait") or finished. When the form cannot be read whole (choices its code builds at run time), the card says a question is up and opens the terminal.
 - The question card shows the text and pictures an omp form has around its fields, not only the fields.
 - Answering an omp form with a single choice field no longer reports "the question box is hidden or empty" after the answer went in.
 - An agent without a name keeps one label (`<project>-<harness>`, a second one gets " (2)"). The label used to include the first words of the title or your last message, so it changed with every message.

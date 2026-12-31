@@ -1777,6 +1777,22 @@ fn decisions_from_transcript(sh: &Shared, snap: &mut Snapshot) {
     }
 }
 
+/// The last megabyte of a session file, from its first whole record.
+fn session_tail(p: &std::path::Path) -> String {
+    use std::io::{Read, Seek, SeekFrom};
+    let mut buf = Vec::new();
+    let Ok(mut f) = std::fs::File::open(p) else { return String::new() };
+    let from = f.metadata().map_or(0, |m| m.len().saturating_sub(1 << 20));
+    if f.seek(SeekFrom::Start(from)).is_err() || f.read_to_end(&mut buf).is_err() {
+        return String::new();
+    }
+    let s = String::from_utf8_lossy(&buf);
+    match s.find('\n').filter(|_| from > 0) {
+        Some(i) => s[i + 1..].to_string(),
+        None => s.into_owned(),
+    }
+}
+
 /// States in which an Ask box on the screen means the agent waits for the user.
 fn screen_ask_state(state: &str) -> bool {
     matches!(state, "working" | "done" | "idle")
@@ -2232,7 +2248,10 @@ fn scan_auth(sh: &Arc<Shared>) {
         }
         let Ok(lines) = term::screen(h) else { continue };
         let since = known.map_or_else(now_ms, |q| q.asked_at);
-        let q = crate::ask::screen_form(&lines, since);
+        let q = crate::ask::screen_form(&lines, since).or_else(|| {
+            let p = a.session_path.as_deref().filter(|_| crate::ask::form_up(&lines))?;
+            crate::ask::code_form(&session_tail(p), &lines, since)
+        });
         // after the turn only a live form counts, not a box left in the scrollback
         let live = a.state != "done" && a.state != "idle";
         let boxed = || live && lines.iter().any(|l| l.starts_with('╭') && l.contains("─ Ask"));
@@ -4455,6 +4474,14 @@ fn api(sh: &Shared, method: &Method, segs: &[&str], body: &str, query: &str) -> 
                 };
                 if r.is_err() {
                     crate::ask::DASHBOARD_ANSWERS.plock().remove(&call);
+                }
+                // a form read off the screen has no record to close it: drop the card as soon as the
+                // box is gone, not at the next scan (a second click would find no box)
+                if let Some(h) = a.handle.as_deref().filter(|_| call.is_empty()) {
+                    if term::screen(h).is_ok_and(|l| !crate::ask::form_up(&l)) {
+                        sh.screen_ask.plock().remove(h);
+                        refresh(&sh);
+                    }
                 }
                 let ms = now_ms() - t0;
                 let out = match &r {
