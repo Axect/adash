@@ -4494,10 +4494,15 @@
     const recIdx = (x) => (typeof x.recommended === "number" ? x.recommended : x.options.findIndex((o) => o.recommended || /\(추천\)|\(recommended\)/i.test(o.label || "")));
     const sections = choiceSections(qs, (x) => sel.get(x.id) || {}, { agent: a.name, key: q.askedAt || "", act: "ask-pick", unsupported, form: q.askKind === "form", skip: a.agentType === "omp", rec: recIdx });
     const gate = askGate(qs, sel);
+    // what the form says around its fields (a paragraph used as a question is not repeated)
+    const intro = (q.intro || []).filter((b) => (b.kind === "text" ? !qs.some((x) => x.question === b.text) : b.kind === "image" && b.src)).map((b, i) => (b.kind === "text"
+      ? `<div class="md ask-md">${md(b.text, a.name, `${q.askedAt || ""}:intro:${i}`)}</div>`
+      : `<img class="ask-thumb" loading="lazy" alt="${esc(b.alt || "")}" src="${esc(/^https?:/.test(b.src) ? b.src : fileUrl(a.name, b.src, q.askedAt || 0))}" data-view-path="${esc(b.src)}">`)).join("");
     // No parsed options: never label it 권한 요청 (that needs choices); say the choices were not read and point to the terminal.
     const noOpts = qs.every((x) => !x.options.length);
     const title = (q.askKind === "permission" || a.askKind === "permission") && !noOpts ? "권한 요청" : "질문";
     H("#ask-card").innerHTML = `<div class="ask-head"><span class="ask-tag">${title}${qs.length > 1 ? ` ${qs.length}개` : ""}</span><span class="ask-src muted small">${esc(L2(`질문 · ${a.agentType} ask`, `question · ${a.agentType} ask`))}</span><span class="muted small">${q.askedAt ? `${ago(q.askedAt)}부터` : ""}</span><span class="spacer"></span><button data-act="focus" data-name="${n}">터미널 열기</button></div>
+      ${intro ? `<div class="ask-intro">${intro}</div>` : ""}
       ${sections}
       ${noOpts ? `<div class="ask-noopts">선택지를 읽지 못했습니다. 선택지가 있는 질문이면 <button data-act="focus" data-name="${n}">터미널 열기</button>로 확인해 답하세요. 직접 입력으로 답할 수도 있습니다.</div>` : ""}
       ${unsupported ? `<div class="muted small">이 질문은 대시보드에서 답할 수 없습니다. 터미널을 열어 답하세요.</div>` : `<div class="ask-submit"><span class="muted small" id="ask-progress">${gate.missing.length ? esc(L2(`필수 ${gate.missing.length}개 남음`, `${gate.missing.length} required left`)) : ""}</span><button class="primary" data-act="ask-submit" ${gate.missing.length ? "disabled" : ""}>${esc(gate.label)}</button></div>`}`;

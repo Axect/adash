@@ -1245,3 +1245,6 @@ body.mobile .ho { grid-template-columns: 1fr; }
 .cl-tbl { width: 100%; border-collapse: collapse; }
 .cl-tbl td { padding: 4px 6px; border-top: 1px solid var(--border); }
 .cl-tbl tr.done td { opacity: .5; text-decoration: line-through; }
+
+.ask-intro { max-height: 30vh; overflow-y: auto; margin: 0 0 8px; padding-right: 6px; }
+.ask-intro > .md + .md { margin-top: 6px; }

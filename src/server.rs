@@ -196,7 +196,7 @@ pub struct Shared {
     /// handle → its subagents (see `crate::subagents`)
     pub subagents: Mutex<HashMap<String, Value>>,
     /// handle → title of an omp Ask box on the screen (omp 18.18 records the call late)
-    pub screen_ask: Mutex<HashMap<String, String>>,
+    pub screen_ask: Mutex<HashMap<String, crate::ask::Ask>>,
     pub catalog: Mutex<crate::launch::Cached>,
     /// Phase C: approved phones/tablets (tailscale serve), and the tailnet host/allowed logins
     pub devices: Mutex<crate::mobile::Devices>,
@@ -1017,9 +1017,16 @@ fn op_answer_form(a: &crate::collect::Agent, ask: &crate::ask::Ask, j: &Value, p
         }
         std::thread::sleep(Duration::from_millis(250));
     }
-    tag(n, goto("Submit"))?;
+    // a form with one choice field is sent by the Enter that chose: its box is gone already (a
+    // hidden box still draws its empty frame)
+    let sent = n == 1 && rows().is_empty();
+    if !sent {
+        tag(n, goto("Submit"))?;
+    }
     progress("verifying", json!({}));
-    key("Enter")?;
+    if !sent {
+        key("Enter")?;
+    }
     // omp may record the answer late (2026-11-18: 42 s after submitting a 6-field form): the form
     // leaving the screen means it was taken; the record is awaited up to 120 s, and only a form
     // still on the screen then is a failure
@@ -1189,7 +1196,7 @@ pub fn op_answer(a: &crate::collect::Agent, j: &Value, progress: &dyn Fn(&str, V
     use crate::ask::{current_question, excerpt, keys, result_matches, review_answers, review_matches, review_text, screen, Answer, Screen};
     let conflict = |m: &str| (409u16, m.to_string());
     let ask = a.ask.clone().ok_or_else(|| conflict("no open question"))?;
-    if ask.ask_kind == "form" && a.agent_type == "omp" && !ask.call_id.is_empty() {
+    if ask.ask_kind == "form" && a.agent_type == "omp" {
         return op_answer_form(a, &ask, j, progress);
     }
     if ask.ask_kind == "question" && a.agent_type == "claude" && !ask.call_id.is_empty() {
@@ -1770,6 +1777,11 @@ fn decisions_from_transcript(sh: &Shared, snap: &mut Snapshot) {
     }
 }
 
+/// States in which an Ask box on the screen means the agent waits for the user.
+fn screen_ask_state(state: &str) -> bool {
+    matches!(state, "working" | "done" | "idle")
+}
+
 fn attach_drafts(sh: &Shared, snap: &mut Snapshot) {
     // answers that name commits: checked against git in the agent's folder (cached per answer)
     for a in snap.agents.iter_mut().filter(|a| matches!(a.state.as_str(), "done" | "idle" | "asking")) {
@@ -1788,21 +1800,14 @@ fn attach_drafts(sh: &Shared, snap: &mut Snapshot) {
     let subs = sh.subagents.plock();
     let stall_ms = crate::config::get().notifications.stall_minutes as i64 * 60_000;
     for a in snap.agents.iter_mut() {
-        if a.handle.as_ref().is_some_and(|h| sa.contains_key(h)) && a.state == "working" && a.ask.is_none() {
-            // omp's Ask box is up before its call is in the session: asking, with no content yet
-            // ("pending"; the screen around the box is the agent's own text, never the question)
+        if let Some(q) = a.handle.as_ref().and_then(|h| sa.get(h)).filter(|_| screen_ask_state(&a.state) && a.ask.is_none()) {
+            // omp's Ask box is up with no call in the session: read off the screen, or "pending"
+            // (no content: the text around the box is never taken for the question)
             a.state = "asking".into();
+            a.state_since = q.asked_at;
+            a.tool = None;
             a.needs_human = a.snoozed_until.is_none();
-            a.ask = Some(crate::ask::Ask {
-                question: String::new(),
-                options: vec![],
-                multi: false,
-                questions: vec![],
-                asked_at: now_ms(),
-                ask_kind: "pending",
-                call_id: String::new(),
-                intro: vec![],
-            });
+            a.ask = Some(q.clone());
         }
         a.stalled_since =
             a.handle.as_ref().and_then(|h| stall.get(h)).map(|x| x.3).filter(|s| a.state == "working" && stall_ms > 0 && now_ms() - s >= stall_ms);
@@ -2214,13 +2219,42 @@ fn scan_auth(sh: &Arc<Shared>) {
     }
     *sh.auth.plock() = found;
     *sh.queued.plock() = queued;
-    // omp Ask box on screen before its tool call is in the session file
+    // omp Ask box on screen with no ask call in the session file: not written yet, or asked from
+    // `eval` code (`tool.ask`), which may outlive the turn. The snapshot already carries what the
+    // last scan found (no call id), so those agents are looked at again.
+    let prev_sa = sh.screen_ask.plock().clone();
     let mut sa = HashMap::new();
-    for a in agents.iter().filter(|a| a.agent_type == "omp" && a.state == "working" && a.ask.is_none()) {
+    for a in agents.iter().filter(|a| a.agent_type == "omp") {
         let Some(h) = &a.handle else { continue };
+        let known = prev_sa.get(h).filter(|_| a.state == "asking" && a.ask.as_ref().is_some_and(|q| q.call_id.is_empty()));
+        if known.is_none() && !(screen_ask_state(&a.state) && a.ask.is_none()) {
+            continue;
+        }
         let Ok(lines) = term::screen(h) else { continue };
-        if lines.iter().any(|l| l.starts_with('╭') && l.contains("─ Ask")) {
-            sa.insert(h.clone(), String::new());
+        let since = known.map_or_else(now_ms, |q| q.asked_at);
+        let q = crate::ask::screen_form(&lines, since);
+        // after the turn only a live form counts, not a box left in the scrollback
+        let live = a.state != "done" && a.state != "idle";
+        let boxed = || live && lines.iter().any(|l| l.starts_with('╭') && l.contains("─ Ask"));
+        let q = q.or_else(|| {
+            boxed().then(|| crate::ask::Ask {
+                question: String::new(),
+                options: vec![],
+                multi: false,
+                questions: vec![],
+                asked_at: since,
+                ask_kind: "pending",
+                call_id: String::new(),
+                intro: vec![],
+            })
+        });
+        if let Some(mut q) = q {
+            // another form in the same terminal is another question
+            let labels = |q: &crate::ask::Ask| q.questions.iter().flat_map(|x| x.options.iter().map(|o| o.label.clone())).collect::<Vec<_>>();
+            if known.is_some_and(|k| k.ask_kind == "form" && q.ask_kind == "form" && labels(k) != labels(&q)) {
+                q.asked_at = now_ms();
+            }
+            sa.insert(h.clone(), q);
         }
     }
     *sh.screen_ask.plock() = sa;

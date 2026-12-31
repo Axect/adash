@@ -550,6 +550,88 @@ pub fn dialog_ask(tail: &[String]) -> Option<Vec<AskQuestion>> {
     (!qs.is_empty()).then_some(qs)
 }
 
+/// The Ask form as the screen draws it, for an ask no session record holds (omp's `tool.ask()`
+/// called from `eval` code: its HTML is built at run time and only the box shows it). Choice
+/// fields only: None when a field cannot be read whole (a text field, a folded or scrolled-off
+/// one, by the "k of N" in the title), so an answer never submits a form with an unread field.
+pub fn screen_form(screen: &[String], at: i64) -> Option<Ask> {
+    const OFF: &[char] = &['○', '◯', '☐', '\u{f10c}', '\u{f096}'];
+    const ON: &[char] = &['◉', '●', '☑', '☒', '\u{f192}', '\u{f111}', '\u{f14a}', '\u{f046}'];
+    const BOXES: &[char] = &['☐', '☑', '☒', '\u{f096}', '\u{f14a}', '\u{f046}'];
+    let top = screen.iter().rposition(|l| l.starts_with("╭─ Ask"))?;
+    // the row without its frame, scrollbar and cursor
+    let clean = |l: &str| -> Option<String> {
+        let t = l.strip_prefix('│')?.trim_end().trim_end_matches('│').trim_end().trim_end_matches(['│', '█']).trim();
+        Some(t.trim_start_matches(['❯', '›', '\u{f054}']).trim_start().to_string())
+    };
+    let rows: Vec<String> = screen[top + 1..].iter().map_while(|l| clean(l)).collect();
+    let end = rows.iter().rposition(|l| l == "Submit")?;
+    let mut intro: Vec<String> = vec![];
+    // the paragraph being read: the question, once an option follows it
+    let mut para = String::new();
+    let mut qs: Vec<AskQuestion> = vec![];
+    let mut in_options = false;
+    let join = |s: &mut String, l: &str| {
+        if !s.is_empty() {
+            s.push(' ');
+        }
+        s.push_str(l);
+    };
+    for l in &rows[..end] {
+        let mark = l.chars().next().filter(|c| OFF.contains(c) || ON.contains(c));
+        if let Some(m) = mark {
+            if !in_options {
+                qs.push(AskQuestion {
+                    id: format!("q{}", qs.len() + 1),
+                    question: std::mem::take(&mut para),
+                    options: vec![],
+                    multi: BOXES.contains(&m),
+                    recommended: None,
+                    header: None,
+                    optional: BOXES.contains(&m),
+                });
+                in_options = true;
+            }
+            let q = qs.last_mut()?;
+            let label = l[m.len_utf8()..].trim().to_string();
+            // omp's own free-text row
+            if label.starts_with("Other") {
+                continue;
+            }
+            if ON.contains(&m) && !q.multi {
+                q.recommended = Some(q.options.len());
+            }
+            q.options.push(AskOption { label, description: None });
+        } else if l.is_empty() {
+            if !para.is_empty() {
+                intro.push(std::mem::take(&mut para));
+            }
+            in_options = false;
+        } else if in_options {
+            // a long option wraps onto the next row
+            join(&mut qs.last_mut()?.options.last_mut()?.label, l);
+        } else {
+            join(&mut para, l);
+        }
+    }
+    // "Ask" alone is one field; more fields say "Ask · k of N answered"
+    let title = screen[top].trim_end_matches(['─', '╮', ' ']);
+    let total = title.split(" of ").nth(1).and_then(|r| r.split_whitespace().next()).map_or(Some(1), |n| n.parse().ok())?;
+    if qs.len() != total || !para.is_empty() || qs.iter().any(|q| q.options.is_empty()) {
+        return None;
+    }
+    Some(Ask {
+        question: qs[0].question.clone(),
+        options: qs[0].options.clone(),
+        multi: qs[0].multi,
+        questions: qs,
+        asked_at: at,
+        ask_kind: "form",
+        call_id: String::new(),
+        intro: intro.into_iter().map(|t| serde_json::json!({"kind": "text", "text": t})).collect(),
+    })
+}
+
 /// Which question the dialog shows (index into `qs`), by its (possibly wrapped/cut) title.
 pub fn current_question(title: &str, qs: &[AskQuestion]) -> Option<usize> {
     if title.chars().count() < 4 {
@@ -1090,5 +1172,40 @@ I've updated it.</textarea></label><label><input type="radio" name="action" valu
             let a = open.expect("ask open");
             assert!(!a.questions.is_empty() && a.intro.iter().filter(|b| b["kind"] == "image").count() == 4, "{a:?}");
         }
+    }
+
+    #[test]
+    fn a_form_without_a_record_is_read_off_the_screen() {
+        let s = |v: &[&str]| v.iter().map(|l| l.to_string()).collect::<Vec<_>>();
+        let scr = [
+            "╭─ Ask ──────────────╮",
+            "│   end of a long text │ │",
+            "│                      │ │",
+            "│ state.md is updated. █ │",
+            "│                      █ │",
+            "│ Scope                █ │",
+            "│ ❯ ◉ All five files   █ │",
+            "│   ○ Four files, not  █ │",
+            "│     the lesson       █ │",
+            "│   ○ Hold             █ │",
+            "│   ○ Other: type your own █ │",
+            "│                      █ │",
+            "│   Submit             █ │",
+            "╰──────────────────────╯",
+            " footer",
+        ];
+        let a = screen_form(&s(&scr), 7).unwrap();
+        assert_eq!((a.ask_kind, a.asked_at, a.questions.len(), a.questions[0].question.as_str()), ("form", 7, 1, "Scope"));
+        assert_eq!(a.options.iter().map(|o| o.label.as_str()).collect::<Vec<_>>(), ["All five files", "Four files, not the lesson", "Hold"]);
+        assert_eq!((a.questions[0].recommended, a.questions[0].multi), (Some(0), false));
+        assert_eq!(a.intro.len(), 2);
+        // a second field that is not readable here: no guess
+        let mut two = s(&scr);
+        two[0] = "╭─ Ask · 0 of 2 answered ──╮".into();
+        assert!(screen_form(&two, 7).is_none());
+        // a text field, an answered call's preview, no box
+        assert!(screen_form(&s(&["╭─ Ask ──╮", "│ Name", "│ │ typed", "│   Submit", "╰──╯"]), 7).is_none());
+        assert!(screen_form(&s(&["╭─── Ask 1 question ──╮", "│ ○ A", "╰──╯"]), 7).is_none());
+        assert!(screen_form(&s(&["hello"]), 7).is_none());
     }
 }
