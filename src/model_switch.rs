@@ -102,10 +102,21 @@ fn claude_models() -> Vec<ModelOpt> {
     v
 }
 
-/// The harness's model list, cached an hour (it runs the harness binary). Shared by the model
+/// The harness's model list, kept 10 minutes (it runs the harness binary). Shared by the model
 /// switch and the new-session dialog.
 pub fn models_of(kind: &str) -> Vec<ModelOpt> {
-    // cached an hour, and until the harness binary changes (an update drops or adds models)
+    // a plan change (Antigravity Ultra models) changes the list with the same binary
+    models_within(kind, 600_000)
+}
+
+/// The list as the harness gives it now (at most 5 s old): a provider signed in since the last
+/// read, or missing from it, is in this one. The dialogs ask for it while showing the kept list.
+pub fn models_fresh(kind: &str) -> Vec<ModelOpt> {
+    models_within(kind, 5_000)
+}
+
+fn models_within(kind: &str, max_age_ms: i64) -> Vec<ModelOpt> {
+    // kept until the harness binary changes (an update drops or adds models)
     static CACHE: LazyLock<Mutex<std::collections::HashMap<String, (i64, i64, Vec<ModelOpt>)>>> = LazyLock::new(Default::default);
     let bin = match kind {
         "antigravity" => "agy",
@@ -113,8 +124,7 @@ pub fn models_of(kind: &str) -> Vec<ModelOpt> {
     };
     let bin_mt = crate::launch::find_bin(bin).and_then(|b| std::fs::canonicalize(b).ok()).map(|b| crate::util::mtime_ms(&b)).unwrap_or(0);
     if let Some((at, mt, v)) = CACHE.plock().get(kind) {
-        // 10 min: a plan change (Antigravity Ultra models) changes the list with the same binary
-        if now_ms() - at < 600_000 && *mt == bin_mt && !v.is_empty() {
+        if now_ms() - at < max_age_ms && *mt == bin_mt && !v.is_empty() {
             return v.clone();
         }
     }

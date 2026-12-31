@@ -4041,6 +4041,11 @@ fn api(sh: &Shared, method: &Method, segs: &[&str], body: &str, query: &str) -> 
             *sh.catalog.plock() = crate::launch::Cached::default();
             Ok((200, json!({"ok": true, "config": p})))
         }
+        (Method::Get, ["api", "launch", "catalog"]) if q("fresh").as_deref() == Some("1") => {
+            let v = crate::launch::catalog_fresh();
+            sh.catalog.plock().set(v.clone());
+            Ok((200, v))
+        }
         (Method::Get, ["api", "launch", "catalog"]) => {
             sh.catalog.plock().get(Duration::from_secs(600), || Ok(crate::launch::catalog())).map(|v| (200, v)).map_err(|e| (500, e))
         }
@@ -4331,6 +4336,10 @@ fn api(sh: &Shared, method: &Method, segs: &[&str], body: &str, query: &str) -> 
         }
         (Method::Get, ["api", "agents", name, "models"]) => {
             let a = agent_for(sh, name, q("identity").as_deref())?;
+            // ?fresh=1: the harness is asked again (the dashboard shows the kept list meanwhile)
+            if q("fresh").as_deref() == Some("1") {
+                crate::model_switch::models_fresh(&a.agent_type);
+            }
             Ok((200, crate::model_switch::view(&a)))
         }
         (Method::Post, ["api", "agents", name, "model"]) => {

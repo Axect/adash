@@ -38,6 +38,11 @@ impl Cached {
         Ok(v)
     }
 
+    pub fn set(&mut self, v: Value) {
+        self.at = Some(Instant::now());
+        self.value = v;
+    }
+
     pub fn invalidate(&mut self) {
         self.at = None;
     }
@@ -209,9 +214,19 @@ fn pick_default(adash: Option<&crate::config::LaunchDefault>, own: OwnDefault, f
     }
 }
 
+/// `catalog` with every harness's list read again (side by side: agy takes seconds).
+pub fn catalog_fresh() -> Value {
+    std::thread::scope(|s| {
+        for kind in ["omp", "claude", "codex", "antigravity"] {
+            s.spawn(move || crate::model_switch::models_fresh(kind));
+        }
+    });
+    catalog()
+}
+
 /// The new-session dialog's per-harness models, efforts per model, default model and effort with
 /// their source (`defaultSource`: adash | harness | list | none). The lists
-/// are the ones the model switch uses (harness binaries, cached an hour); a harness whose list
+/// are the ones the model switch uses (harness binaries, kept 10 minutes); a harness whose list
 /// cannot be read falls back to the `--model` values of its running agents.
 pub fn catalog() -> Value {
     let adash = crate::config::launch_defaults();

@@ -256,6 +256,7 @@
 
   // ---------- fixture stubs ----------
   function fixtureApi(method, path, body) {
+    path = path.replace(/\?fresh=1$/, "");
     console.log("[fixture] would send", method, path, method === "GET" ? "" : "X-Adash: 1", body === undefined ? "" : JSON.stringify(body));
     // The request toast is a developer aid (?debug=1); demo viewers see only the app's own toasts.
     if (method !== "GET" && !path.endsWith("/stat") && /[?&]debug=1\b/.test(location.search)) toast(`[fixture] ${method} ${path}${body === undefined ? "" : " " + JSON.stringify(body)}`.slice(0, 300));
@@ -2268,9 +2269,10 @@
     try { cat = await api("GET", "/api/launch/catalog"); } catch { return; }
     const agents = cat.agents.filter((a) => a.installed);
     const own = (a) => a.defaultSource === "harness" || a.defaultSource === "list" ? `${a.defaultModel || "?"}${a.defaultEffort ? ` · ${a.defaultEffort}` : ""}` : "";
+    const modelOpts = (a, sel) => `<option value="">${esc(L2("하네스 기본값 따름", "Harness default"))}${own(a) ? ` (${esc(own(a))})` : ""}</option>${(a.models || []).map((m) => `<option value="${esc(m)}"${m === sel ? " selected" : ""}>${esc(m)}</option>`).join("")}`;
     const effOpts = (a, m, cur) => `<option value="">${esc(L2("(기본)", "(default)"))}</option>` + ((m ? a.effortsByModel?.[m] : a.efforts) || []).map((e) => `<option${e === cur ? " selected" : ""}>${esc(e)}</option>`).join("");
     dialog(`<h3>${esc(L2("하네스 기본 모델", "Harness default models"))}</h3><p class="muted small">${esc(L2("새 세션·에이전트 붙이기 창이 처음 보여 줄 모델과 effort입니다. config.toml [launch.defaults]에 저장됩니다.", "The model and effort the new-session and attach dialogs start with; saved to config.toml [launch.defaults]."))}</p>
-      <div class="ta-form">${agents.map((a) => { const d = a.adashDefault || {}; return `<div class="ld-row" data-hd="${esc(a.id)}"><span>${esc(a.label || a.id)}</span><div class="row"><select name="m-${esc(a.id)}"><option value="">${esc(L2("하네스 기본값 따름", "Harness default"))}${own(a) ? ` (${esc(own(a))})` : ""}</option>${(a.models || []).map((m) => `<option value="${esc(m)}"${m === d.model ? " selected" : ""}>${esc(m)}</option>`).join("")}</select><select name="e-${esc(a.id)}">${effOpts(a, d.model, d.effort)}</select></div></div>`; }).join("")}</div>`,
+      <div class="ta-form">${agents.map((a) => { const d = a.adashDefault || {}; return `<div class="ld-row" data-hd="${esc(a.id)}"><span>${esc(a.label || a.id)}</span><div class="row"><select name="m-${esc(a.id)}">${modelOpts(a, d.model)}</select><select name="e-${esc(a.id)}">${effOpts(a, d.model, d.effort)}</select></div></div>`; }).join("")}</div>`,
       L2("저장", "Save"), async (fd) => {
         for (const a of agents) {
           const model = String(fd.get(`m-${a.id}`) || ""), effort = String(fd.get(`e-${a.id}`) || "");
@@ -2285,7 +2287,18 @@
       const sync = () => { e.innerHTML = effOpts(a, m.value, e.value); e.disabled = !m.value; };
       m.addEventListener("change", sync); sync();
     }
+    freshCatalog((c) => {
+      for (const a of agents) {
+        const n = c.agents.find((x) => x.id === a.id), m = $(`#dlg-form select[name="m-${CSS.escape(a.id)}"]`);
+        if (!n || !m || JSON.stringify(n.models) === JSON.stringify(a.models)) continue;
+        Object.assign(a, { models: n.models, effortsByModel: n.effortsByModel, efforts: n.efforts });
+        m.innerHTML = modelOpts(a, m.value);
+      }
+    });
   }
+  // A dialog opens with the kept model lists; the harnesses are asked again meanwhile and `then` gets
+  // the lists as they are now (a provider just signed in would be missing for minutes otherwise).
+  const freshCatalog = (then) => api("GET", "/api/launch/catalog?fresh=1", undefined, { quiet: true }).then(then).catch(() => {});
 
   // ---------- shared pickers: folder (completion) and harness → model → effort ----------
   // One implementation for every dialog that starts an agent (new session, attach to a task): each binds its
@@ -2329,6 +2342,7 @@
   // chosen for a harness comes back when that harness is picked again. `hint` shows the default and a revert.
   function agentPicker(el) {
     let cat = null;
+    let shown = null; // the field's text when its list was opened whole (not filtered by it)
     const cur = () => cat?.agents.find((x) => x.id === el.agent.value);
     const close = () => { el.list.hidden = true; el.model.setAttribute("aria-expanded", "false"); };
     function hint() {
@@ -2357,6 +2371,7 @@
     function list(filter) {
       const a = cur(); if (!a) return;
       const q = (filter || "").trim().toLowerCase(), now = el.model.value.trim();
+      shown = q ? null : el.model.value;
       const items = (a.models || []).filter((m) => !q || `${m} ${a.labels?.[m] || ""}`.toLowerCase().includes(q));
       const groups = new Map();
       for (const m of items) { const g = m.includes("/") ? m.split("/")[0] : a.label || a.id; if (!groups.has(g)) groups.set(g, []); groups.get(g).push(m); }
@@ -2390,6 +2405,13 @@
         if (want && cat.agents.some((x) => x.id === want && x.installed)) el.agent.value = want;
         toDefault();
         if (preset.model) setChoice(preset.model);
+      },
+      // newer lists for the same dialog: what is chosen or typed stays
+      update(c) {
+        if (!cat || !el.agent.isConnected) return;
+        cat = c;
+        efforts(); hint();
+        if (!el.list.hidden) list(el.model.value === shown ? "" : el.model.value);
       },
       values() {
         const v = { agent: el.agent.value.trim() };
@@ -2461,6 +2483,7 @@
     ld.target = hit?.w.path || null;
     $("#ld-repo").innerHTML = ld.ws.projects.filter(ldIsGit).map((r) => `<option value="${esc(r.name)}" ${hit?.r.name === r.name ? "selected" : ""}>${esc(r.name)}</option>`).join("");
     ldPick.load(ld.cat, preset);
+    freshCatalog((c) => { ld.cat = c; if (dlg.open) ldPick.update(c); });
     if (preset.name) $("#ld-name").value = preset.name;
     if (preset.role) $("#ld-role").value = preset.role;
     renderLdList();
@@ -4859,7 +4882,18 @@ if (compact && a.agentType) parts.push(`<div class="u-row"><span class="u-k">모
     catch (e) { mp.err = e.message; }
     if (mp.name !== name) return;
     mp.model = mp.data?.current?.model || null; mp.effort = mp.data?.current?.effort || null;
+    mp.fresh = !!mp.data;
     renderModelPop();
+    if (!mp.data) return;
+    // the kept list is up; the harness is asked again (a provider just signed in is not in it yet)
+    let d = null;
+    try { d = await api("GET", `/api/agents/${enc(name)}/models?fresh=1`, undefined, { quiet: true }); } catch { /* the kept list stays */ }
+    if (mp.name !== name) return;
+    mp.fresh = false;
+    if (d && !mp.busy) mp.data = d;
+    const top = $("#model-pop .mp-list")?.scrollTop || 0;
+    renderModelPop(document.activeElement?.id === "mp-q");
+    const l = $("#model-pop .mp-list"); if (l) l.scrollTop = top;
   }
   // Effort steps follow the model: models[].efforts of the picked model (falls back to the top-level list).
   const mpEfforts = () => { const d = mp.data; const m = (d?.models || []).find((x) => x.id === mp.model); return m && Array.isArray(m.efforts) ? m.efforts : d?.efforts || []; };
@@ -4880,7 +4914,7 @@ if (compact && a.agentType) parts.push(`<div class="u-row"><span class="u-k">모
       : working ? L2("작업 중에는 바꿀 수 없습니다. 작업이 끝난 뒤 다시 여세요", "Can't switch while it is working. Open this again when it finishes") : "";
     el.innerHTML = head + `
       ${(d.models || []).length ? `<input id="mp-q" type="search" placeholder="${esc(L2("모델 찾기", "Find a model"))}" value="${esc(mp.q)}" autocomplete="off"${canM && !working ? "" : " disabled"}>
-      <div class="mp-list" role="listbox">${list.map((m) => `<button type="button" role="option" class="mp-m${m.id === mp.model ? " on" : ""}" data-mp-model="${esc(m.id)}" aria-selected="${m.id === mp.model}"${canM && !working ? "" : " disabled"}><span class="mp-id">${esc(m.label || m.id)}</span><span class="muted small">${esc(m.label && m.label !== m.id ? m.id : "")}</span>${m.id === cur.model ? `<span class="mp-cur">${esc(L2("현재", "current"))}</span>` : ""}</button>`).join("") || `<p class="muted small">${esc(L2("일치하는 모델 없음", "No matching model"))}</p>`}</div>` : ""}
+      <div class="mp-list" role="listbox">${list.map((m) => `<button type="button" role="option" class="mp-m${m.id === mp.model ? " on" : ""}" data-mp-model="${esc(m.id)}" aria-selected="${m.id === mp.model}"${canM && !working ? "" : " disabled"}><span class="mp-id">${esc(m.label || m.id)}</span><span class="muted small">${esc(m.label && m.label !== m.id ? m.id : "")}</span>${m.id === cur.model ? `<span class="mp-cur">${esc(L2("현재", "current"))}</span>` : ""}</button>`).join("") || `<p class="muted small">${esc(mp.fresh ? L2("목록을 새로 받는 중…", "Reading the list again…") : L2("일치하는 모델 없음", "No matching model"))}</p>`}</div>` : ""}
       ${!canM && d.how && d.canSetEffort !== false ? `<p class="mp-why small">${esc(d.how)}</p>` : ""}
       ${canE ? `<div class="mp-eff"><span class="muted small">effort</span><div class="seg">${effs.map((x) => `<button type="button" data-mp-effort="${esc(x)}" class="${x === mp.effort ? "on" : ""}${x === cur.effort ? " cur" : ""}"${x === cur.effort ? ` title="${esc(L2("현재", "current"))}"` : ""}${working ? " disabled" : ""}>${esc(x)}</button>`).join("")}</div></div>`
         : d.canSetEffort !== false && mp.model ? `<p class="muted small">${esc(L2("이 모델은 effort 단계가 없습니다", "This model has no effort levels"))}</p>` : ""}
@@ -5645,6 +5679,7 @@ html = `<dl class="kv"><dt>제목</dt><dd>${esc(a.title || "-")}</dd>
     folderPicker({ input: $("#ta-cwd"), list: $("#ta-cwd-list"), status: $("#ta-cwd-st") }, () => ({ exists: L2("기존 폴더", "existing folder"), missing: L2("없는 폴더", "no such folder") }));
     const pick = agentPicker({ agent: $("#ta-agent"), model: $("#ta-model"), list: $("#ta-model-list"), effort: $("#ta-effort"), effortRow: $("#ta-effort-row"), hint: $("#ta-model-def") });
     pick.load(cat || { agents: [{ id: "omp", label: "omp", installed: true, models: [] }] });
+    freshCatalog((c) => pick.update(c));
   }
 
   // ---------- meta editor ----------

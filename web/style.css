@@ -1119,7 +1119,7 @@ body.mobile #usage-m[open] { max-height: 62vh; overflow-y: auto; overscroll-beha
 .mp-m .muted { grid-column: 1; } .mp-m .mp-cur { grid-column: 2; grid-row: 1 / span 2; align-self: center; font-size: var(--pop-help); color: var(--muted); }
 .mp-m:hover:not([disabled]) { background: var(--hl); } .mp-m.on { border-color: var(--ui-link); }
 .mp-m[disabled] { opacity: .6; cursor: default; }
-.mp-eff { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; } .mp-eff .seg button { height: 26px; padding: 0 9px; }
+.mp-eff { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; } .mp-eff .seg { flex-wrap: wrap; } .mp-eff .seg button { height: 26px; padding: 0 9px; }
 .mp-why { margin: 0; color: var(--muted); } .mp-err { margin: 0; color: var(--signal-error-text); }
 .mp-foot { display: flex; align-items: center; gap: 8px; }
 body.mobile .model-btn { min-height: 36px; }
