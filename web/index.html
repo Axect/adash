@@ -12,6 +12,9 @@
 <link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
 <link rel="stylesheet" href="vendor/katex.min.css">
 <link rel="stylesheet" href="style.css">
+<link rel="stylesheet" href="operations.css">
+<link rel="stylesheet" href="profiles.css">
+<link rel="stylesheet" href="flows.css">
 <style id="theme-css"></style>
 </head>
 <body>
@@ -39,6 +42,12 @@
   <div class="menu-wrap"><button data-pop="more-pop" class="more-btn" title="더보기" aria-label="더보기">⋯</button>
     <div id="more-pop" class="pop more-pop" hidden>
       <div id="more-cap"></div>
+      <button id="workflows"><b>워크플로</b><span>작업 연결·승인·복구</span></button>
+      <button id="native-review"><b>그룹 검토 요청</b><span>검토본을 고정하고 검토자 선택</span></button>
+      <button id="profile-settings"><b>검토자 설정</b><span>프로필·모델·그룹과 기본 판정</span></button>
+      <button id="activity-view"><b>작업 기록</b><span>도구·산출물·동시 편집</span></button>
+      <button id="dependency-view"><b>의존관계</b><span>대기 중인 작업과 요청</span></button>
+      <button id="away-view"><b>자리를 비운 동안</b><span>지난 확인 이후의 활동</span></button>
       <button data-open-tab="threads"><b>검토 요청 목록</b><span>에이전트끼리 주고받은 검토·제안 요청과 진행 상태</span></button>
       <button data-open-tab="tasks"><b>내 할 일</b><span>나만 할 수 있는 일 (전화, 서류 제출 등) · 에이전트 작업 아님</span></button>
       <button data-open-tab="meta"><b>프로젝트 설정</b><span>프로젝트별 목표·마감·우선순위 점수 (impact·leverage·cost)</span></button>
@@ -247,6 +256,8 @@
 <script src="vendor/texmath.js"></script>
 <script src="i18n.js"></script>
 <script src="sync.js"></script>
+<script src="profiles.js"></script>
+<script src="flows.js"></script>
 <script src="app.js"></script>
 </body>
 </html>

@@ -115,7 +115,7 @@ fn on_network_changes(sh: &Shared, changes: &[crate::network::Change], test_roun
     let targets: Vec<crate::collect::Agent> = if auto {
         snap.agents
             .iter()
-            .filter(|a| a.state == "error" && a.snoozed_until.is_none())
+            .filter(|a| a.state == "error" && a.snoozed_until.is_none() && !crate::workflow::owns(a.handle.as_deref()))
             .filter(|a| {
                 let Some(e) = &a.last_error else { return false };
                 let p = crate::network::provider_of(&a.agent_type, a.model.as_deref());
@@ -1836,6 +1836,7 @@ fn tick(sh: &Shared, notifier: &mut Notifier) {
         let cutoff = now_ms() - 3_600_000;
         ANSWER_JOBS.plock().retain(|_, v| matches!(v["state"].as_str(), Some("queued" | "running")) || v["startedAt"].as_i64().unwrap_or(0) > cutoff);
     }
+    crate::workflow::schedule(&snap);
     *sh.snap.plock() = snap;
     nudge_pages();
 }
@@ -2674,6 +2675,7 @@ pub fn serve(port: u16) -> Res<()> {
         last_prune: std::sync::atomic::AtomicI64::new(0),
     });
     let _ = SHARED.set(sh.clone());
+    crate::workflow::init();
     {
         // parse session files once so the first /api/history answer is fast
         let sh = sh.clone();
@@ -3013,7 +3015,7 @@ fn retry_stale_network_errors(sh: &Arc<Shared>, snap: &Snapshot) {
     let targets: Vec<crate::collect::Agent> = snap
         .agents
         .iter()
-        .filter(|a| a.state == "error" && a.snoozed_until.is_none())
+        .filter(|a| a.state == "error" && a.snoozed_until.is_none() && !crate::workflow::owns(a.handle.as_deref()))
         .filter(|a| {
             let Some(e) = &a.last_error else { return false };
             let ok = !crate::network::agent_held(a);
@@ -3323,6 +3325,10 @@ fn handle(sh: &Shared, mut req: Request) {
         let ts_origin = sh.ts_host.as_ref().map(|h| format!("https://{h}"));
         let origin_ok = hdr("Origin")
             .is_none_or(|o| o == format!("http://127.0.0.1:{port}") || o == format!("http://localhost:{port}") || ts_origin.as_deref() == Some(o.as_str()));
+        if matches!(segs.as_slice(), ["api", "flows", _, "approve" | "reject"]) && hdr("Origin").is_none() {
+            reply_json(req, 403, &json!({"error": "open the dashboard to approve or reject a workflow step"}));
+            return;
+        }
         if hdr("X-Adash").as_deref() != Some("1") || !origin_ok {
             reply_json(req, 403, &json!({"error": "forbidden: mutating requests need header X-Adash: 1 and a same-origin Origin"}));
             return;
@@ -3870,6 +3876,20 @@ fn api(sh: &Shared, method: &Method, segs: &[&str], body: &str, query: &str) -> 
         }
     }
     match (method, segs) {
+        (Method::Get, ["api", "activity"]) => crate::activity::view(&snap(), q("agent").as_deref()).map(|v| (200, v)).map_err(|e| (400, e)),
+        (_, ["api", "profiles" | "flows" | "jobs", ..]) => {
+            if body.len() > 1024 * 1024 {
+                return Err((413, "workflow request exceeds 1 MiB".into()));
+            }
+            let state = match (method, segs) {
+                (Method::Post, ["api", "jobs", ..] | ["api", "flows"]) => snap(),
+                _ => Snapshot::default(),
+            };
+            crate::workflow::api(method, &segs[1..], &j, &state).map(|v| (200, v)).map_err(|e| {
+                let code = if e.starts_with("revision conflict") || e.starts_with("stale workflow") { 409 } else { 400 };
+                (code, e)
+            })
+        }
         // GET /api/inputs?name= → {agent, all}: what you typed (composer ↑/↓)
         (Method::Get, ["api", "inputs"]) => {
             let id = q("name").and_then(|n| find(&snap().agents, &n).map(|a| a.identity.clone())).unwrap_or_default();
@@ -4478,7 +4498,14 @@ fn api(sh: &Shared, method: &Method, segs: &[&str], body: &str, query: &str) -> 
             Ok((200, json!({"results": results})))
         }
         (Method::Post, ["api", "retry-errors"]) => {
-            let errs: Vec<crate::collect::Agent> = sh.snap.plock().agents.iter().filter(|a| a.state == "error" && a.snoozed_until.is_none()).cloned().collect();
+            let errs: Vec<crate::collect::Agent> = sh
+                .snap
+                .plock()
+                .agents
+                .iter()
+                .filter(|a| a.state == "error" && a.snoozed_until.is_none() && !crate::workflow::owns(a.handle.as_deref()))
+                .cloned()
+                .collect();
             // in parallel (each waits up to 20 s); sends stay serialized per terminal
             let results: Vec<Value> = std::thread::scope(|sc| {
                 let hs: Vec<_> = errs

@@ -1,0 +1,201 @@
+//! Local workflow control plane. Only adash serve dispatches work. The CLI and web UI
+//! share the same validation, identity gates, run revisions and recovery rules.
+pub mod cli;
+mod compile;
+mod engine;
+mod review;
+mod store;
+#[cfg(test)]
+mod tests;
+
+use crate::{
+    collect::Snapshot,
+    profiles,
+    util::{LockExt, Res},
+};
+use serde_json::{json, Value};
+use std::{
+    collections::HashSet,
+    sync::{LazyLock, Mutex},
+};
+use store::Store;
+use tiny_http::Method;
+
+// Two servers on different ports must never drive the same workflow store.
+static DB: LazyLock<Res<(Store, std::fs::File)>> = LazyLock::new(|| {
+    use std::os::{fd::AsRawFd, unix::fs::OpenOptionsExt};
+    let root = crate::platform::data_dir();
+    std::fs::create_dir_all(&root).map_err(|e| e.to_string())?;
+    let owner = std::fs::OpenOptions::new().create(true).append(true).mode(0o600).open(root.join("workflow.lock")).map_err(|e| e.to_string())?;
+    // SAFETY: the File lives at least through flock and stays open for this server's lifetime.
+    if unsafe { libc::flock(owner.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } != 0 {
+        return Err(format!("cannot own workflow store: {}", std::io::Error::last_os_error()));
+    }
+    Ok((Store::open()?, owner))
+});
+static ENABLED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+static OWNER: Mutex<()> = Mutex::new(());
+static BUSY: LazyLock<Mutex<HashSet<String>>> = LazyLock::new(Default::default);
+fn db() -> Res<&'static Store> {
+    let (db, _) = DB.as_ref().map_err(Clone::clone)?;
+    ENABLED.store(true, std::sync::atomic::Ordering::Release);
+    Ok(db)
+}
+fn text<'a>(v: &'a Value, k: &str) -> &'a str {
+    v[k].as_str().unwrap_or_default()
+}
+fn steps(v: &Value) -> &[Value] {
+    v["steps"].as_array().map(Vec::as_slice).unwrap_or_default()
+}
+
+pub fn owns(handle: Option<&str>) -> bool {
+    handle.is_some_and(|h| BUSY.plock().contains(h))
+}
+fn refresh_handles(store: &Store) -> Res<()> {
+    let mut handles = HashSet::new();
+    for id in store.unfinished()? {
+        let run = store.get(&id)?;
+        for s in steps(&run).iter().filter(|s| engine::claimed(s)) {
+            if let Some(h) = s["handle"].as_str() {
+                handles.insert(h.to_owned());
+            }
+        }
+    }
+    *BUSY.plock() = handles;
+    Ok(())
+}
+
+pub fn init() {
+    if crate::platform::data_dir().join("workflow.db").exists() {
+        if let Err(e) = db().and_then(refresh_handles) {
+            eprintln!("adash: workflows: {e}")
+        }
+    }
+}
+
+pub fn schedule(snap: &Snapshot) {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    static RUNNING: AtomicBool = AtomicBool::new(false);
+    if !ENABLED.load(Ordering::Acquire) {
+        return;
+    }
+    let Ok(store) = db() else { return };
+    if RUNNING.load(Ordering::Acquire) || store.active().is_ok_and(|ids| ids.is_empty()) || RUNNING.swap(true, Ordering::AcqRel) {
+        return;
+    }
+    let snap = snap.clone();
+    std::thread::spawn(move || {
+        struct Guard;
+        impl Drop for Guard {
+            fn drop(&mut self) {
+                RUNNING.store(false, Ordering::Release)
+            }
+        }
+        let _done = Guard;
+        let _owner = OWNER.plock();
+        if let Err(e) = engine::tick(store, &snap).and_then(|_| refresh_handles(store)) {
+            eprintln!("adash: workflow scheduler: {e}")
+        }
+    });
+}
+
+fn plan(j: &Value) -> Res<Value> {
+    let root = review::workspace(text(j, "cwd"))?;
+    let mut run = compile::compile(text(j, "source"), &j["inputs"], &profiles::load()?)?;
+    run["cwd"] = json!(root);
+    for s in run["steps"].as_array_mut().unwrap() {
+        if let Some(res) = s.get_mut("resources").and_then(Value::as_object_mut) {
+            for v in res.values_mut().flat_map(|a| a.as_array_mut().into_iter().flatten()) {
+                let raw = root.join(v.as_str().ok_or("invalid resource")?);
+                let p = if raw.exists() {
+                    raw.canonicalize()
+                } else {
+                    raw.parent().ok_or("resource needs parent directory")?.canonicalize().map(|dir| dir.join(raw.file_name().unwrap_or_default()))
+                }
+                .map_err(|e| e.to_string())?;
+                if !p.starts_with(&root) || crate::paths::denied(&p) || p.is_dir() {
+                    return Err("resources must name files in the workspace".into());
+                }
+                *v = json!(p);
+            }
+        }
+    }
+    compile::preflight(&run)?;
+    Ok(run)
+}
+
+fn create(mut run: Value, snap: &Snapshot) -> Res<Value> {
+    let id = format!("w{}{}", crate::term::new_handle().trim_start_matches("t_"), crate::term::new_handle().trim_start_matches("t_"));
+    run["id"] = json!(id);
+    run["status"] = json!("running");
+    if !run["review"].is_null() {
+        review::new_round(&mut run)?;
+    }
+    for s in run["steps"].as_array_mut().unwrap().iter_mut().filter(|s| matches!(text(s, "type"), "agent" | "observe") && s["profile"].is_null()) {
+        let key = text(s, "agent");
+        let mut matches = snap.agents.iter().filter(|a| !a.hidden && (a.name == key || a.handle.as_deref() == Some(key)));
+        let a = matches.next().ok_or_else(|| format!("no live agent: {key}"))?;
+        if matches.next().is_some() || a.handle.is_none() || !a.mapping_exact {
+            return Err(format!("{key}: select a unique active session with verified identity"));
+        }
+        if s["type"] == "observe" && a.state != "working" {
+            return Err(format!("{key}: no work in progress"));
+        }
+        s["agent"] = json!(a.handle);
+        s["handle"] = json!(a.handle);
+        s["identity"] = json!(a.identity);
+    }
+    let store = db()?;
+    store.create(&run)?;
+    store.get(&id)
+}
+
+fn apply(id: &str, event: &str, f: impl FnOnce(&mut Value) -> Res<()>) -> Res<Value> {
+    let store = db()?;
+    let _owner = OWNER.plock();
+    let mut doc = store.get(id)?;
+    let revision = doc["revision"].clone();
+    f(&mut doc)?;
+    store.update(id, event, |r| {
+        if r["revision"] != revision {
+            return Err("stale workflow revision".into());
+        }
+        *r = doc;
+        Ok(())
+    })?;
+    refresh_handles(store)?;
+    store.get(id)
+}
+
+pub fn api(method: &Method, route: &[&str], j: &Value, snap: &Snapshot) -> Res<Value> {
+    match (method, route) {
+        (Method::Get, ["profiles"]) => Ok(json!(profiles::load()?)),
+        (Method::Put, ["profiles"]) => Ok(json!(profiles::save(j)?)),
+        (Method::Post, ["profiles", "resolve"]) => {
+            let settings = profiles::load()?;
+            if j.get("profilesRevision").is_some_and(|v| v.as_u64() != Some(settings.revision)) {
+                return Err("revision conflict: reviewer settings changed; reopen review".into());
+            }
+            let (group, profiles) = settings.resolve(j)?;
+            Ok(json!({"group":group,"profiles":profiles}))
+        }
+        (Method::Get, ["flows"]) => Ok(Value::Array(db()?.list()?)),
+        (Method::Post, ["flows", "plan"]) => plan(j),
+        (Method::Post, ["flows"]) => create(plan(j)?, snap),
+        (Method::Post, ["flows", "review"]) => create(review::prepare(j)?, snap),
+        (Method::Get, ["flows", id]) => db()?.get(id),
+        (Method::Get, ["flows", id, "events"]) => Ok(Value::Array(db()?.events(id)?)),
+        (Method::Post, ["flows", id, act]) => apply(id, act, |r| engine::control(r, act, j)),
+        (Method::Post, ["jobs", attempt, act]) => {
+            let (id, _) = attempt.split_once('-').ok_or("expected an attempt id")?;
+            let run = apply(id, &format!("job_{act}"), |r| {
+                if matches!(text(r, "status"), "cancelled" | "rejected") {
+                    return Err("run closed".into());
+                }
+                engine::job(r, attempt, act, j, snap)
+            })?;
+            Ok(json!({"ok":true,"attempt":attempt,"revision":run["revision"]}))
+        }
+        _ => Err("unknown workflow route".into()),
+    }
+}

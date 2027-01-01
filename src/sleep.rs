@@ -152,6 +152,9 @@ fn blocker(a: &Agent, now: i64, after_ms: i64, st: &Store, busy: &HashSet<String
     if a.snoozed_until.is_some_and(|t| t > now) {
         return Some("snoozed");
     }
+    if crate::workflow::owns(a.handle.as_deref()) {
+        return Some("workflow");
+    }
     if busy.contains(&a.name) {
         return Some("thread");
     }

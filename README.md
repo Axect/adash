@@ -138,6 +138,46 @@ adash binds to `127.0.0.1` and keeps its data on your machine. Its own network u
 - **My tasks in Morgen**: with `[tasks] backend = "morgen"` the tasks pane shows your open Morgen tasks (the same list on every host running adash), ticks, adds and edits them in Morgen, and **Attach agent** starts an agent on a task in a folder you pick; the task's description records which host and terminal it runs in, so every host shows the link ([docs/projects.md](docs/projects.md#your-tasks)).
 - **My tasks in ClickUp**: set `tasks.backend = "clickup"`, add at least one list ID to `tasks.clickupLists` and configure a ClickUp token; the pane shows every open task in those lists, subtasks included, with its status and a link (`tasks.clickupUser` keeps only one assignee's tasks). When you attach an agent, adash posts its host and terminal handle to the task; when the agent finishes a turn or hits an error, it also posts up to 1,500 characters of the agent's last message or error text, visible to anyone who can read the task's comments. The task moves through two agent stages as the agent works and waits (`tasks.agentStatuses`; the default names are Korean, e.g. set `{ working = "in progress", waiting = "review" }`); comments follow the dashboard's language. An optional `tasks.notifyCommand` hook runs on each change ([docs/projects.md](docs/projects.md#tasks-in-clickup)).
 
+## Workflows and reviewer groups
+
+Open **⋯ → Reviewer settings**. Add a profile for each reviewer, choose a harness, model and effort, and save a group. Two profiles can use the same model with different instructions. Set a default group or assign groups to projects. **Request group review** lets you change the roster for one request. The number of reviewers and the number allowed to run at once are separate.
+
+A native review copies one file (up to 16 MiB) into the local data directory. Each reviewer gets its own terminal, without automatic folder trust. The group, roles and model choices stay with that run. If a reviewer needs access, answer the trust or login prompt in its terminal. The next round uses a new copy and carries each reviewer's previous findings. Before accepting a result, adash checks that the original and the copy still match. A request for changes is a valid review result, not a failed agent. Existing script-based **Review rounds** are separate.
+
+```sh
+adash reviewer list
+adash reviewer resolve --project example
+adash flow review README.md --group research
+adash flow ls
+adash flow explain RUN_ID
+adash flow events RUN_ID
+```
+
+**Workflows** also has a visual editor and accepts YAML. Start with a directory under your home folder. A workflow only runs while `adash serve` is running, on that host. `adash flow plan FILE` checks a definition without starting any agents; `adash flow run FILE` starts it. Both take `--cwd DIR` and repeated `--input key=value`. Example:
+
+```yaml
+apiVersion: adash/v1
+name: Review a draft
+policy: {max_parallel: 2, max_attempts: 2}
+steps:
+  - id: check
+    type: review
+    file: README.md
+    reviewers: {group: research}
+  - id: signoff
+    type: approval
+    needs: [check]
+    when: {eq: ["$check.outcome", accepted]}
+    prompt: "Is this revision ready?"
+```
+
+- `needs` names prerequisites. `when.eq` compares a direct prerequisite's result field or status to a value. `join` supports `all`, `all_settled`, `any_success`, `first_success` and `quorum` (set `quorum` to an integer). An early join does not kill other workers.
+- `agent` takes a `prompt` and either `agent` (an existing agent's exact name or handle) or `profile` (a dedicated new session). Put paths under `resources: {read: [...], write: [...]}` to reserve them across participating jobs. This does not lock files against other tools. `observe` follows an existing working agent and requires confirmation of its answer.
+- `wait` takes `seconds`; `notify` takes `message`; `question` and `approval` take `prompt`. `snapshot` copies a `file`, `validate` checks a file and an optional `sha256`. `condition` evaluates `test: {eq: [...]}` into `matched`. `map` expands `steps` for a list of `items`, `repeat` requires `max_iterations` and `until: {eq: [...]}`, and `subworkflow` groups nested `steps`. The expanded graph is bounded at 512 steps.
+- Workers use `adash job accept ATTEMPT` and `adash job submit ATTEMPT --result FILE` (a nonempty JSON object, up to 64 KiB). `adash` must be on the worker's PATH. The brief includes the attempt ID. `job block` and `job fail` take `--reason TEXT`. A finished turn, a question or a disconnected terminal is not a successful submission.
+- Pause stops new dispatches, not already running agents. Cancel stops the workflow, not terminal processes. If delivery is uncertain, check the worker before manually retrying. Retrying can repeat external actions. Use the dashboard to confirm approvals. Only run workflows and profiles you trust; a prompt can ask an agent to run commands. Like the rest of adash, these controls are **not a sandbox against processes running as your user**.
+- **Activity inspector** shows recorded tool activity and potential overlapping edits, not a complete filesystem audit. **Dependencies** distinguishes requests from workflow prerequisites. Use **While away** to catch up, or type `>` in the command palette to find actions.
+
 ## Platforms
 
 | Platform | Status |

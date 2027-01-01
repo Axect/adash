@@ -255,11 +255,27 @@
   applyFont(false);
 
   // ---------- fixture stubs ----------
+  let demoProfiles = { revision: 0, defaultGroup: "", groups: [], profiles: [], projects: {} };
   function fixtureApi(method, path, body) {
     path = path.replace(/\?fresh=1$/, "");
     console.log("[fixture] would send", method, path, method === "GET" ? "" : "X-Adash: 1", body === undefined ? "" : JSON.stringify(body));
     // The request toast is a developer aid (?debug=1); demo viewers see only the app's own toasts.
     if (method !== "GET" && !path.endsWith("/stat") && /[?&]debug=1\b/.test(location.search)) toast(`[fixture] ${method} ${path}${body === undefined ? "" : " " + JSON.stringify(body)}`.slice(0, 300));
+    if (path === "/api/profiles") {
+      if (method === "PUT") demoProfiles = { ...structuredClone(body), revision: demoProfiles.revision + 1 };
+      return structuredClone(demoProfiles);
+    }
+    if (path === "/api/profiles/resolve") {
+      const base = !body.adhoc && demoProfiles.groups.find(g => g.id === (body.group || demoProfiles.projects[body.project] || demoProfiles.defaultGroup));
+      const group = { ...(base || { name: "Ad hoc", maxRounds: 3 }), policy: body.policy || base?.policy || "unanimous", quorum: body.quorum ?? base?.quorum };
+      const selected = (body.members || group.members || []).map(id => body.overrides?.find(p => p.id === id) || demoProfiles.profiles.find(p => p.id === id)).filter(Boolean);
+      return structuredClone({ group, profiles: selected });
+    }
+    if (method === "GET" && path === "/api/flows") return [];
+    if (path.startsWith("/api/flows")) {
+      const msg = L2("데모에서는 워크플로를 실행할 수 없습니다", "Workflows cannot be run in the demo");
+      toast(msg); throw new Error(msg);
+    }
     if (method === "GET" && path === "/api/meta") return structuredClone(fixtureData.meta);
     if (path === "/api/request-names") {
       const amb = fixtureData.agents.filter((a) => a.ambiguous);
@@ -588,6 +604,33 @@
       if (k < j.n) return { state: "running", step: k ? "selecting" : "focusing", k, n: j.n };
       if (j.a && j.a.ask) { j.a.ask = null; j.a.state = "working"; j.a.needsHuman = false; j.a.stateSince = fixtureData.generatedAt; setTimeout(refresh, 0); }
       return { state: "done", step: "verifying", k: j.n, n: j.n, verified: true };
+    }
+    // GET /api/activity: derived from the sample agents only (files their prompt / answer names, the open
+    // thread between two agents as both editing the requester's file), never from live data.
+    if (method === "GET" && /^\/api\/activity(?:\?|$)/.test(path)) {
+      const want = new URLSearchParams(path.split("?")[1] || "").get("agent");
+      const FILE_RE = /(?:[\w.-]+\/)*[\w.-]+\.(?:md|tex|py|rs|js|ts|json|toml|csv|png|pdf|typ|yaml)\b/g;
+      const gen = fixtureData.generatedAt, by = new Map();
+      for (const a of fixtureData.agents) {
+        const text = [a.prompt, a.lastMessage, a.note].filter((x) => typeof x === "string").join("\n");
+        const base = String(a.worktreePath || `~/work/${a.project}`).replace(/\/$/, "");
+        const paths = [...new Set(text.match(FILE_RE) || [])].slice(0, 6).map((f) => `${base}/${f}`);
+        const at = a.stateSince || gen;
+        const tools = paths.map((p, i) => ({ name: /\.(pdf|png|csv)$/.test(p) ? "bash" : "edit", summary: "", ts: at - (i + 1) * 240000, paths: [p], status: "ok", kind: "write" }));
+        if (a.tool) tools.unshift({ name: a.tool, summary: a.prompt || "", ts: at, paths: paths.slice(0, 1), status: a.state === "working" ? "pending" : "ok", kind: /edit|write/.test(a.tool) ? "write" : /read|grep|find/.test(a.tool) ? "read" : /bash|shell|eval/.test(a.tool) ? "shell" : "other" });
+        by.set(a.name, { name: a.name, handle: a.handle, identity: a.identity || a.paneKey || null, project: a.project, state: a.state, task: a.prompt ? { text: a.prompt, ts: at - 600000 } : null, tools, writes: tools.filter((t) => t.kind === "write").flatMap((t) => t.paths.map((p) => ({ path: p, ts: t.ts }))), artifacts: paths.filter((p) => /\.(pdf|png|csv)$/.test(p)) });
+      }
+      for (const t of fixtureData.threads || []) {
+        const f = by.get(t.from), g = by.get(t.to), p = f?.writes[0]?.path;
+        if (!p || !g || f.project !== g.project) continue;
+        g.tools.unshift({ name: "edit", summary: t.request || "", ts: t.createdAt, paths: [p], status: "ok", kind: "write" });
+        g.writes.unshift({ path: p, ts: t.createdAt });
+      }
+      const writers = new Map();
+      for (const a of by.values()) for (const w of a.writes) { const e = writers.get(w.path) || { path: w.path, agents: new Set(), lastAt: 0 }; e.agents.add(a.name); e.lastAt = Math.max(e.lastAt, w.ts); writers.set(w.path, e); }
+      let agents = [...by.values()], conflicts = [...writers.values()].filter((e) => e.agents.size > 1).map((e) => ({ path: e.path, agents: [...e.agents], lastAt: e.lastAt }));
+      if (want) { agents = agents.filter((a) => a.name === want || a.handle === want); const names = new Set(agents.map((a) => a.name)); conflicts = conflicts.filter((c) => c.agents.some((n) => names.has(n))); }
+      return structuredClone({ agents, conflicts });
     }
     return { ok: true };
   }
@@ -1247,6 +1290,7 @@
     renderTop(); renderLanes(); renderRecent();
     if (isMobile()) renderMobile();
     if (ov.open) renderOverlay();
+    if (opsOpen()) opsRerender();
     render.ms = performance.now() - t0;
   }
 
@@ -3098,6 +3142,14 @@
     const cur = ov.open ? ov.name : selName;
     return [
       { label: L2("새 세션", "New session"), hint: "n", run: () => openLaunch() },
+      { label: L2("내 차례 우선순위", "My turn priorities"), hint: L2("명시적으로 나를 기다리는 것 · 이유와 함께", "explicit waits on you, with reasons"), run: () => openMyTurn() },
+      { label: L2("자리 비운 동안", "While you were away"), hint: L2("마지막 확인 이후 요약", "summary since your last check"), run: () => openAway() },
+      { label: L2("의존 관계", "Dependencies"), hint: L2("에이전트 간 요청 · 서브에이전트 · 워크플로 단계", "peer threads · subagents · workflow needs"), run: () => openDeps() },
+      { label: L2("활동 · 모든 에이전트", "Activity · all agents"), hint: L2("도구·고친 파일·파일 충돌", "tools, written files, conflicts"), run: () => openActivity() },
+      cur && { label: `${L2("활동", "Activity")} · ${cur}`, hint: ov.open ? "a" : "", run: () => openActivity(cur) },
+      { label: L2("파일 검토", "Native review"), hint: L2("파일 하나를 그룹이 검토", "a group reviews one file"), run: () => $("#native-review").click() },
+      { label: L2("워크플로", "Workflows"), hint: L2("실행 목록·단계·승인", "runs, steps, approvals"), run: () => $("#workflows").click() },
+      { label: L2("프로필·그룹 설정", "Profiles and groups"), hint: L2("검토자 프로필과 그룹", "reviewer profiles and groups"), run: () => $("#profile-settings").click() },
       { label: L2("지난 세션", "Past sessions"), hint: L2("찾아서 이어서 열기", "find and resume"), run: () => openSessions() },
       cur && { label: `${L2("검토 요청", "Request review")} · ${cur}`, run: () => openMagi(cur, "review") },
       cur && { label: `${L2("제안 요청", "Request proposal")} · ${cur}`, run: () => openMagi(cur, "propose") },
@@ -3144,12 +3196,14 @@
   }
   function renderPal() {
     $$("[data-pal-mode]").forEach((b) => b.classList.toggle("on", b.dataset.palMode === pal.mode));
-    $("#pal-list").innerHTML = pal.items.length ? pal.items.map((it, i) => `<div class="pal-i${i === pal.sel ? " on" : ""}" data-pal="${i}"><span class="pal-k">${esc(it.kind)}</span><span class="pal-l"><b>${esc(it.label)}</b><span class="muted small">${esc(it.sub)}</span>${it.snippet ? `<span class="pal-s">${snippetHtml(it.snippet)}</span>` : ""}</span></div>`).join("") : `<div class="muted small pal-empty">${pal.mode === "search" ? "검색어를 입력하세요 (세션 제목·이름·대화 내용)" : "일치하는 항목 없음"}</div>`;
+    $("#pal-list").innerHTML = pal.items.length ? pal.items.map((it, i) => `<div class="pal-i${i === pal.sel ? " on" : ""}" data-pal="${i}"><span class="pal-k">${esc(it.kind)}</span><span class="pal-l"><b>${esc(it.label)}</b><span class="muted small">${esc(it.sub)}</span>${it.snippet ? `<span class="pal-s">${snippetHtml(it.snippet)}</span>` : ""}</span></div>`).join("") : `<div class="muted small pal-empty">${esc(pal.mode === "search" ? L2("검색어를 입력하세요 (세션 제목·이름·대화 내용)", "Type to search session titles, names and conversations") : pal.mode === "cmd" ? L2("일치하는 명령 없음", "No matching command") : L2("일치하는 항목 없음 · > 로 시작하면 명령만", "No match · start with > for commands only"))}</div>`;
     $(".pal-i.on")?.scrollIntoView({ block: "nearest" });
   }
   let palTimer = null;
   function palInput() {
     const v = $("#pal-input").value;
+    if (v.startsWith(">")) { pal.mode = "cmd"; clearTimeout(palTimer); pal.items = palCmdItems(v.slice(1).trim()); pal.sel = 0; return renderPal(); }
+    if (pal.mode === "cmd") pal.mode = "jump";
     if (v.startsWith("?") && pal.mode !== "search") pal.mode = "search";
     if (pal.mode === "search") { clearTimeout(palTimer); palTimer = setTimeout(() => palSearch(v.replace(/^\?/, "")), 180); renderPal(); }
     else { pal.items = palJumpItems(v); pal.sel = 0; renderPal(); }
@@ -6201,11 +6255,11 @@ html = `<dl class="kv"><dt>제목</dt><dd>${esc(a.title || "-")}</dd>
   });
 
   document.addEventListener("keydown", (e) => {
-    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k") { e.preventDefault(); return $("#palette").hidden ? openPalette() : closePalette(); }
+    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k") { e.preventDefault(); if (opsOpen()) $("#ops-dlg").close(); return $("#palette").hidden ? openPalette() : closePalette(); }
     // IME composition (Korean etc.): never treat keys as shortcuts.
     if (e.isComposing || e.keyCode === 229 || e.key === "Process") return;
     if (!$("#palette").hidden) return palKey(e);
-    if ($("#dlg").open || $("#launch-dlg").open || !state) return;
+    if ($("#dlg").open || $("#launch-dlg").open || opsOpen() || !state) return;
     if (e.key === "Escape" && !$("#font-panel").hidden) { e.preventDefault(); $("#font-panel").hidden = true; return; }
     if (e.altKey && ov.open && ["=", "+", "-", "0"].includes(e.key)) { e.preventDefault(); return e.key === "0" ? (fontCfg.chat = FONT_DEFAULTS.chat, applyFont()) : bumpChat(e.key === "-" ? -1 : 1); }
     if (e.key === "Escape" && !$("#viewer").hidden) { e.preventDefault(); return closeViewer(); }
@@ -6220,6 +6274,7 @@ html = `<dl class="kv"><dt>제목</dt><dd>${esc(a.title || "-")}</dd>
       else if (e.key === "e") { e.preventDefault(); ackAndNext(ov.name); }
       else if (e.key === "z") { e.preventDefault(); snoozeAndNext(ov.name); }
       else if (e.key === "r") { e.preventDefault(); $("#composer-text").focus(); }
+      else if (e.key === "a") { e.preventDefault(); openActivity(ov.name); }
       return;
     }
     const order = navOrder();
@@ -6298,7 +6353,7 @@ html = `<dl class="kv"><dt>제목</dt><dd>${esc(a.title || "-")}</dd>
       html = model.groups.map((g) => `<section class="mproj"><div class="mp-head">${g.remote ? `${hostBadge(g.remote, peerOf(g.remote)?.state === "offline" || peerOf(g.remote)?.state === "error")}${peerOf(g.remote) && !["online", "pending"].includes(peerOf(g.remote).state) ? `<span class="muted small">${peerDown(peerOf(g.remote))}</span>` : ""}` : `<b>${esc(g.name)}</b>`}${g.asking ? `<span class="ask-n">질문 ${g.asking}</span>` : ""}${g.unread ? `<span class="unread-n">미확인 ${g.unread}</span>` : ""}<span class="spacer"></span><span class="muted small">에이전트 ${g.allCount}</span>${g.remote ? "" : `<button class="g-more m" data-proj-menu="${esc(g.name)}" aria-label="프로젝트 메뉴">⋯</button>`}</div>
         ${g.members.map((a) => `<div class="mp-row${a.remote?.stale ? " mp-stale" : ""}" data-magent="${esc(a.name)}">${harnessBadge(a.s, a.live)}<span class="mp-n${a.unread ? " unread" : ""}"><span class="mp-nt">${esc(a.remote ? a.s.remoteName : a.name)}</span>${a.remote ? hostBadge(a.remote.host, a.remote.stale) : pinIcon(a.s || a, a.name)}${a.kind === "working" ? WKa(a.name) : isMyTurn(a) ? TK(a) : ""}${a.live && !a.remote ? netIcon(a.s) : ""}</span><span class="mp-st muted">${a.live || a.remote ? stateLine(a) : `<button class="reopen-btn m" data-reopen="${esc(a.name)}">다시 열기</button>`}</span>${sparkline(a)}</div>`).join("")}${g.hidden.length ? `<div class="mp-row mp-off muted small" data-toggle-offline="${esc(g.name)}">${expandedOffline.has(g.name) ? "오프라인 접기" : `오프라인 ${g.hidden.length}개 숨김`}</div>` : ""}</section>`).join("") + hiddenProjHtml(true);
     } else if (mtab === "more") {
-      html = `${capListHtml()}<div class="mmore"><button class="primary" data-act="m-new">새 세션</button>${odAgents().length ? `<button data-act="od-all">↑ ${L2(`업데이트된 세션 ${odAgents().length} · 모두 재시작`, `${odAgents().length} updated · restart all`)}</button>` : ""}<button data-act="m-sessions">지난 세션</button><button data-act="m-reports">보고서</button><button data-act="m-push">알림·기기 설정</button><button data-open-tab="threads">검토 요청 목록</button><button data-open-tab="tasks">내 할 일</button><button class="font-btn">표시 설정</button></div>`;
+      html = `${capListHtml()}<div class="mmore"><button class="primary" data-act="m-new">새 세션</button>${odAgents().length ? `<button data-act="od-all">↑ ${L2(`업데이트된 세션 ${odAgents().length} · 모두 재시작`, `${odAgents().length} updated · restart all`)}</button>` : ""}<button data-act="m-sessions">지난 세션</button><button data-act="m-reports">보고서</button><button data-act="m-push">알림·기기 설정</button><button data-open-tab="threads">검토 요청 목록</button><button data-open-tab="tasks">내 할 일</button>${opsMobileHtml()}<button class="font-btn">표시 설정</button></div>`;
     }
     H("#mobile").innerHTML = html;
   }
@@ -6557,6 +6612,315 @@ html = `<dl class="kv"><dt>제목</dt><dd>${esc(a.title || "-")}</dd>
   });
   document.addEventListener("keydown", (e) => { if (e.key === "Escape" && !$("#reports").hidden && !$("#dlg").open) { e.preventDefault(); e.stopImmediatePropagation(); closeReports(); } }, true);
 
+  // ---------- operations views: dependencies, my turn, while away, activity ----------
+  // One native dialog (#ops-dlg) shows one view at a time. Dependencies separate the three kinds of waiting:
+  // peer threads (an agent asked another agent), subagents (an agent's own task workers) and workflow step needs.
+  // My turn ranks only explicit waits on me, each with its reasons. While away summarizes history since the
+  // last time I pressed "checked". Activity reads GET /api/activity (tools, writes, artifacts, write conflicts).
+  const opsHooks = { openRun: null };
+  const ops = { view: null, arg: null, flows: null, flowsAt: 0, flowsErr: "", act: null, actErr: "", actSeq: 0, mine: [] };
+  function opsOpen() { return !!document.getElementById("ops-dlg")?.open; }
+  const opsDur = (ms) => { const m = Math.max(0, Math.round(ms / 60000)); return m < 60 ? L2(`${m}분`, `${m} min`) : m < 1440 ? L2(`${(m / 60).toFixed(1)}시간`, `${(m / 60).toFixed(1)} h`) : L2(`${(m / 1440).toFixed(1)}일`, `${(m / 1440).toFixed(1)} d`); };
+  const opsAgo = (t) => (t ? L2(`${opsDur(now() - t)} 전`, `${opsDur(now() - t)} ago`) : "");
+  const opsAgent = (name, label = name) => (rowOf(name)?.s ? `<button type="button" class="linkish ops-a" data-ops-agent="${esc(name)}">${esc(label)}</button>` : `<b class="ops-a">${esc(label)}</b>`);
+  const opsBadge = (cls, txt) => `<span class="ops-b ${cls}">${esc(txt)}</span>`;
+  const opsDlg = (() => {
+    const d = document.createElement("dialog");
+    d.id = "ops-dlg"; d.className = "ops-dlg";
+    d.innerHTML = `<header class="ops-head"><h2 class="ops-title"></h2><span class="ops-tools"></span><span class="spacer"></span><button type="button" class="ops-x" data-ops-close title="${esc(L2("닫기 (Esc)", "Close (Esc)"))}" aria-label="${esc(L2("닫기", "Close"))}">✕</button></header><div class="ops-body"></div>`;
+    document.body.append(d);
+    d.addEventListener("close", () => { ops.view = null; });
+    return d;
+  })();
+
+  // peer threads: state carries status and text, history the timestamps
+  const THREAD_OPEN = new Set(["queued", "held_possible_draft", "delivered", "delivery_unconfirmed", "answered", "relay_held", "escalated"]);
+  const thrStatus = (s) => L2(STATUS_KO[s] || s, String(s || "").replace(/_/g, " "));
+  function opsThreads() {
+    const by = new Map();
+    for (const t of history?.threads || []) by.set(t.id, { ...t });
+    for (const t of state?.threads || []) by.set(t.id, { ...(by.get(t.id) || {}), ...t });
+    return [...by.values()];
+  }
+  // who waits on whom in an open thread
+  function thrWait(t) {
+    if (t.status === "relay_held") return L2(`${t.from}이(가) 보류된 답을 내가 확인하기를 기다림`, `${t.from} waits for me to release the held reply`);
+    if (t.status === "escalated") return L2(`${t.hops || "여러"}번 오간 뒤 나에게 넘어옴`, `handed to me after ${t.hops || "several"} hops`);
+    if (t.status === "held_possible_draft") return L2(`${t.to} 입력창의 초안 때문에 전달이 막힘`, `delivery blocked by an unsent draft in ${t.to}`);
+    if (t.status === "answered") return L2(`${t.from}에게 회신 전달 대기`, `reply waiting to be relayed to ${t.from}`);
+    return L2(`${t.from}이(가) ${t.to}의 답을 기다림`, `${t.from} waits for ${t.to}`);
+  }
+
+  // workflow runs (GET /api/flows): step.needs, step.status ("approval" = waits for me), step.handle or step.agent
+  const FLOW_IDLE = new Set(["succeeded", "failed", "cancelled", "paused", "completed", "rejected", "changes_requested"]);
+  const FLOW_DONE = new Set(["succeeded", "completed"]);
+  const flowSteps = (r) => (Array.isArray(r?.steps) ? r.steps : []);
+  const runLabel = (r) => r.name || r.title || r.id;
+  const flowActive = (r) => !FLOW_IDLE.has(r.status);
+  const stepAgentName = (s) => (s.handle && (state?.agents || []).find((a) => a.handle === s.handle)?.name) || s.agent || s.handle || "";
+  async function opsLoadFlows(force) {
+    if (!force && ops.flows && Date.now() - ops.flowsAt < 15000) return ops.flows;
+    try {
+      const r = await api("GET", "/api/flows", undefined, { quiet: true });
+      ops.flows = Array.isArray(r) ? r : []; ops.flowsErr = "";
+    } catch (e) { ops.flows ||= []; ops.flowsErr = e.message || String(e); }
+    ops.flowsAt = Date.now();
+    return ops.flows;
+  }
+  function openRunOps(id) { if (opsDlg.open) opsDlg.close(); if (opsHooks.openRun) opsHooks.openRun(id); else $("#workflows").click(); }
+
+  // ---- dependencies ----
+  function depsHtml() {
+    const thr = opsThreads(), open = thr.filter((t) => THREAD_OPEN.has(t.status)).sort((a, b) => (a.createdAt || 0) - (b.createdAt || 0));
+    const closed = thr.filter((t) => !THREAD_OPEN.has(t.status) && now() - (t.relayedAt || t.answeredAt || t.createdAt || 0) < 86400000).sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
+    const thrRow = (t) => `<div class="ops-row"><div class="ops-line">${opsBadge("peer", L2("요청", "peer"))}${opsAgent(t.from)}<span class="ops-arr" aria-label="${esc(L2("에게", "to"))}">→</span>${opsAgent(t.to)}<span class="ops-st s-${esc(t.status)}">${esc(thrStatus(t.status))}</span><span class="spacer"></span><span class="muted small">${esc(opsAgo(t.createdAt))}</span></div>${THREAD_OPEN.has(t.status) ? `<div class="ops-why">${esc(thrWait(t))}</div>` : ""}${!DEMO.mask && t.request ? `<div class="ops-sub">${esc(t.request)}</div>` : ""}${!DEMO.mask && t.replyPreview ? `<div class="ops-sub muted">↩ ${esc(t.replyPreview)}</div>` : ""}</div>`;
+    const parents = (state?.agents || []).filter((a) => (a.subagents || []).length).sort((a, b) => subRunning(b).length - subRunning(a).length);
+    const subRows = parents.map((a) => {
+      const l = [...a.subagents].sort((x, y) => (y.running - x.running) || (y.startedAt || 0) - (x.startedAt || 0));
+      const shown = l.filter((x) => x.running).concat(l.filter((x) => !x.running).slice(0, 6));
+      return `<div class="ops-row"><div class="ops-line">${opsBadge("sub", L2("서브", "sub"))}${opsAgent(a.name)}<span class="muted small">${esc(a.project || "")}</span><span class="spacer"></span><span class="muted small">${esc(L2(`실행 중 ${subRunning(a).length} · 전체 ${l.length}`, `${subRunning(a).length} running · ${l.length} total`))}</span></div><ul class="ops-tree">${shown.map((x) => `<li class="${x.running ? "run" : "muted"}">↳ <b>${esc(x.name)}</b> <span class="small">${esc(x.running ? L2("실행 중", "running") : L2("끝남", "done"))}${x.lastTool ? ` · ${esc(x.lastTool)}` : ""}${x.startedAt ? ` · ${esc(opsAgo(x.startedAt))}` : ""}</span></li>`).join("")}</ul><div class="ops-why">${esc(subRunning(a).length ? L2(`${a.name}은(는) 자기 서브에이전트의 결과를 기다림 · 다른 에이전트를 기다리는 것이 아님`, `${a.name} waits on its own subagents, not on another agent`) : L2("서브에이전트 모두 끝남", "all subagents finished"))}</div></div>`;
+    });
+    const flows = ops.flows || [], active = flows.filter(flowActive);
+    const flowRows = active.map((r) => {
+      const steps = flowSteps(r), byId = new Map(steps.map((s) => [s.id, s]));
+      const rows = steps.map((s) => {
+        const needs = Array.isArray(s.needs) ? s.needs : [];
+        const waitOn = needs.filter((n) => !FLOW_DONE.has(byId.get(n)?.status));
+        const who = stepAgentName(s);
+        const why = s.status === "approval" ? L2("내 승인·반려를 기다림", "waits for my approve or reject")
+          : waitOn.length && !FLOW_IDLE.has(s.status) ? L2(`기다리는 단계: ${waitOn.map((n) => `${n} (${byId.get(n)?.status || "?"})`).join(", ")}`, `waiting on: ${waitOn.map((n) => `${n} (${byId.get(n)?.status || "?"})`).join(", ")}`) : "";
+        return `<tr class="${s.status === "approval" ? "gate" : ""}"><td><b>${esc(s.id)}</b></td><td><span class="ops-st s-${esc(s.status)}">${esc(s.status || "?")}</span></td><td>${who ? (agentBy(who) ? opsAgent(who) : esc(who)) : '<span class="muted">-</span>'}</td><td>${needs.length ? needs.map((n) => `<span class="ops-need${FLOW_DONE.has(byId.get(n)?.status) ? " ok" : ""}">${esc(n)}</span>`).join(" ") : '<span class="muted">-</span>'}</td><td class="small">${esc(why)}</td></tr>`;
+      }).join("");
+      return `<div class="ops-row"><div class="ops-line">${opsBadge("flow", L2("워크플로", "flow"))}<button type="button" class="linkish" data-ops-run="${esc(r.id)}"><b>${esc(runLabel(r))}</b></button><span class="ops-st s-${esc(r.status)}">${esc(r.status || "?")}</span><span class="spacer"></span><span class="muted small">${esc(opsAgo(r.updatedAt || r.createdAt))}</span></div>${steps.length ? `<div class="ops-tw"><table class="ops-t"><thead><tr><th>${esc(L2("단계", "Step"))}</th><th>${esc(L2("상태", "Status"))}</th><th>${esc(L2("에이전트", "Agent"))}</th><th>${esc(L2("필요", "Needs"))}</th><th>${esc(L2("기다림", "Waiting"))}</th></tr></thead><tbody>${rows}</tbody></table></div>` : ""}</div>`;
+    });
+    const sec = (title, note, body, empty) => `<section class="ops-sec"><h3>${esc(title)}</h3><p class="muted small">${esc(note)}</p>${body || `<p class="muted ops-empty">${esc(empty)}</p>`}</section>`;
+    return `<p class="ops-sum">${esc(L2(`열린 요청 ${open.length} · 실행 중 서브에이전트 ${parents.reduce((n, a) => n + subRunning(a).length, 0)} · 진행 중 워크플로 ${active.length}`, `${open.length} open peer threads · ${parents.reduce((n, a) => n + subRunning(a).length, 0)} running subagents · ${active.length} active workflows`))}</p>`
+      + sec(L2("에이전트 간 요청", "Peer threads"), L2("한 에이전트가 다른 에이전트에게 검토·제안을 요청함 · 요청한 쪽이 기다림", "One agent asked another for a review or proposal; the requester waits"), open.map(thrRow).join("") + (closed.length ? `<details class="ops-more"><summary>${esc(L2(`최근 24시간에 끝난 요청 ${closed.length}`, `${closed.length} finished in the last 24 h`))}</summary>${closed.map(thrRow).join("")}</details>` : ""), L2("열린 요청 없음", "No open peer threads"))
+      + sec(L2("서브에이전트", "Subagents"), L2("에이전트가 직접 띄운 작업자 (omp task, Claude Code Task) · 같은 세션 안의 일", "Workers an agent launched itself (omp task, Claude Code Task), inside its own session"), subRows.join(""), L2("서브에이전트 없음", "No subagents"))
+      + sec(L2("워크플로 단계 의존", "Workflow needs"), L2("단계는 needs에 적힌 단계가 끝나야 시작함", "A step starts once every step in its needs has succeeded"), (ops.flowsErr ? `<p class="ops-warn small">${esc(L2(`워크플로를 불러오지 못함: ${ops.flowsErr}`, `Could not load workflows: ${ops.flowsErr}`))}</p>` : "") + flowRows.join(""), ops.flows ? L2("진행 중인 워크플로 없음", "No active workflows") : L2("불러오는 중…", "Loading…"));
+  }
+
+  // ---- my turn: explicit waits only, ranked with reasons ----
+  const MINE_KIND = { ask: ["질문", "Question"], approval: ["승인", "Approval"], trust: ["폴더 신뢰", "Folder trust"], auth: ["로그인", "Sign-in"], decide: ["결정", "Decision"], error: ["오류", "Error"], reply: ["답 확인", "Reply"], relay: ["답변 보류", "Held reply"], escalated: ["에스컬레이션", "Escalated"], draft: ["입력창 초안", "Draft"], gate: ["워크플로 승인", "Workflow gate"] };
+  function opsMyTurn() {
+    const out = [], flows = (ops.flows || []).filter(flowActive);
+    const openThr = opsThreads().filter((t) => THREAD_OPEN.has(t.status));
+    // who is blocked on this agent: requesters of its open threads, workflow steps that need its unfinished steps
+    const dependents = (a) => {
+      const keys = new Set([a.name, a.s?.handle].filter(Boolean));
+      const by = openThr.filter((t) => keys.has(t.to) && ["queued", "delivered", "delivery_unconfirmed", "held_possible_draft"].includes(t.status)).map((t) => t.from);
+      for (const r of flows) {
+        const steps = flowSteps(r), own = new Set(steps.filter((s) => (keys.has(s.handle) || keys.has(stepAgentName(s))) && !FLOW_DONE.has(s.status)).map((s) => s.id));
+        if (own.size) for (const s of steps) if (!FLOW_IDLE.has(s.status) && (s.needs || []).some((n) => own.has(n))) by.push(`${runLabel(r)}/${s.id}`);
+      }
+      return [...new Set(by)];
+    };
+    const finish = (it, since, blocked) => {
+      const waitMin = since ? Math.max(0, (now() - since) / 60000) : 0;
+      it.since = since || null;
+      it.score += Math.min(30, waitMin / 10) + 15 * blocked.length;
+      if (waitMin >= 1) it.reasons.push(L2(`${opsDur(waitMin * 60000)}째 기다림`, `waiting for ${opsDur(waitMin * 60000)}`));
+      if (blocked.length) it.reasons.push(L2(`이것을 기다리는 작업 ${blocked.length}개: ${blocked.join(", ")}`, `${blocked.length} waiting on it: ${blocked.join(", ")}`));
+      out.push(it);
+    };
+    for (const a of model.agents) {
+      const s = a.s;
+      if (!s || a.remote || a.kind === "snoozed") continue;
+      let it = null, since = s.stateSince || null;
+      if (s.ask || s.state === "asking") { since = s.ask?.askedAt || since; it = { kind: "ask", score: 100, reasons: [L2("질문을 남기고 내 답을 기다림", "asked a question and waits for my answer")] }; }
+      else if (["approval", "trust", "auth"].includes(s.state)) it = { kind: s.state, score: 95, reasons: [s.state === "auth" ? L2("로그인해야 계속함", "needs a sign-in to continue") : s.state === "trust" ? L2("이 폴더를 신뢰할지 묻고 멈춤", "stopped to ask whether to trust this folder") : L2("도구 실행 승인을 기다림", "waits for a tool approval")] };
+      else if (decPending(s)) it = { kind: "decide", score: 90, reasons: [L2(`정하실 것 ${decisionsOf(s).length}개를 남김`, `left ${decisionsOf(s).length} decisions for me`)] };
+      else if (s.state === "error") { since = s.lastError?.at || since; it = { kind: "error", score: 70, reasons: [L2(`오류로 멈춤 · ${errLabel(s.lastError)}`, `stopped on an error · ${errLabel(s.lastError)}`)] }; }
+      else if (s.needsHuman) it = { kind: "reply", score: a.unread ? 50 : 40, reasons: [a.unread ? L2("답을 남기고 턴을 끝냄 · 아직 안 읽음", "ended its turn with an answer · unread") : L2("턴을 끝내고 내 다음 지시를 기다림", "ended its turn and waits for my next instruction")] };
+      if (!it) continue;
+      if (soonCold(s)) { it.score += 10; it.reasons.push(L2("프롬프트 캐시가 곧 식음", "prompt cache goes cold soon")); }
+      finish(Object.assign(it, { agent: a.name, project: a.project, open: () => openChat(a.name) }), since, dependents(a));
+    }
+    for (const t of openThr) {
+      const k = t.status === "relay_held" ? ["relay", 80] : t.status === "escalated" ? ["escalated", 65] : t.status === "held_possible_draft" ? ["draft", 60] : null;
+      if (!k) continue;
+      const target = t.status === "held_possible_draft" ? t.to : t.from;
+      if (rowOf(target)?.kind === "snoozed") continue;
+      finish({ kind: k[0], score: k[1], agent: target, project: rowOf(target)?.project || "", reasons: [thrWait(t), ...(!DEMO.mask && t.request ? [`“${String(t.request).slice(0, 120)}”`] : [])], open: () => openChat(target, "threads") }, t.createdAt, t.status === "held_possible_draft" ? [t.from] : []);
+    }
+    for (const r of flows) {
+      const steps = flowSteps(r);
+      for (const s of steps.filter((x) => x.status === "approval")) {
+        const down = steps.filter((x) => !FLOW_IDLE.has(x.status) && (x.needs || []).includes(s.id)).map((x) => `${runLabel(r)}/${x.id}`);
+        finish({ kind: "gate", score: 85, agent: stepAgentName(s) || runLabel(r), project: r.project || "", reasons: [L2(`워크플로 ${runLabel(r)}의 단계 ${s.id}가 승인·반려를 기다림`, `workflow ${runLabel(r)} step ${s.id} waits for approve or reject`)], open: () => openRunOps(r.id) }, s.updatedAt || r.updatedAt, down);
+      }
+    }
+    return out.sort((a, b) => b.score - a.score || (a.since || 0) - (b.since || 0));
+  }
+  function mineHtml(list, limit, newSince) {
+    ops.mine = list;
+    if (!list.length) return `<p class="muted ops-empty">${esc(L2("명시적으로 나를 기다리는 것이 없습니다", "Nothing is explicitly waiting on you"))}</p>`;
+    return `<ol class="ops-mine">${list.slice(0, limit || list.length).map((it, i) => `<li class="ops-row k-${esc(it.kind)}"><div class="ops-line"><span class="ops-rank">${i + 1}</span>${opsBadge(`k-${it.kind}`, L2(...(MINE_KIND[it.kind] || [it.kind, it.kind])))}<b>${esc(it.agent)}</b><span class="muted small">${esc(it.project || "")}</span>${newSince && it.since && it.since >= newSince ? opsBadge("new", L2("새로", "new")) : ""}<span class="spacer"></span><button type="button" data-ops-mine="${i}">${esc(it.kind === "gate" ? L2("워크플로 열기", "Open run") : L2("열기", "Open"))}</button></div><ul class="ops-why">${it.reasons.map((r) => `<li>${esc(r)}</li>`).join("")}</ul></li>`).join("")}</ol>`;
+  }
+
+  // ---- while away: since the last explicit "checked" ----
+  const AWAY_KEY = FIXTURE ? "adash.awayCheck.demo" : "adash.awayCheck";
+  const awaySaved = () => +localStorage.getItem(AWAY_KEY) || 0;
+  function awayHtml() {
+    const t1 = now(), saved = awaySaved(), hFrom = history?.from ?? t1 - hours * HOUR;
+    const from = Math.max(saved || hFrom, hFrom);
+    const head = saved ? L2(`마지막 확인 ${fmtStamp(saved)} (${opsAgo(saved)}) 이후`, `Since your last check at ${fmtStamp(saved)} (${opsAgo(saved)})`) : L2(`아직 확인한 적 없음 · 기록 창 전체 (${hours}시간)`, `Never checked · the whole ${hours} h window`);
+    const per = [];
+    let done = 0, asked = 0, errs = 0, work = 0, msgs = 0;
+    for (const a of model.agents) {
+      const segs = a.segs || [], ev = [];
+      let w = 0;
+      segs.forEach((g, i) => {
+        if (g.end <= from) return;
+        if (g.state === "working") w += Math.min(g.end, t1) - Math.max(g.start, from);
+        if (g.start < from) return;
+        const prev = segs[i - 1]?.state;
+        if (g.state === "asking") ev.push(["ask", g.start]);
+        else if (g.state === "error") ev.push(["error", g.start]);
+        else if (prev === "working" && ["waiting", "idle"].includes(g.state)) ev.push(["done", g.start]);
+      });
+      const said = (a.inter || []).filter((x) => x.ts >= from && (x.kind === "agent" || x.kind === "relay")).length;
+      if (!w && !ev.length && !said) continue;
+      done += ev.filter((e) => e[0] === "done").length; asked += ev.filter((e) => e[0] === "ask").length; errs += ev.filter((e) => e[0] === "error").length; work += w; msgs += said;
+      per.push({ a, w, ev, said, last: Math.max(0, ...ev.map((e) => e[1])) });
+    }
+    per.sort((x, y) => (y.ev.length - x.ev.length) || y.last - x.last || y.w - x.w);
+    const thr = opsThreads();
+    const tNew = thr.filter((t) => (t.createdAt || 0) >= from).length, tAns = thr.filter((t) => (t.answeredAt || 0) >= from).length, tRel = thr.filter((t) => (t.relayedAt || 0) >= from).length;
+    const flowsSince = (ops.flows || []).filter((r) => (r.updatedAt || r.createdAt || 0) >= from);
+    const fBy = {}; for (const r of flowsSince) fBy[r.status] = (fBy[r.status] || 0) + 1;
+    const EV = { done: ["끝냄", "finished"], ask: ["질문", "asked"], error: ["오류", "error"] };
+    const card = (n, ko, en, cls = "") => `<div class="ops-card ${cls}"><b>${n}</b><span>${esc(L2(ko, en))}</span></div>`;
+    const mine = opsMyTurn();
+    return `<p class="ops-sum">${esc(head)}${saved && saved < hFrom ? ` · <span class="ops-warn-t">${esc(L2(`기록은 최근 ${hours}시간만 있음`, `history covers only the last ${hours} h`))}</span>` : ""}</p>
+      <div class="ops-cards">${card(done, "작업 끝냄", "turns finished")}${card(asked, "질문", "questions", asked ? "ask" : "")}${card(errs, "오류", "errors", errs ? "bad" : "")}${card(opsDur(work), "작업 시간 합", "agent work time")}${card(msgs, "에이전트 메시지", "agent messages")}${card(`${tNew}/${tAns}/${tRel}`, "요청·답·회신", "threads new/answered/relayed")}</div>
+      ${flowsSince.length ? `<p class="small">${esc(L2("워크플로", "Workflows"))}: ${Object.entries(fBy).map(([k, n]) => `<span class="ops-st s-${esc(k)}">${esc(k)} ${n}</span>`).join(" ")} ${flowsSince.slice(0, 6).map((r) => `<button type="button" class="linkish small" data-ops-run="${esc(r.id)}">${esc(runLabel(r))}</button>`).join(" · ")}</p>` : ""}
+      <section class="ops-sec"><h3>${esc(L2("지금 나를 기다리는 것", "Waiting on you now"))}</h3>${mineHtml(mine, 5, from)}${mine.length > 5 ? `<button type="button" class="linkish small" data-ops-view="mine">${esc(L2(`전체 ${mine.length}개 보기`, `Show all ${mine.length}`))}</button>` : ""}</section>
+      <section class="ops-sec"><h3>${esc(L2("에이전트별", "By agent"))}</h3>${per.length ? `<ul class="ops-away">${per.map((p) => `<li>${opsAgent(p.a.name)} <span class="muted small">${esc(p.a.project)}</span> <span class="small">${esc(L2(`작업 ${opsDur(p.w)}`, `worked ${opsDur(p.w)}`))}${p.said ? ` · ${esc(L2(`메시지 ${p.said}`, `${p.said} messages`))}` : ""}</span> ${p.ev.slice(-4).map((e) => `<span class="ops-ev e-${e[0]}">${esc(L2(...EV[e[0]]))} ${esc(hhmm(e[1]))}</span>`).join(" ")}</li>`).join("")}</ul>` : `<p class="muted ops-empty">${esc(L2("그동안 움직인 에이전트 없음", "No agent activity in this period"))}</p>`}</section>
+      ${historyErr ? `<p class="ops-warn small">${esc(L2(`기록을 불러오지 못함: ${historyErr}`, `History unavailable: ${historyErr}`))}</p>` : ""}`;
+  }
+
+  // ---- activity: GET /api/activity[?agent=handle or name] ----
+  async function opsLoadActivity() {
+    const seq = ++ops.actSeq, a = ops.arg ? rowOf(ops.arg) : null;
+    ops.act = null; ops.actErr = "";
+    const key = a ? a.realName : ops.arg;
+    try {
+      const r = await api("GET", `/api/activity${key ? `?agent=${enc(key)}` : ""}`, undefined, { quiet: true });
+      if (seq !== ops.actSeq) return;
+      ops.act = { agents: Array.isArray(r?.agents) ? r.agents : [], conflicts: Array.isArray(r?.conflicts) ? r.conflicts : [] };
+    } catch (e) { if (seq === ops.actSeq) ops.actErr = e.message || String(e); }
+    if (seq === ops.actSeq && ops.view === "activity") opsRender();
+  }
+  function activityHtml() {
+    if (ops.actErr) return `<p class="ops-warn">${esc(L2(`활동을 불러오지 못함: ${ops.actErr}`, `Could not load activity: ${ops.actErr}`))}</p>`;
+    if (!ops.act) return `<p class="muted">${esc(L2("불러오는 중…", "Loading…"))}</p>`;
+    const { agents, conflicts } = ops.act, hot = new Set(conflicts.map((c) => c.path));
+    const warn = conflicts.length ? `<div class="ops-warn" role="alert"><b>⚠ ${esc(L2(`같은 파일을 여러 에이전트가 고침 · ${conflicts.length}개`, `${conflicts.length} files written by more than one agent`))}</b><ul>${conflicts.map((c) => `<li><code class="path">${esc(c.path)}</code> · ${(c.agents || []).map((n) => (agentBy(n) ? opsAgent(n) : esc(n))).join(", ")}${c.lastAt ? ` · <span class="muted small">${esc(L2(`마지막 ${hhmm(c.lastAt)}`, `last ${hhmm(c.lastAt)}`))}</span>` : ""}</li>`).join("")}</ul><p class="small">${esc(L2("먼저 한 에이전트가 끝내게 하거나, 서로의 변경을 확인하라고 알려 주세요.", "Let one agent finish first, or tell them to check each other's changes."))}</p></div>` : "";
+    if (!agents.length) return warn + `<p class="muted ops-empty">${esc(L2("기록된 활동 없음", "No recorded activity"))}</p>`;
+    const body = agents.map((a) => {
+      const tools = (a.tools || []).slice().sort((x, y) => (y.ts || 0) - (x.ts || 0)).slice(0, 80);
+      const writes = (a.writes || []).slice().sort((x, y) => (y.ts || 0) - (x.ts || 0));
+      const chat = agentBy(a.name) ? `<button type="button" data-ops-agent="${esc(a.name)}">${esc(L2("대화", "Chat"))}</button>` : "";
+      return `<section class="ops-sec"><h3>${esc(a.name)} <span class="muted small">${esc([a.project, a.state && L2(stateKo(a.state), a.state), a.handle].filter(Boolean).join(" · "))}</span> ${chat}</h3>
+        ${a.task?.text && !DEMO.mask ? `<p class="ops-sub"><span class="muted small">${esc(L2("맡은 일", "Task"))}${a.task.ts ? ` · ${esc(hhmm(a.task.ts))}` : ""}</span> ${esc(String(a.task.text).slice(0, 300))}</p>` : ""}
+        ${writes.length ? `<h4>${esc(L2(`고친 파일 ${writes.length}`, `${writes.length} files written`))}</h4><ul class="ops-files">${writes.map((w) => `<li class="${hot.has(w.path) ? "hot" : ""}">${hot.has(w.path) ? `<span class="ops-b bad" title="${esc(L2("다른 에이전트도 고침", "also written by another agent"))}">⚠</span> ` : ""}<code class="path">${esc(w.path)}</code> <span class="muted small">${esc(w.ts ? hhmm(w.ts) : "")}</span></li>`).join("")}</ul>` : ""}
+        ${(a.artifacts || []).length ? `<h4>${esc(L2("결과물", "Artifacts"))}</h4><ul class="ops-files">${a.artifacts.map((p) => `<li><code class="path">${esc(p)}</code></li>`).join("")}</ul>` : ""}
+        ${tools.length ? `<h4>${esc(L2(`도구 ${tools.length}`, `${tools.length} tool calls`))}</h4><ul class="ops-tools-l">${tools.map((t) => `<li class="st-${esc(t.status || "")}"><span class="muted small">${esc(t.ts ? hhmm(t.ts) : "")}</span> <b>${esc(t.name)}</b>${t.kind ? ` <span class="muted small">${esc(t.kind)}</span>` : ""}${t.status ? ` <span class="ops-st s-${esc(t.status)}">${esc(t.status)}</span>` : ""}${t.summary && !DEMO.mask ? `<div class="ops-sub">${esc(t.summary)}</div>` : ""}${(t.paths || []).length ? `<div class="ops-sub">${t.paths.map((p) => `<code class="path${hot.has(p) ? " hot" : ""}">${esc(p)}</code>`).join(" ")}</div>` : ""}</li>`).join("")}</ul>` : `<p class="muted small">${esc(L2("도구 기록 없음", "No tool calls"))}</p>`}</section>`;
+    }).join("");
+    return warn + body;
+  }
+
+  // ---- dialog ----
+  const OPS_TITLE = { deps: ["의존 관계", "Dependencies"], mine: ["내 차례 우선순위", "My turn priorities"], away: ["자리 비운 동안", "While you were away"], activity: ["활동", "Activity"] };
+  function opsTools() {
+    const v = ops.view, refresh = `<button type="button" data-ops-refresh>${esc(L2("새로고침", "Refresh"))}</button>`;
+    if (v === "away") return `<button type="button" class="primary" data-ops-check>${esc(L2("지금 확인함", "Mark checked"))}</button>${refresh}`;
+    if (v === "activity") {
+      const names = model.agents.filter((a) => a.s && !a.remote).map((a) => a.name);
+      return `<select data-ops-pick aria-label="${esc(L2("에이전트", "Agent"))}"><option value="">${esc(L2("모든 에이전트", "All agents"))}</option>${names.map((n) => `<option value="${esc(n)}"${n === ops.arg ? " selected" : ""}>${esc(n)}</option>`).join("")}</select>${refresh}`;
+    }
+    return refresh;
+  }
+  function opsRender() {
+    if (!ops.view) return;
+    const body = opsDlg.querySelector(".ops-body"), top = body.scrollTop;
+    const html = ops.view === "deps" ? depsHtml() : ops.view === "mine" ? `<p class="muted small">${esc(L2("나를 명시적으로 기다리는 것만 넣습니다: 질문·승인·결정·오류·보류된 답·워크플로 승인·턴을 끝낸 답. 유휴 시간만으로는 넣지 않습니다. 기다린 시간과 이것을 기다리는 다른 작업이 많을수록 위로 갑니다.", "Only explicit waits on you: questions, approvals, decisions, errors, held replies, workflow gates and finished turns. Idle time alone never counts. Longer waits and more work blocked behind an item rank it higher."))}</p>${mineHtml(opsMyTurn())}` : ops.view === "away" ? awayHtml() : activityHtml();
+    if (body._h !== html) { body.innerHTML = html; body._h = html; body.scrollTop = top; }
+  }
+  // Board refresh: redraw the open view from the new state, unless text is being selected in it.
+  function opsRerender() {
+    if (ops.view === "activity") return;
+    const sel = window.getSelection();
+    if (sel && !sel.isCollapsed && opsDlg.contains(sel.anchorNode)) return;
+    opsRender();
+  }
+  function opsShow(view, arg = null) {
+    ops.view = view; ops.arg = arg;
+    opsDlg.querySelector(".ops-title").textContent = `${L2(...OPS_TITLE[view])}${view === "activity" && arg ? ` · ${arg}` : ""}`;
+    opsDlg.querySelector(".ops-tools").innerHTML = opsTools();
+    const body = opsDlg.querySelector(".ops-body"); body._h = null; body.innerHTML = "";
+    opsRender();
+    if (!opsDlg.open) { closePops(); opsDlg.showModal(); }
+    if (view === "activity") opsLoadActivity();
+    else opsLoadFlows().then(() => { if (ops.view === view) opsRender(); });
+  }
+  const openDeps = () => opsShow("deps");
+  const openMyTurn = () => opsShow("mine");
+  const openAway = () => opsShow("away");
+  const openActivity = (name) => opsShow("activity", name || null);
+  opsDlg.addEventListener("click", (e) => {
+    if (e.target === opsDlg) return opsDlg.close(); // backdrop
+    const t = e.target.closest("[data-ops-close],[data-ops-agent],[data-ops-run],[data-ops-mine],[data-ops-check],[data-ops-refresh],[data-ops-view]");
+    if (!t) return;
+    if (t.hasAttribute("data-ops-close")) return opsDlg.close();
+    if (t.dataset.opsAgent) { opsDlg.close(); return openChat(t.dataset.opsAgent); }
+    if (t.dataset.opsRun) return openRunOps(t.dataset.opsRun);
+    if (t.dataset.opsMine != null) { const it = ops.mine[+t.dataset.opsMine]; if (it) { opsDlg.close(); it.open(); } return; }
+    if (t.dataset.opsView) return opsShow(t.dataset.opsView);
+    if (t.hasAttribute("data-ops-check")) { localStorage.setItem(AWAY_KEY, String(now())); toast(L2(`${hhmm(now())} 확인함으로 표시했습니다`, `Marked checked at ${hhmm(now())}`), 2500); return opsRender(); }
+    if (t.hasAttribute("data-ops-refresh")) {
+      if (ops.view === "activity") return opsLoadActivity();
+      refresh(); refreshHistory(); opsLoadFlows(true).then(() => opsRender());
+    }
+  });
+  opsDlg.addEventListener("change", (e) => {
+    if (!e.target.matches("[data-ops-pick]")) return;
+    ops.arg = e.target.value || null;
+    opsDlg.querySelector(".ops-title").textContent = `${L2(...OPS_TITLE.activity)}${ops.arg ? ` · ${ops.arg}` : ""}`;
+    opsLoadActivity();
+  });
+  const opsMenu = (fn) => () => { $("#more-pop").hidden = true; fn(); };
+  $("#dependency-view").addEventListener("click", opsMenu(openDeps));
+  $("#away-view").addEventListener("click", opsMenu(openAway));
+  $("#activity-view").addEventListener("click", opsMenu(() => openActivity()));
+  // Chat header: this agent's activity (also the "a" key while the chat is open)
+  {
+    const b = document.createElement("button");
+    b.type = "button"; b.className = "ops-chat-act"; b.textContent = L2("활동", "Activity");
+    b.title = L2("이 에이전트가 쓴 도구·고친 파일·겹친 파일 (a)", "Tools, written files and conflicts of this agent (a)");
+    b.addEventListener("click", () => ov.name && openActivity(ov.name));
+    $(".ov-head .spacer").before(b);
+  }
+  // Mobile 더보기: the six operations / workflow entries
+  const OPS_MOBILE = { "m-ops-mine": openMyTurn, "m-ops-away": openAway, "m-ops-deps": openDeps, "m-ops-activity": () => openActivity(), "m-ops-profiles": () => $("#profile-settings").click(), "m-ops-review": () => $("#native-review").click(), "m-ops-flows": () => $("#workflows").click() };
+  function opsMobileHtml() { return [["m-ops-mine", "내 차례 우선순위", "My turn priorities"], ["m-ops-away", "자리 비운 동안", "While you were away"], ["m-ops-deps", "의존 관계", "Dependencies"], ["m-ops-activity", "활동·파일 충돌", "Activity and conflicts"], ["m-ops-review", "파일 검토", "Native review"], ["m-ops-flows", "워크플로", "Workflows"], ["m-ops-profiles", "프로필·그룹", "Profiles and groups"]].map(([k, ko, en]) => `<button data-ops-m="${k}">${esc(L2(ko, en))}</button>`).join(""); }
+  $("#mobile").addEventListener("click", (e) => { const b = e.target.closest("[data-ops-m]"); if (b) OPS_MOBILE[b.dataset.opsM]?.(); });
+  // Palette "> …": commands only, including every entry of the ⋯ menu and, with a chat open, its header menus.
+  function opsMenuCommands() {
+    const covered = new Set(["profile-settings", "native-review", "workflows", "activity-view", "dependency-view", "away-view", "open-reports", "launch-defaults"]);
+    const label = (b) => (b.querySelector("b")?.textContent || b.textContent || "").trim();
+    const more = $$("#more-pop > button").filter((b) => !covered.has(b.id) && label(b)).map((b) => ({ label: label(b), hint: b.querySelector("span")?.textContent || b.title || L2("⋯ 메뉴", "⋯ menu"), run: () => b.click() }));
+    const chat = ov.open && ov.name ? $$("#overlay .ov-head .pop > button").filter((b) => !b.hidden && label(b)).map((b) => ({ label: `${label(b)} · ${ov.name}`, hint: b.querySelector("span")?.textContent || "", run: () => b.click() })) : [];
+    return [...more, ...chat];
+  }
+  function palCmdItems(q) {
+    const seen = new Set();
+    return [...palActions(), ...opsMenuCommands()].filter((a) => !seen.has(a.label) && seen.add(a.label))
+      .map((a) => ({ kind: L2("명령", "Command"), label: a.label, sub: a.hint || "", run: a.run, score: Math.max(fuzzy(q, a.label), fuzzy(q, a.hint || "") / 2) }))
+      .filter((it) => it.score > 0).sort((a, b) => b.score - a.score).slice(0, 60);
+  }
+
   if (FIXTURE) $("#fixture-badge").hidden = false;
   // ---------- demo simulation (fixture / `adash demo`): client-side only, no /api ----------
   // Every 5 s one step of a loop: an agent starts work, another finishes and waits on you, a question appears,
@@ -6606,6 +6970,16 @@ html = `<dl class="kv"><dt>제목</dt><dd>${esc(a.title || "-")}</dd>
       step++;
       await refresh(); await refreshHistory();
     }, Math.max(1000, +new URLSearchParams(location.search).get("simms") || 5000));
+  }
+  const workflows = window.adashFlows({ api, esc, L2, toast, FIXTURE, review: () => reviewers.review() });
+  const reviewers = window.adashProfiles({
+    api, esc, L2, toast, FIXTURE,
+    openRun: id => workflows.open(id),
+    project: () => (ov.open && agentBy(ov.name)?.project) || "",
+  });
+  opsHooks.openRun = id => workflows.open(id);
+  for (const [id, open] of [["profile-settings", reviewers.settings], ["native-review", reviewers.review], ["workflows", () => workflows.open()]]) {
+    $(`#${id}`).addEventListener("click", () => { $("#more-pop").hidden = true; open(); });
   }
   startUpdates();
 })();

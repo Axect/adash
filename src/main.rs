@@ -1,5 +1,6 @@
 // Tuple-heavy internal state and a few wide internal functions are deliberate.
 #![allow(clippy::type_complexity, clippy::too_many_arguments, clippy::needless_range_loop)]
+mod activity;
 mod agy;
 mod analytics;
 mod ask;
@@ -30,6 +31,7 @@ mod outdated;
 mod palette;
 mod paths;
 mod platform;
+mod profiles;
 mod push;
 mod registry;
 mod remote;
@@ -37,6 +39,7 @@ mod report;
 mod reports;
 mod restore;
 mod reviews;
+mod runtime;
 mod sent;
 mod server;
 mod session;
@@ -56,6 +59,7 @@ mod uploads;
 mod usage;
 mod usage_hourly;
 mod util;
+mod workflow;
 
 use collect::{my_handle, Collector, Snapshot};
 use meta::Meta;
@@ -83,6 +87,12 @@ const USAGE: &str = "adash — agent dashboard (tmux backend)
   adash ask <TARGET> \"request\" [--file brief.md] [--from NAME] [--thread ID] [--wait [--timeout 30m]] [--magi-run ID --kind review|propose --mode accept|discuss|propose] [--no-wake]
   adash reply <THREAD> [--wait] [--timeout 30m]   print a thread's reply (marks it delivered; no terminal injection)
   adash review start FILE [--reviewers A,B] [--cwd DIR] [--note TEXT] | next ID | show ID | ls [--json]   review rounds (peer-agent-review delivery; verdict 수락/수정 필요 + numbered findings)
+  adash reviewer list | resolve [--project P] [--group G] | add ID --harness H --model M [--effort E]
+  adash reviewer group create ID --members A,B | group default ID [--project P]
+  adash flow review FILE [--group G] [--reviewers A,B] [--note TEXT] [--mode accept|discuss|free|propose]
+  adash flow validate|plan|run FILE [--cwd DIR] [--input key=value]   plan or start a local adash/v1 workflow
+  adash flow ls | show|events|explain|pause|resume|cancel|next ID | retry ID STEP
+  adash job accept|progress|block|fail ATTEMPT [--reason TEXT] | submit ATTEMPT --result FILE (or --body JSON)
   adash digest [--since 24h] [--stuck-hours 3] [--json]   finished agents, open questions, decisions waiting, errors, long-working agents
   adash threads [--json]
   adash thread register --from H --to NAME --marker M --brief F --kind review|propose [--mode m]   (peer_review/magi hook)
@@ -679,6 +689,15 @@ fn run() -> Res<()> {
             "extra",
             "reviewers",
             "note",
+            "group",
+            "members",
+            "input",
+            "model",
+            "effort",
+            "instructions",
+            "reason",
+            "message",
+            "result",
             "since",
             "stuck-hours",
         ],
@@ -981,6 +1000,8 @@ fn run() -> Res<()> {
             }
             Ok(())
         }
+        "flow" | "job" | "reviewer" => workflow::cli::execute(&cmd, &a),
+        "review" if a.has("group") && a.pos.first().is_some_and(|s| s == "start") => workflow::cli::execute(&cmd, &a),
         "review" => {
             // adash review start FILE [--reviewers A,B] [--cwd DIR] [--note TEXT] | next ID | ls [--json] | show ID
             let sub = a.pos.first().map(String::as_str).unwrap_or("ls");

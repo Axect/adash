@@ -25,7 +25,7 @@ pub(crate) fn tool_paths_of(name: &str, args: &Value) -> Vec<String> {
     tool_ref(name, String::new(), args).paths
 }
 
-fn tool_ref(name: &str, summary: String, args: &Value) -> ToolRef {
+pub(crate) fn tool_ref(name: &str, summary: String, args: &Value) -> ToolRef {
     let mut paths = Vec::new();
     let mut push_tokens = |s: &str| {
         let mut after_cd = false;
@@ -247,12 +247,12 @@ pub struct TranscriptCache {
     files: HashMap<PathBuf, TFile>,
 }
 
-fn ts_of(v: &Value) -> Option<i64> {
+pub(crate) fn ts_of(v: &Value) -> Option<i64> {
     v.as_str().and_then(|s| chrono::DateTime::parse_from_rfc3339(s).ok()).map(|d| d.timestamp_millis())
 }
 
 /// "name {short args}" ≤160 chars, args compacted to one line.
-fn summary(name: &str, args: &Value) -> String {
+pub(crate) fn summary(name: &str, args: &Value) -> String {
     let a = match args {
         Value::String(s) => s.clone(),
         Value::Null => String::new(),
@@ -272,7 +272,7 @@ fn summary(name: &str, args: &Value) -> String {
     truncate(format!("{name} {one}").trim(), 159)
 }
 
-fn text_parts(content: &Value, kinds: &[&str]) -> String {
+pub(crate) fn text_parts(content: &Value, kinds: &[&str]) -> String {
     match content {
         Value::String(s) => s.clone(),
         Value::Array(a) => {

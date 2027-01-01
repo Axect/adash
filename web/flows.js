@@ -1,0 +1,696 @@
+"use strict";
+// Workflows (adash/v1): a list of runs, one run's dependency timeline with step evidence and actions, and a creator
+// that writes the YAML dialect either by hand or from a visual builder of sequential, parallel and joining steps.
+// Mounted by app.js: window.adashFlows({ api, esc, L2, toast, FIXTURE, review }) → { open(id?) }.
+// All data goes through `api` (the fixture demo answers it), so this module never reads live state on its own.
+window.adashFlows = ({ api, esc, L2, toast, FIXTURE, review }) => {
+  const enc = encodeURIComponent;
+  const POLL_MS = 3000;
+  const STATUS = {
+    waiting: ["대기", "Waiting"], ready: ["준비됨", "Ready"], dispatching: ["보내는 중", "Dispatching"], running: ["실행 중", "Running"],
+    blocked: ["막힘", "Blocked"], uncertain: ["확인 필요", "Uncertain"], succeeded: ["성공", "Succeeded"], failed: ["실패", "Failed"],
+    skipped: ["건너뜀", "Skipped"], cancelled: ["취소됨", "Cancelled"], paused: ["일시 정지", "Paused"], approval: ["승인 필요", "Needs approval"],
+    rejected: ["거절됨", "Rejected"], changes_requested: ["수정 요청", "Changes requested"],
+  };
+  const OUTCOME = { accepted: ["수락", "Accepted"], changes_requested: ["수정 요청", "Changes requested"], collected: ["의견 수집됨", "Collected"], human: ["사람 판단", "Human decision"] };
+  const TYPES = {
+    agent: ["에이전트", "Agent"], approval: ["승인", "Approval"], question: ["질문", "Question"], wait: ["대기 시간", "Wait"], notify: ["알림", "Notify"],
+    review: ["그룹 검토", "Group review"],
+    join: ["합류", "Join"], observe: ["관찰", "Observe"], condition: ["조건", "Condition"], snapshot: ["스냅숏", "Snapshot"], validate: ["검증", "Validate"], iteration: ["반복 끝", "Iteration end"],
+  };
+  const MODES = { accept: ["수락 검토", "Accept review"], discuss: ["토론", "Discussion"], free: ["자유 검토", "Free review"], propose: ["제안", "Proposals"] };
+  const JOIN_MODES = ["all", "all_settled", "any_success", "first_success"];
+  const BUILDER_FIELDS = { agent: ["agent", "profile", "prompt", "timeout"], approval: ["prompt"], question: ["prompt"], wait: ["seconds"], notify: ["message"], join: ["mode"] };
+  const BUILDER_TYPES = Object.keys(BUILDER_FIELDS);
+  const RUN_DONE = new Set(["succeeded", "failed", "cancelled", "rejected", "changes_requested"]);
+  const NEEDS_ME = new Set(["approval", "uncertain", "blocked", "changes_requested"]);
+  const RETRYABLE = new Set(["failed", "blocked", "uncertain"]);
+  const ID_RE = /^[A-Za-z0-9_-]{1,80}$/;
+  const DRAFT_KEY = FIXTURE ? "adash.flows.draft.fixture" : "adash.flows.draft";
+  const CWD_KEY = FIXTURE ? "adash.flows.cwd.fixture" : "adash.flows.cwd";
+
+  const pair = (m, k) => (m[k] ? L2(m[k][0], m[k][1]) : String(k ?? "?"));
+  const stLabel = (s) => pair(STATUS, s);
+  const typeLabel = (t) => pair(TYPES, t);
+  const tone = (s) => ({ succeeded: "ok", failed: "bad", rejected: "bad", blocked: "warn", uncertain: "warn", changes_requested: "warn", approval: "ask", running: "run", dispatching: "run", paused: "hold", cancelled: "off", skipped: "off" }[s] || "idle");
+  const badge = (s) => `<span class="fl-st fl-${tone(s)}">${esc(stLabel(s))}</span>`;
+  const toMs = (t) => (t == null || t === "" ? null : typeof t === "number" ? (t < 1e12 ? t * 1000 : t) : Date.parse(t) || null);
+  const fmtAt = (t) => { const ms = toMs(t); return ms ? new Date(ms).toLocaleString("ko-KR", { month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit", second: "2-digit", hour12: false }) : ""; };
+  const ago = (t) => {
+    const ms = toMs(t); if (!ms) return "";
+    const m = Math.max(0, (Date.now() - ms) / 60000);
+    return m < 1 ? L2("방금", "just now") : m < 60 ? L2(`${Math.round(m)}분 전`, `${Math.round(m)} min ago`) : m < 1440 ? L2(`${(m / 60).toFixed(1)}시간 전`, `${(m / 60).toFixed(1)} h ago`) : L2(`${(m / 1440).toFixed(1)}일 전`, `${(m / 1440).toFixed(1)} d ago`);
+  };
+  const steps = (r) => (Array.isArray(r?.steps) ? r.steps : []);
+  const base = (p) => String(p || "").split("/").pop();
+  const pretty = (v) => (typeof v === "string" ? v : JSON.stringify(v, null, 2));
+  // The run's approval/blocked status is a summary, not another pending decision.
+  const needy = (r) => steps(r).filter((s) => NEEDS_ME.has(s.status)).length || Number(NEEDS_ME.has(r?.status) || r?.status === "paused");
+  const progress = (r) => { const all = steps(r), done = all.filter((s) => ["succeeded", "skipped"].includes(s.status)).length; return { done, all: all.length, pct: all.length ? Math.round((100 * done) / all.length) : 0 }; };
+
+  // Stages: a step sits one stage after the latest of its dependencies, so steps sharing a stage can run in parallel.
+  function stages(list) {
+    const by = new Map(list.map((s) => [s.id, s])), memo = new Map();
+    const depth = (id, seen) => {
+      if (memo.has(id)) return memo.get(id);
+      const s = by.get(id); if (!s || seen.has(id)) return -1;
+      seen.add(id);
+      const d = 1 + Math.max(-1, ...(s.needs || []).map((n) => depth(n, seen)));
+      seen.delete(id); memo.set(id, d); return d;
+    };
+    const out = [];
+    for (const s of list) { const d = Math.max(0, depth(s.id, new Set())); (out[d] ||= []).push(s); }
+    return out.filter(Boolean);
+  }
+
+  const S = {
+    runs: [], listErr: "", filter: "all", q: "", id: null, run: null, runErr: "", events: null, step: null,
+    view: "list", busy: 0, loading: null, again: false, timer: 0, open: new Set(["ev"]), last: null, answers: {}, profiles: null, draft: null, out: "",
+  };
+  let dlg = null;
+
+  // Write innerHTML only when it changed, so polling never swaps nodes under the pointer or a focused field.
+  function set(el, html) {
+    if (!el || el._h === html) return;
+    const a = document.activeElement;
+    if (a && el.contains(a) && a.matches("input, textarea, select")) return;
+    el.innerHTML = html; el._h = html;
+  }
+  const q$ = (s) => dlg.querySelector(s);
+
+  function mount() {
+    dlg = document.createElement("dialog");
+    dlg.className = "flows-dlg"; dlg.id = "flows-dlg";
+    dlg.setAttribute("aria-labelledby", "fl-title");
+    dlg.innerHTML = `<div class="fl-head">
+        <h3 id="fl-title">${esc(L2("워크플로", "Workflows"))}</h3>
+        <span class="fl-sub muted small"></span><span class="spacer"></span>
+        <button type="button" data-a="review" ${review ? "" : "disabled"} title="${esc(L2("파일 하나를 검토 그룹에 맡기는 네이티브 검토를 시작합니다", "Start a native review of one file by a review group"))}">${esc(L2("네이티브 검토", "Native review"))}</button>
+        <button type="button" data-a="new" class="primary">${esc(L2("새 워크플로", "New workflow"))}</button>
+        <button type="button" data-a="close" aria-label="${esc(L2("닫기", "Close"))}">✕</button>
+      </div>
+      <div class="fl-body">
+        <aside class="fl-side">
+          <div class="fl-filters" role="group"></div>
+          <input type="search" class="fl-search" placeholder="${esc(L2("이름·ID·폴더·파일로 찾기", "Filter by name, ID, folder or file"))}">
+          <div class="fl-list" role="list"></div>
+        </aside>
+        <section class="fl-main" aria-live="polite"></section>
+      </div>`;
+    document.body.append(dlg);
+    dlg.addEventListener("click", onClick);
+    dlg.addEventListener("input", onInput);
+    dlg.addEventListener("change", onChange);
+    dlg.addEventListener("toggle", (e) => { const k = e.target?.dataset?.k; if (k) e.target.open ? S.open.add(k) : S.open.delete(k); }, true);
+    dlg.addEventListener("close", () => { clearTimeout(S.timer); S.timer = 0; saveDraft(); });
+  }
+
+  // ---------- loading ----------
+  async function loadList() {
+    try {
+      const r = await api("GET", "/api/flows", undefined, { quiet: true });
+      S.runs = (Array.isArray(r) ? r : r?.runs || []).slice().sort((a, b) => (toMs(b.updatedAt) || 0) - (toMs(a.updatedAt) || 0));
+      S.listErr = "";
+    } catch (e) { S.listErr = e.message; }
+  }
+  async function loadDetail() {
+    const id = S.id; if (!id) return;
+    try {
+      const [run, ev] = await Promise.all([
+        api("GET", `/api/flows/${enc(id)}`, undefined, { quiet: true }),
+        api("GET", `/api/flows/${enc(id)}/events`, undefined, { quiet: true }).catch(() => null),
+      ]);
+      if (S.id !== id) return;
+      S.run = run; S.runErr = "";
+      S.events = Array.isArray(ev) ? ev : Array.isArray(ev?.events) ? ev.events : null;
+    } catch (e) {
+      if (S.id !== id) return;
+      if (e.status === 404) { toast(L2("워크플로를 찾을 수 없습니다", "Workflow not found")); S.id = null; S.run = null; if (S.view === "detail") S.view = "list"; }
+      else S.runErr = e.message;
+    }
+  }
+  async function reload() {
+    // A call during a running one runs once more after it, so a reload after an action never gets lost.
+    if (S.loading) { S.again = true; return S.loading; }
+    S.loading = (async () => {
+      do {
+        S.again = false;
+        await Promise.all([loadList(), S.view === "detail" ? loadDetail() : null]);
+      } while (S.again);
+    })();
+    try { await S.loading; } finally { S.loading = null; }
+    render();
+  }
+  function schedule() { clearTimeout(S.timer); if (dlg?.open) S.timer = setTimeout(tick, POLL_MS); }
+  async function tick() {
+    if (!dlg.open) return;
+    if (!S.busy && !document.hidden) await reload();
+    schedule();
+  }
+
+  // ---------- rendering ----------
+  function render() {
+    dlg.classList.toggle("fl-detail", S.view !== "list");
+    dlg.classList.toggle("fl-busy", S.busy > 0);
+    const active = S.runs.filter((r) => !RUN_DONE.has(r.status)).length, need = S.runs.filter((r) => needy(r) > 0).length;
+    set(q$(".fl-sub"), esc(L2(`${S.runs.length}개 · 진행 ${active} · 확인 ${need}`, `${S.runs.length} · ${active} active · ${need} need you`)));
+    renderFilters(); renderList();
+    if (S.view !== "create") renderRun();
+  }
+  function renderFilters() {
+    const f = [["all", L2("전체", "All")], ["active", L2("진행 중", "Active")], ["need", L2("확인 필요", "Needs you")], ["done", L2("끝남", "Finished")]];
+    set(q$(".fl-filters"), f.map(([k, l]) => `<button type="button" data-a="filter" data-f="${k}" aria-pressed="${S.filter === k}" class="${S.filter === k ? "on" : ""}">${esc(l)}</button>`).join(""));
+  }
+  function renderList() {
+    const q = S.q.trim().toLowerCase();
+    const keep = (r) => (S.filter === "all" || (S.filter === "active" && !RUN_DONE.has(r.status)) || (S.filter === "need" && needy(r) > 0) || (S.filter === "done" && RUN_DONE.has(r.status)))
+      && (!q || [r.name, r.id, r.cwd, r.review?.file].some((x) => String(x || "").toLowerCase().includes(q)));
+    const rows = S.runs.filter(keep).map((r) => {
+      const p = progress(r), n = needy(r);
+      return `<button type="button" role="listitem" class="fl-item ${r.id === S.id && S.view === "detail" ? "on" : ""}" data-a="pick" data-id="${esc(r.id)}">
+        <span class="fl-i-top"><b class="fl-nm" data-no-i18n>${esc(r.name || r.id)}</b>${badge(r.status)}</span>
+        <span class="fl-i-sub small muted">${esc(L2(`${p.done}/${p.all} 단계`, `${p.done}/${p.all} steps`))} · ${esc(ago(r.updatedAt))}${n ? ` · <span class="fl-need">${esc(L2(`확인 ${n}`, `${n} need you`))}</span>` : ""}</span>
+        ${r.review ? `<span class="fl-i-rv small"><span>${esc(L2("검토", "Review"))}</span> <span data-no-i18n>${esc(base(r.review.file))}</span> · ${esc(L2(`${r.review.round ?? 1}차`, `round ${r.review.round ?? 1}`))}</span>` : ""}
+        <span class="fl-bar" aria-hidden="true"><i style="width:${p.pct}%"></i></span>
+      </button>`;
+    }).join("");
+    const empty = S.listErr ? `<p class="fl-err small">${esc(L2("불러오기 실패", "Load failed"))}: ${esc(S.listErr)}</p>`
+      : `<p class="muted small fl-empty">${esc(S.runs.length ? L2("조건에 맞는 워크플로가 없습니다", "No workflow matches") : L2("아직 워크플로가 없습니다", "No workflows yet"))}</p>`;
+    set(q$(".fl-list"), (S.listErr && rows ? `<p class="fl-err small">${esc(S.listErr)}</p>` : "") + (rows || empty));
+  }
+
+  function renderRun() {
+    const main = q$(".fl-main");
+    if (S.view === "list" || !S.id) {
+      set(main, `<div class="fl-blank"><p>${esc(L2("왼쪽에서 워크플로를 고르거나 새로 만드세요.", "Pick a workflow on the left or create one."))}</p>
+        <p class="muted small">${esc(L2("워크플로는 에이전트 작업·승인·대기·알림 단계를 의존성 순서대로 실행합니다. 의존성이 같은 단계는 함께 실행됩니다.", "A workflow runs agent, approval, wait and notify steps in dependency order; steps with the same dependencies run in parallel."))}</p>
+        <div class="fl-row"><button type="button" class="primary" data-a="new">${esc(L2("새 워크플로", "New workflow"))}</button>${review ? `<button type="button" data-a="review">${esc(L2("네이티브 검토", "Native review"))}</button>` : ""}</div></div>`);
+      return;
+    }
+    const r = S.run;
+    if (!r) { set(main, `<div class="fl-blank">${S.runErr ? `<p class="fl-err">${esc(L2("불러오기 실패", "Load failed"))}: ${esc(S.runErr)}</p><button type="button" data-a="reload">${esc(L2("다시 불러오기", "Reload"))}</button>` : `<p class="muted">${esc(L2("불러오는 중…", "Loading…"))}</p>`}</div>`); return; }
+    const list = steps(r);
+    if (!list.some((s) => s.id === S.step)) S.step = (list.find((s) => NEEDS_ME.has(s.status)) || list.find((s) => ["running", "dispatching"].includes(s.status)) || {}).id || null;
+    const counts = {};
+    for (const s of list) counts[s.status] = (counts[s.status] || 0) + 1;
+    const p = progress(r);
+    const html = `<div class="fl-dh">
+        <button type="button" class="fl-back" data-a="back">← ${esc(L2("목록", "List"))}</button>
+        <h4 data-no-i18n>${esc(r.name || r.id)}</h4>${badge(r.status)}${r.outcome ? `<span class="fl-out-tag">${esc(pair(OUTCOME, r.outcome))}</span>` : ""}
+        <span class="spacer"></span><div class="fl-acts">${runActions(r)}</div>
+      </div>
+      <div class="fl-meta small muted">
+        <span>ID <code>${esc(r.id)}</code></span>${r.cwd ? `<span>${esc(L2("폴더", "Folder"))} <code>${esc(r.cwd)}</code></span>` : ""}
+        <span>${esc(L2("판", "Rev"))} ${esc(r.revision ?? "?")}</span>
+        ${r.createdAt ? `<span>${esc(L2("시작", "Started"))} ${esc(fmtAt(r.createdAt))}</span>` : ""}
+        ${r.updatedAt ? `<span>${esc(L2("갱신", "Updated"))} ${esc(fmtAt(r.updatedAt))}</span>` : ""}
+        ${S.runErr ? `<span class="fl-err">${esc(L2("새로 고침 실패", "Refresh failed"))}: ${esc(S.runErr)}</span>` : ""}
+      </div>
+      ${r.review ? reviewBox(r) : ""}
+      ${hint(r)}
+      <div class="fl-prog"><span class="fl-bar wide" aria-hidden="true"><i style="width:${p.pct}%"></i></span>
+        <span class="small">${esc(L2(`${p.done}/${p.all} 완료`, `${p.done}/${p.all} done`))}</span>
+        ${Object.entries(counts).map(([k, n]) => `<span class="fl-st fl-${tone(k)} fl-cnt">${esc(stLabel(k))} ${n}</span>`).join("")}
+      </div>
+      ${lastBox()}
+      <h5>${esc(L2("단계와 의존성", "Steps and dependencies"))}</h5>
+      ${timeline(list, true)}
+      <div class="fl-step">${stepPanel(r, list.find((s) => s.id === S.step))}</div>
+      ${eventsBox()}`;
+    set(main, html);
+  }
+  function hint(r) {
+    const msg = r.status === "paused" ? L2("일시 정지됨: 다시 시작하면 준비된 단계부터 이어 갑니다.", "Paused: resume continues from the ready steps.")
+      : r.status === "blocked" ? L2("막힘: 막힌 단계를 확인하고, 원인을 해결한 뒤 그 단계를 다시 시도하세요.", "Blocked: check the blocked step, fix the cause, then retry that step.")
+      : r.status === "changes_requested" ? L2("검토자가 수정을 요청했습니다. 파일을 고친 뒤 '다음 검토 차례'로 다시 검토를 받으세요.", "Reviewers asked for changes. Edit the file, then start the next review round.")
+      : r.status === "approval" ? L2("승인을 기다리는 단계가 있습니다.", "A step is waiting for your approval.") : "";
+    return (msg ? `<p class="fl-hint small">${esc(msg)}</p>` : "") + (r.message ? `<p class="fl-hint small" data-no-i18n>${esc(r.message)}</p>` : "");
+  }
+  // Another review round: after changes were requested or a finished review, while rounds remain.
+  function canNext(r) {
+    if (!r.review || !["changes_requested", "succeeded"].includes(r.status)) return false;
+    const max = r.review.group?.maxRounds ?? r.review.group?.max_rounds ?? 0;
+    return !max || (r.review.round ?? 1) < max;
+  }
+  function runActions(r) {
+    const b = (a, label, tip, cls = "") => `<button type="button" class="${cls}" data-a="act" data-act="${a}" title="${esc(tip)}" ${S.busy ? "disabled" : ""}>${esc(label)}</button>`;
+    const out = [];
+    if (canNext(r)) out.push(b("next", L2("다음 검토 차례", "Next review round"), L2("수정한 파일로 같은 검토 그룹에 다음 차례 검토를 요청합니다", "Ask the same review group for another round on the edited file"), "primary"));
+    if (!RUN_DONE.has(r.status) && !["paused", "changes_requested"].includes(r.status)) out.push(b("pause", L2("일시 정지", "Pause"), L2("새 단계를 보내지 않습니다. 이미 실행 중인 단계는 계속됩니다", "No new steps are sent; running steps continue")));
+    if (r.status === "paused") out.push(b("resume", L2("다시 시작", "Resume"), L2("준비된 단계부터 이어 갑니다", "Continue from the ready steps"), "primary"));
+    if (!RUN_DONE.has(r.status)) out.push(b("cancel", L2("취소", "Cancel"), L2("남은 단계를 보내지 않습니다. 실행 중인 에이전트 프로세스는 끝내지 않습니다", "Stops sending steps; running agent processes are not killed"), "danger"));
+    out.push(`<button type="button" data-a="reload" title="${esc(L2("지금 새로 고침", "Refresh now"))}" ${S.busy ? "disabled" : ""}>↻</button>`);
+    return out.join("");
+  }
+  function reviewBox(r) {
+    const v = r.review, g = v.group || {}, art = v.artifact || {};
+    const members = Array.isArray(g.members) ? g.members : [];
+    return `<div class="fl-review">
+      <div><span class="muted small">${esc(L2("검토 파일", "File"))}</span> <code data-no-i18n>${esc(v.file || "")}</code></div>
+      <div class="fl-kv small">
+        <span>${esc(L2("방식", "Mode"))}: ${esc(pair(MODES, v.mode))}</span>
+        <span>${esc(L2("차례", "Round"))}: ${esc(v.round ?? 1)}${g.maxRounds || g.max_rounds ? ` / ${esc(g.maxRounds || g.max_rounds)}` : ""}</span>
+        ${g.name || g.id ? `<span>${esc(L2("그룹", "Group"))}: <b data-no-i18n>${esc(g.name || g.id)}</b></span>` : ""}
+        ${g.policy ? `<span>${esc(L2("판정", "Policy"))}: ${esc(g.policy)}${g.policy === "quorum" && g.quorum ? ` ${esc(g.quorum)}` : ""}</span>` : ""}
+        ${members.length ? `<span>${esc(L2("구성원", "Members"))}: <span data-no-i18n>${esc(members.join(", "))}</span></span>` : ""}
+        ${r.outcome ? `<span>${esc(L2("결과", "Outcome"))}: <b>${esc(pair(OUTCOME, r.outcome))}</b></span>` : ""}
+      </div>
+      ${art.path || art.sha256 ? `<div class="small muted">${esc(L2("검토한 사본", "Reviewed copy"))} <code data-no-i18n>${esc(art.path || "")}</code>${art.sha256 ? ` · sha256 <code title="${esc(art.sha256)}">${esc(String(art.sha256).slice(0, 12))}…</code>` : ""}</div>` : ""}
+    </div>`;
+  }
+  function lastBox() {
+    const l = S.last; if (!l || l.id !== S.id) return "";
+    return `<details class="fl-last ${l.ok ? "ok" : "bad"}" data-k="last" ${S.open.has("last") ? "open" : ""}>
+      <summary><b>${esc(actLabel(l.action))}</b>${l.step ? ` · <code data-no-i18n>${esc(l.step)}</code>` : ""} · ${esc(l.ok ? L2("완료", "done") : L2("실패", "failed"))} · ${esc(fmtAt(l.at))}${l.msg ? ` · <span data-no-i18n>${esc(l.msg)}</span>` : ""}</summary>
+      <pre data-no-i18n>${esc(pretty(l.data ?? {}))}</pre></details>`;
+  }
+  const actLabel = (a) => ({ pause: L2("일시 정지", "Pause"), resume: L2("다시 시작", "Resume"), cancel: L2("취소", "Cancel"), retry: L2("다시 시도", "Retry"), approve: L2("승인", "Approve"), reject: L2("거절", "Reject"), next: L2("다음 차례", "Next round") }[a] || a);
+
+  function timeline(list, live) {
+    if (!list.length) return `<p class="muted small">${esc(L2("단계가 없습니다", "No steps"))}</p>`;
+    const st = stages(list);
+    return `<ol class="fl-tl">${st.map((grp, i) => `<li class="fl-stage">
+      <div class="fl-sh small muted">${esc(L2(`${i + 1}단계`, `Stage ${i + 1}`))}${grp.length > 1 ? ` · ${esc(L2(`병렬 ${grp.length}`, `${grp.length} parallel`))}` : ""}</div>
+      ${grp.map((s) => card(s, live)).join("")}</li>`).join("")}</ol>`;
+  }
+  function card(s, live) {
+    const needs = s.needs || [];
+    const who = s.profile?.name || s.agent || "";
+    const inner = `<span class="fl-c-top"><span class="fl-dot" aria-hidden="true"></span><b data-no-i18n>${esc(s.id)}</b><span class="fl-type small">${esc(typeLabel(s.type))}</span></span>
+      ${live ? `<span class="fl-c-st small">${esc(stLabel(s.status))}${s.attempt ? ` · ${esc(L2(`${s.attempt}회차`, `try ${s.attempt}`))}` : ""}</span>` : ""}
+      ${who ? `<span class="fl-c-ag small" data-no-i18n>${esc(who)}</span>` : ""}
+      ${needs.length ? `<span class="fl-c-needs small" title="${esc(L2("먼저 끝나야 하는 단계", "Runs after"))}">← <span data-no-i18n>${esc(needs.join(", "))}</span></span>` : ""}
+      ${live && s.message ? `<span class="fl-c-msg small" data-no-i18n>${esc(String(s.message).slice(0, 140))}</span>` : ""}`;
+    return live ? `<button type="button" class="fl-card fl-${tone(s.status)} ${s.id === S.step ? "on" : ""}" data-a="step" data-step="${esc(s.id)}" aria-pressed="${s.id === S.step}">${inner}</button>`
+      : `<div class="fl-card fl-idle">${inner}</div>`;
+  }
+  function stepPanel(r, s) {
+    if (!s) return `<p class="muted small">${esc(L2("단계를 누르면 증거와 작업이 여기에 보입니다.", "Select a step to see its evidence and actions."))}</p>`;
+    const deps = steps(r).filter((x) => (x.needs || []).includes(s.id)).map((x) => x.id);
+    const pf = s.profile;
+    const kv = [
+      [L2("종류", "Type"), esc(typeLabel(s.type))],
+      [L2("상태", "Status"), badge(s.status)],
+      s.agent && !pf ? [L2("에이전트", "Agent"), `<span data-no-i18n>${esc(s.agent)}</span>`] : null,
+      pf ? [L2("프로필", "Profile"), `<span data-no-i18n>${esc([pf.name || pf.id, pf.harness, pf.model, pf.effort].filter(Boolean).join(" · "))}</span>`] : null,
+      s.attempt ? [L2("시도", "Attempt"), esc(s.attempt)] : null,
+      s.handle ? [L2("핸들", "Handle"), `<code data-no-i18n>${esc(s.handle)}</code>`] : null,
+      [L2("먼저", "After"), (s.needs || []).length ? `<span data-no-i18n>${esc(s.needs.join(", "))}</span>` : esc(L2("없음(바로 시작)", "none (starts first)"))],
+      deps.length ? [L2("다음", "Then"), `<span data-no-i18n>${esc(deps.join(", "))}</span>`] : null,
+      s.seconds != null ? [L2("대기", "Wait"), esc(L2(`${s.seconds}초`, `${s.seconds} s`))] : null,
+      s.mode ? [L2("합류 방식", "Join mode"), esc(s.mode)] : null,
+    ].filter(Boolean);
+    const dis = S.busy || r.status === "paused" ? "disabled" : "";
+    const acts = [];
+    if (s.status === "approval") {
+      if (s.type === "question") acts.push(`<label class="fl-ans"><span class="small muted">${esc(L2("답", "Answer"))}</span><textarea data-ans="${esc(s.id)}" rows="3">${esc(S.answers[s.id] || "")}</textarea></label>`);
+      acts.push(`<button type="button" class="primary" data-a="act" data-act="approve" data-step="${esc(s.id)}" ${dis}>${esc(s.type === "question" ? L2("답 보내기", "Send answer") : L2("승인", "Approve"))}</button>`);
+      acts.push(`<button type="button" class="danger" data-a="act" data-act="reject" data-step="${esc(s.id)}" ${dis}>${esc(L2("거절", "Reject"))}</button>`);
+    }
+    if (RETRYABLE.has(s.status)) acts.push(`<button type="button" data-a="act" data-act="retry" data-step="${esc(s.id)}" ${dis}>${esc(L2("이 단계 다시 시도", "Retry this step"))}</button>`);
+    const note = s.status === "uncertain" ? L2("보낸 작업이 실제로 시작됐는지 확인하지 못했습니다. 에이전트 화면을 먼저 확인하세요. 다시 시도하면 같은 작업이 두 번 실행될 수 있습니다.", "Delivery could not be confirmed. Check the agent first: a retry may run the same work twice.")
+      : s.status === "blocked" ? L2("에이전트가 작업을 막힘으로 보고했거나 보낼 수 없었습니다. 메시지를 확인하세요.", "The agent reported the step blocked, or it could not be sent. Check the message.")
+      : s.status === "approval" && s.type !== "question" ? L2("승인하면 다음 단계가 이어지고, 거절하면 워크플로가 멈춥니다.", "Approve to continue; reject stops the workflow.") : "";
+    const det = (k, label, body) => `<details data-k="${esc(k)}" ${S.open.has(k) ? "open" : ""}><summary>${esc(label)}</summary><pre data-no-i18n>${esc(body)}</pre></details>`;
+    const text = s.prompt ?? s.message;
+    return `<div class="fl-sp-head"><h5 data-no-i18n>${esc(s.id)}</h5><span class="spacer"></span>${acts.length ? `<div class="fl-sp-acts">${acts.join("")}</div>` : ""}</div>
+      ${note ? `<p class="fl-hint small">${esc(note)}</p>` : ""}
+      <dl class="fl-kv2">${kv.map(([k, v]) => `<dt>${esc(k)}</dt><dd>${v}</dd>`).join("")}</dl>
+      ${s.message && s.prompt != null ? `<p class="fl-msg" data-no-i18n>${esc(s.message)}</p>` : ""}
+      ${text != null && text !== "" ? det(`p:${s.id}`, s.type === "notify" ? L2("알림 내용", "Message") : L2("지시·질문", "Prompt"), String(text)) : ""}
+      ${s.result != null ? det(`r:${s.id}`, L2("결과(증거)", "Result (evidence)"), pretty(s.result)) : `<p class="muted small">${esc(L2("아직 제출된 결과가 없습니다.", "No result submitted yet."))}</p>`}`;
+  }
+  function eventsBox() {
+    const ev = S.events;
+    if (ev == null) return `<p class="muted small">${esc(L2("이벤트 기록을 불러오지 못했습니다", "Event log unavailable"))}</p>`;
+    const rows = ev.slice(-300).reverse().map((e) => {
+      const kind = e.event;
+      const step = (e.steps || []).map(s => s.id).join(", ");
+      const msg = (e.steps || []).map(s => [s.from, s.to].filter(Boolean).map(stLabel).join(" → ")).join(", ") || stLabel(e.to);
+      return `<li><span class="fl-ev-t small muted">${esc(fmtAt(e.at ?? e.ts ?? e.time))}</span><span class="fl-ev-k small">${esc(kind)}</span>${step ? `<code data-no-i18n>${esc(step)}</code>` : ""}<span class="fl-ev-m" data-no-i18n>${esc(typeof msg === "string" ? msg : JSON.stringify(msg))}</span></li>`;
+    }).join("");
+    return `<details class="fl-ev" data-k="ev" ${S.open.has("ev") ? "open" : ""}><summary>${esc(L2(`이벤트 ${ev.length}`, `Events ${ev.length}`))}</summary>${rows ? `<ol>${rows}</ol>` : `<p class="muted small">${esc(L2("아직 이벤트가 없습니다", "No events yet"))}</p>`}</details>`;
+  }
+
+  // ---------- actions ----------
+  const CONFIRM = {
+    cancel: () => L2("이 워크플로를 취소할까요?\n남은 단계는 보내지 않습니다. 이미 실행 중인 에이전트 프로세스는 끝내지 않으니 필요하면 직접 멈추세요.", "Cancel this workflow?\nNo more steps are sent. Running agent processes are not killed; stop them yourself if needed."),
+    reject: () => L2("이 단계를 거절할까요? 워크플로가 멈춥니다.", "Reject this step? The workflow stops."),
+    retry: (step) => L2(`'${step}' 단계를 다시 시도할까요?\n이전 시도가 실제로는 실행 중이거나 끝났다면 같은 작업이 두 번 실행될 수 있습니다.`, `Retry step '${step}'?\nIf the earlier attempt is actually still running or finished, the same work may run twice.`),
+  };
+  async function act(action, step) {
+    const r = S.run; if (!r || S.busy) return;
+    if (["retry", "approve", "reject"].includes(action) && !step) return;
+    if (CONFIRM[action] && !confirm(CONFIRM[action](step))) return;
+    const body = { revision: r.revision };
+    if (step) body.step = step;
+    if (action === "approve" && steps(r).find((s) => s.id === step)?.type === "question") {
+      const ans = (S.answers[step] || "").trim();
+      if (!ans) { toast(L2("답을 먼저 쓰세요", "Write an answer first")); dlg.querySelector(`[data-ans="${CSS.escape(step)}"]`)?.focus(); return; }
+      body.answer = ans;
+    }
+    S.busy++; render();
+    const id = r.id;
+    try {
+      const res = await api("POST", `/api/flows/${enc(id)}/${action}`, body, { quiet: true });
+      S.last = { id, action, step, ok: true, at: Date.now(), data: res, msg: res?.message || "" };
+      if (res && res.id === id && Array.isArray(res.steps)) S.run = res;
+      if (action === "approve") delete S.answers[step];
+      toast(L2(`${actLabel(action)} 완료`, `${actLabel(action)}: done`), 2500);
+    } catch (e) {
+      const stale = e.status === 409;
+      S.last = { id, action, step, ok: false, at: Date.now(), data: e.data ?? { error: e.message }, msg: stale ? L2("다른 곳에서 먼저 바뀌었습니다", "changed elsewhere first") : e.message };
+      S.open.add("last");
+      toast(stale ? L2("워크플로가 다른 곳에서 바뀌었습니다. 새 상태를 불러왔으니 다시 확인하세요", "The workflow changed elsewhere. Reloaded; check it again") : `${actLabel(action)} ${L2("실패", "failed")}: ${e.message}`, 6000);
+    } finally {
+      S.busy--;
+      await reload();
+    }
+  }
+
+  // ---------- creator ----------
+  const newStep = (id, needs = []) => ({ id, type: "agent", needs, agent: "", profile: "", prompt: "", message: "", seconds: 10, mode: "all", timeout: "" });
+  const freshDraft = () => ({ tab: "builder", name: "", cwd: localStorage.getItem(CWD_KEY) || S.run?.cwd || "", maxParallel: "", maxAttempts: "", steps: [newStep("step1")], yaml: "", yamlEdited: false, inputs: "" });
+  function loadDraft() {
+    if (S.draft) return;
+    try { const d = JSON.parse(localStorage.getItem(DRAFT_KEY) || "null"); if (d && Array.isArray(d.steps)) { S.draft = { ...freshDraft(), ...d }; return; } } catch { /* fresh */ }
+    S.draft = freshDraft();
+  }
+  function saveDraft() { if (S.draft) try { localStorage.setItem(DRAFT_KEY, JSON.stringify(S.draft)); } catch { /* storage full */ } }
+  const uniqueId = (d, stem = "step") => { let n = d.steps.length + 1; while (d.steps.some((s) => s.id === `${stem}${n}`)) n++; return `${stem}${n}`; };
+  // Dependencies may point only at earlier steps, so the builder can never form a cycle.
+  function sanitize(d) {
+    const seen = new Set();
+    for (const s of d.steps) { s.needs = [...new Set((s.needs || []).filter((n) => seen.has(n)))]; seen.add(s.id); }
+  }
+  function validate(d) {
+    const errs = [], ids = new Set();
+    if (!d.name.trim()) errs.push(L2("이름을 쓰세요", "Enter a name"));
+    if (!d.steps.length) errs.push(L2("단계가 하나 이상 필요합니다", "Add at least one step"));
+    const num = (v, lo, hi) => v === "" || (Number.isInteger(+v) && +v >= lo && +v <= hi);
+    if (!num(d.maxParallel, 1, 128)) errs.push(L2("동시 실행은 1~128", "Max parallel must be 1–128"));
+    if (!num(d.maxAttempts, 1, 32)) errs.push(L2("시도 횟수는 1~32", "Max attempts must be 1–32"));
+    for (const s of d.steps) {
+      const at = (m) => errs.push(`${s.id || "?"}: ${m}`);
+      if (!ID_RE.test(s.id)) at(L2("ID는 영문·숫자·-·_ 80자 이내", "ID must be letters, digits, - or _ (≤80)"));
+      else if (ids.has(s.id)) at(L2("ID가 겹칩니다", "duplicate ID"));
+      ids.add(s.id);
+      if (s.type === "agent") {
+        if (!s.profile && !s.agent.trim()) at(L2("에이전트나 프로필을 고르세요", "choose an agent or a profile"));
+        if (!s.prompt.trim()) at(L2("지시를 쓰세요", "enter a prompt"));
+        if (!num(s.timeout, 1, 31536000)) at(L2("시간 제한은 1초 이상", "timeout must be ≥1 s"));
+      }
+      if (["approval", "question"].includes(s.type) && !s.prompt.trim()) at(L2("질문을 쓰세요", "enter the question"));
+      if (s.type === "notify" && !s.message.trim()) at(L2("알림 내용을 쓰세요", "enter the message"));
+      if (s.type === "wait" && !(s.seconds !== "" && num(s.seconds, 0, 31536000))) at(L2("대기 시간(초)은 0 이상 정수", "wait seconds must be an integer ≥0"));
+      if (s.type === "join" && !s.needs.length) at(L2("합류 단계는 먼저 끝날 단계가 필요합니다", "a join needs dependencies"));
+    }
+    return errs;
+  }
+  const yq = (s) => JSON.stringify(String(s));
+  function yText(key, t, ind) {
+    t = String(t);
+    if (!t.includes("\n") || /^\s/.test(t)) return `${ind}${key}: ${yq(t)}`;
+    return `${ind}${key}: |-\n${t.replace(/\s+$/, "").split("\n").map((l) => (l.trim() ? `${ind}  ${l}` : "")).join("\n")}`;
+  }
+  function toYaml(d) {
+    const L = ["apiVersion: adash/v1", "kind: Workflow", `name: ${yq(d.name.trim())}`];
+    if (d.maxParallel !== "" || d.maxAttempts !== "") {
+      L.push("policy:");
+      if (d.maxParallel !== "") L.push(`  max_parallel: ${+d.maxParallel}`);
+      if (d.maxAttempts !== "") L.push(`  max_attempts: ${+d.maxAttempts}`);
+    }
+    L.push("steps:");
+    for (const s of d.steps) {
+      L.push(`  - id: ${yq(s.id)}`, `    type: ${s.type}`);
+      if (s.needs.length) L.push(`    needs: [${s.needs.map(yq).join(", ")}]`);
+      if (s.type === "agent") {
+        L.push(s.profile ? `    profile: ${yq(s.profile)}` : `    agent: ${yq(s.agent.trim())}`);
+        L.push(yText("prompt", s.prompt, "    "));
+        if (s.timeout !== "") L.push(`    timeout: ${+s.timeout}`);
+      } else if (s.type === "approval" || s.type === "question") L.push(yText("prompt", s.prompt, "    "));
+      else if (s.type === "notify") L.push(yText("message", s.message, "    "));
+      else if (s.type === "wait") L.push(`    seconds: ${+s.seconds}`);
+      else if (s.type === "join" && s.mode && s.mode !== "all") L.push(`    mode: ${s.mode}`);
+    }
+    return L.join("\n") + "\n";
+  }
+  // YAML → builder: JSON sources are read here; YAML is compiled by the server's plan endpoint (the one parser).
+  async function importSource() {
+    const d = S.draft, src = d.yaml.trim();
+    if (!src) return setOut(L2("YAML이 비어 있습니다", "YAML is empty"), true);
+    let def = null;
+    try { def = JSON.parse(src); } catch { /* YAML */ }
+    let name, list, pol = {};
+    try {
+      if (def) { name = def.name || def.metadata?.name || ""; list = def.steps || []; pol = def.policy || {}; }
+      else {
+        const r = await api("POST", "/api/flows/plan", planBody(src), { quiet: true });
+        name = r?.name || ""; list = steps(r);
+        pol = { max_parallel: r?.maxParallel ?? r?.policy?.max_parallel, max_attempts: r?.maxAttempts ?? r?.policy?.max_attempts };
+      }
+    } catch (e) { return setOut(`${L2("불러오기 실패", "Import failed")}: ${e.message}`, true); }
+    const top = def ? Object.keys(def).filter((k) => !["apiVersion", "kind", "name", "policy", "steps"].includes(k) && !(k === "metadata" && Object.keys(def.metadata || {}).every((m) => m === "name"))) : [];
+    if (top.length || (def?.inputs && Object.keys(def.inputs).length)) return setOut(L2(`빌더에 없는 항목(${top.join(", ")})이 있어 YAML로 편집해야 합니다`, `The builder cannot keep ${top.join(", ")}; edit it as YAML`), true);
+    if (!def && /^inputs\s*:/m.test(src)) return setOut(L2("입력값(inputs)이 있는 워크플로는 YAML로 편집해야 합니다", "Workflows with inputs must be edited as YAML"), true);
+    // The builder edits only these fields; anything else would be dropped, so such sources stay in YAML.
+    // A compiled plan adds `status`, and resolves `profile` to the full profile plus its name as `agent`.
+    const bad = list.filter((s) => {
+      const ok = BUILDER_FIELDS[s.type];
+      if (!ok) return true;
+      if (s.type === "join" && s.mode && !JOIN_MODES.includes(s.mode)) return true;
+      return Object.keys(s).some((k) => !["id", "type", "needs", "status"].includes(k) && !ok.includes(k));
+    });
+    if (bad.length) return setOut(L2(`빌더에 없는 종류나 항목이 있어 YAML로 편집해야 합니다: ${bad.map((s) => s.id).join(", ")}`, `These steps use types or fields the builder lacks; edit them as YAML: ${bad.map((s) => s.id).join(", ")}`), true);
+    d.name = name; d.maxParallel = pol.max_parallel ?? ""; d.maxAttempts = pol.max_attempts ?? "";
+    d.steps = list.map((s) => ({ ...newStep(s.id, [...(s.needs || [])]), type: s.type, agent: s.profile ? "" : s.agent || "", profile: typeof s.profile === "object" ? s.profile?.id || "" : s.profile || "", prompt: s.prompt || "", message: s.type === "notify" ? s.message || "" : "", seconds: s.seconds ?? 10, mode: s.mode || "all", timeout: s.timeout ?? "" }));
+    sanitize(d); d.tab = "builder"; d.yamlEdited = false; saveDraft();
+    setOut(L2(`${d.steps.length}단계를 빌더로 불러왔습니다`, `Loaded ${d.steps.length} steps into the builder`));
+    renderCreate();
+  }
+  function planBody(source) {
+    const d = S.draft, body = { source, cwd: d.cwd.trim() };
+    if (d.inputs.trim()) body.inputs = JSON.parse(d.inputs);
+    return body;
+  }
+  function currentSource() {
+    const d = S.draft;
+    if (d.tab === "yaml") { if (!d.yaml.trim()) throw new Error(L2("YAML이 비어 있습니다", "YAML is empty")); return d.yaml; }
+    const errs = validate(d);
+    if (errs.length) throw new Error(errs.join("\n"));
+    return toYaml(d);
+  }
+  function setOut(msg, bad = false, extra = "") {
+    S.out = `<div class="fl-out ${bad ? "bad" : "ok"}"><pre data-no-i18n>${esc(msg)}</pre>${extra}</div>`;
+    const el = q$(".fl-c-out"); if (el) el.innerHTML = S.out;
+  }
+  async function submit(plan) {
+    if (S.busy) return;
+    const d = S.draft;
+    let body;
+    try {
+      if (!d.cwd.trim()) throw new Error(L2("작업 폴더를 쓰세요", "Enter the working folder"));
+      body = planBody(currentSource());
+    } catch (e) { return setOut(e instanceof SyntaxError ? `${L2("입력값 JSON 오류", "Inputs JSON error")}: ${e.message}` : e.message, true); }
+    S.busy++; dlg.classList.add("fl-busy"); q$(".fl-c-foot")?.querySelectorAll("button").forEach((b) => (b.disabled = true));
+    try {
+      const r = await api("POST", plan ? "/api/flows/plan" : "/api/flows", body, { quiet: true });
+      localStorage.setItem(CWD_KEY, d.cwd.trim());
+      if (plan) {
+        const list = steps(r);
+        setOut(L2(`문제없음 · ${list.length}단계 · ${stages(list).length}단계 묶음${r?.maxParallel ? ` · 동시 ${r.maxParallel}` : ""}${r?.maxAttempts ? ` · 시도 ${r.maxAttempts}` : ""}`, `Valid · ${list.length} steps in ${stages(list).length} stages${r?.maxParallel ? ` · parallel ${r.maxParallel}` : ""}${r?.maxAttempts ? ` · attempts ${r.maxAttempts}` : ""}`), false, list.length ? timeline(list, false) : "");
+      } else {
+        toast(L2("워크플로를 시작했습니다", "Workflow started"), 2500);
+        S.draft = null; localStorage.removeItem(DRAFT_KEY); S.out = "";
+        S.id = r?.id || null; S.run = r?.id ? r : null; S.step = null; S.events = null; S.view = S.id ? "detail" : "list";
+        S.busy--; dlg.classList.remove("fl-busy");
+        await reload();
+        return;
+      }
+    } catch (e) { setOut(`${plan ? L2("검사 실패", "Check failed") : L2("시작 실패", "Start failed")}: ${e.message}`, true); }
+    S.busy--; dlg.classList.remove("fl-busy");
+    q$(".fl-c-foot")?.querySelectorAll("button").forEach((b) => (b.disabled = false));
+  }
+  async function openCreate() {
+    loadDraft(); S.view = "create"; S.out = "";
+    renderCreate(); render();
+    if (S.profiles == null) {
+      try { const st = await api("GET", "/api/profiles", undefined, { quiet: true }); S.profiles = Array.isArray(st?.profiles) ? st.profiles : []; }
+      catch { S.profiles = []; }
+      if (S.view === "create") renderCreate();
+    }
+  }
+  function knownAgents() {
+    const names = new Set();
+    for (const r of S.runs) for (const s of steps(r)) if (s.agent && !s.profile) names.add(s.agent);
+    return [...names].sort();
+  }
+  function renderCreate() {
+    const d = S.draft, main = q$(".fl-main");
+    const tab = (k, l) => `<button type="button" role="tab" data-a="tab" data-tab="${k}" aria-selected="${d.tab === k}" class="${d.tab === k ? "on" : ""}">${esc(l)}</button>`;
+    const body = d.tab === "builder" ? builderHtml(d) : `<div class="fl-yaml">
+        <p class="muted small">${esc(L2("apiVersion: adash/v1 형식입니다. 에이전트 단계는 agent(기존 에이전트 이름·핸들) 또는 profile(프로필 ID)과 prompt, 승인은 prompt, 대기는 seconds, 알림은 message를 씁니다.", "Format apiVersion: adash/v1. Agent steps take agent (existing agent name or handle) or profile (profile ID) plus prompt; approvals take prompt, waits seconds, notify message."))}</p>
+        <textarea data-f="yaml" class="fl-code" spellcheck="false" rows="18" data-no-i18n placeholder="apiVersion: adash/v1">${esc(d.yaml)}</textarea>
+        <div class="fl-row"><button type="button" data-a="fromBuilder">${esc(L2("빌더 내용으로 바꾸기", "Replace with builder"))}</button><button type="button" data-a="import">${esc(L2("빌더로 불러오기", "Load into builder"))}</button></div>
+        <details data-k="inputs" ${S.open.has("inputs") ? "open" : ""}><summary class="small">${esc(L2("입력값 (JSON, 선택)", "Inputs (JSON, optional)"))}</summary><textarea data-f="inputs" class="fl-code" rows="4" spellcheck="false" placeholder='{"file": "notes/draft.md"}'>${esc(d.inputs)}</textarea></details>
+      </div>`;
+    main.innerHTML = `<div class="fl-dh"><button type="button" class="fl-back" data-a="cancelCreate">← ${esc(L2("목록", "List"))}</button><h4>${esc(L2("새 워크플로", "New workflow"))}</h4><span class="spacer"></span>
+        <div class="fl-tabs" role="tablist">${tab("builder", L2("시각 빌더", "Visual builder"))}${tab("yaml", "YAML")}</div></div>
+      <div class="fl-grid2">
+        <label class="fl-fld"><span>${esc(L2("이름", "Name"))}</span><input type="text" data-f="name" value="${esc(d.name)}" ${d.tab === "yaml" ? `disabled title="${esc(L2("YAML의 name을 씁니다", "Uses name from the YAML"))}"` : ""}></label>
+        <label class="fl-fld"><span>${esc(L2("작업 폴더", "Working folder"))}</span><input type="text" data-f="cwd" value="${esc(d.cwd)}" placeholder="~/work/project" data-no-i18n></label>
+      </div>
+      ${body}
+      <div class="fl-c-out">${S.out}</div>
+      <div class="fl-c-foot"><button type="button" data-a="resetDraft" class="danger">${esc(L2("초안 비우기", "Clear draft"))}</button><span class="spacer"></span>
+        <button type="button" data-a="cancelCreate">${esc(L2("닫기", "Close"))}</button>
+        <button type="button" data-a="plan">${esc(L2("검사", "Check"))}</button>
+        <button type="button" data-a="start" class="primary">${esc(L2("시작", "Start"))}</button></div>`;
+    main._h = null;
+  }
+  function builderHtml(d) {
+    const profs = S.profiles || [];
+    const agents = knownAgents();
+    const rows = d.steps.map((s, i) => {
+      const earlier = d.steps.slice(0, i);
+      const needs = earlier.length ? earlier.map((e) => `<label class="fl-chk"><input type="checkbox" data-si="${i}" data-need="${esc(e.id)}" ${s.needs.includes(e.id) ? "checked" : ""}><span data-no-i18n>${esc(e.id)}</span></label>`).join("")
+        : `<span class="muted small">${esc(L2("첫 단계: 바로 시작", "First step: starts immediately"))}</span>`;
+      const f = (k, v, extra = "") => `data-si="${i}" data-sf="${k}" value="${esc(v)}" ${extra}`;
+      let kind = "";
+      if (s.type === "agent") kind = `<div class="fl-grid2">
+          <label class="fl-fld"><span>${esc(L2("프로필", "Profile"))}</span><select data-si="${i}" data-sf="profile"><option value="">${esc(L2("기존 에이전트에게 보내기", "Send to an existing agent"))}</option>${profs.map((p) => `<option value="${esc(p.id)}" ${p.id === s.profile ? "selected" : ""}>${esc([p.name || p.id, p.harness, p.model].filter(Boolean).join(" · "))}</option>`).join("")}${s.profile && !profs.some((p) => p.id === s.profile) ? `<option value="${esc(s.profile)}" selected>${esc(s.profile)}</option>` : ""}</select></label>
+          <label class="fl-fld"><span>${esc(L2("에이전트 이름·핸들", "Agent name or handle"))}</span><input type="text" list="fl-agents" ${f("agent", s.agent, s.profile ? "disabled" : "")} data-no-i18n></label>
+        </div>
+        <label class="fl-fld"><span>${esc(L2("지시", "Prompt"))}</span><textarea rows="3" data-si="${i}" data-sf="prompt" data-no-i18n>${esc(s.prompt)}</textarea></label>
+        <label class="fl-fld fl-narrow"><span>${esc(L2("시간 제한(초, 선택)", "Timeout (s, optional)"))}</span><input type="number" min="1" ${f("timeout", s.timeout)}></label>`;
+      else if (s.type === "approval" || s.type === "question") kind = `<label class="fl-fld"><span>${esc(s.type === "question" ? L2("질문 (답을 적어 승인)", "Question (answered on approval)") : L2("승인 요청 내용", "What to approve"))}</span><textarea rows="2" data-si="${i}" data-sf="prompt" data-no-i18n>${esc(s.prompt)}</textarea></label>`;
+      else if (s.type === "notify") kind = `<label class="fl-fld"><span>${esc(L2("알림 내용", "Message"))}</span><textarea rows="2" data-si="${i}" data-sf="message" data-no-i18n>${esc(s.message)}</textarea></label>`;
+      else if (s.type === "wait") kind = `<label class="fl-fld fl-narrow"><span>${esc(L2("기다릴 시간(초)", "Seconds to wait"))}</span><input type="number" min="0" ${f("seconds", s.seconds)}></label>`;
+      else if (s.type === "join") kind = `<label class="fl-fld fl-narrow"><span>${esc(L2("합류 방식", "Join mode"))}</span><select data-si="${i}" data-sf="mode">${JOIN_MODES.map((m) => `<option ${m === s.mode ? "selected" : ""}>${m}</option>`).join("")}</select></label>`;
+      return `<li class="fl-bs">
+        <div class="fl-bs-head"><span class="fl-bs-n">${i + 1}</span>
+          <input type="text" class="fl-bs-id" ${f("id", s.id)} aria-label="ID" data-no-i18n>
+          <select data-si="${i}" data-sf="type" aria-label="${esc(L2("종류", "Type"))}">${BUILDER_TYPES.map((t) => `<option value="${t}" ${t === s.type ? "selected" : ""}>${esc(typeLabel(t))}</option>`).join("")}</select>
+          <span class="spacer"></span>
+          <button type="button" data-a="mv" data-si="${i}" data-d="-1" ${i ? "" : "disabled"} aria-label="${esc(L2("위로", "Move up"))}">↑</button>
+          <button type="button" data-a="mv" data-si="${i}" data-d="1" ${i < d.steps.length - 1 ? "" : "disabled"} aria-label="${esc(L2("아래로", "Move down"))}">↓</button>
+          <button type="button" data-a="rm" data-si="${i}" class="danger" aria-label="${esc(L2("삭제", "Remove"))}">✕</button></div>
+        <div class="fl-needs"><span class="small muted">${esc(L2("먼저 끝나야 할 단계", "Runs after"))}</span>${needs}</div>
+        ${kind}
+      </li>`;
+    }).join("");
+    const errs = validate(d);
+    return `<div class="fl-grid2">
+        <label class="fl-fld"><span>${esc(L2("동시 실행 최대 (1~128, 기본 4)", "Max parallel (1–128, default 4)"))}</span><input type="number" min="1" max="128" data-f="maxParallel" value="${esc(d.maxParallel)}" placeholder="4"></label>
+        <label class="fl-fld"><span>${esc(L2("단계별 시도 최대 (1~32, 기본 2)", "Max attempts (1–32, default 2)"))}</span><input type="number" min="1" max="32" data-f="maxAttempts" value="${esc(d.maxAttempts)}" placeholder="2"></label>
+      </div>
+      <datalist id="fl-agents">${agents.map((a) => `<option value="${esc(a)}">`).join("")}</datalist>
+      <ol class="fl-bsl">${rows}</ol>
+      <div class="fl-row fl-add">
+        <button type="button" data-a="add" data-k="seq" title="${esc(L2("마지막 단계가 끝나면 시작", "Starts after the last step"))}">+ ${esc(L2("다음 단계(순차)", "Next step (sequential)"))}</button>
+        <button type="button" data-a="add" data-k="par" title="${esc(L2("마지막 단계와 함께 시작", "Starts together with the last step"))}">+ ${esc(L2("나란히(병렬)", "Alongside (parallel)"))}</button>
+        <button type="button" data-a="add" data-k="join" title="${esc(L2("뒤따르는 단계가 없는 모든 단계가 끝나면 시작", "Starts after every step that nothing else waits for"))}">+ ${esc(L2("모아서(합류)", "Gather (join)"))}</button>
+      </div>
+      <h5>${esc(L2("미리 보기", "Preview"))}</h5>
+      <div class="fl-prev">${timeline(d.steps, false)}</div>
+      ${errs.length ? `<ul class="fl-errs small">${errs.map((e) => `<li data-no-i18n>${esc(e)}</li>`).join("")}</ul>` : ""}`;
+  }
+  function refreshBuilderPreview() {
+    const d = S.draft, prev = q$(".fl-prev"); if (!prev || d.tab !== "builder") return;
+    prev.innerHTML = timeline(d.steps, false);
+    const errs = validate(d), ul = q$(".fl-errs");
+    const html = errs.map((e) => `<li data-no-i18n>${esc(e)}</li>`).join("");
+    if (ul && errs.length) ul.innerHTML = html;
+    else if (ul) ul.remove();
+    else if (errs.length) prev.insertAdjacentHTML("afterend", `<ul class="fl-errs small">${html}</ul>`);
+  }
+  function addStep(kind) {
+    const d = S.draft, last = d.steps[d.steps.length - 1];
+    let needs = [];
+    if (kind === "seq" && last) needs = [last.id];
+    else if (kind === "par" && last) needs = [...last.needs];
+    else if (kind === "join") { const used = new Set(d.steps.flatMap((s) => s.needs)); needs = d.steps.map((s) => s.id).filter((id) => !used.has(id)); }
+    const s = newStep(uniqueId(d, kind === "join" ? "join" : "step"), needs);
+    if (kind === "join" && needs.length > 1) s.type = "join";
+    d.steps.push(s); saveDraft(); renderCreate();
+    q$(".fl-bsl > li:last-child .fl-bs-id")?.focus();
+  }
+
+  // ---------- events ----------
+  function onClick(e) {
+    const b = e.target.closest("[data-a]"); if (!b || b.disabled) return;
+    const a = b.dataset.a, d = S.draft;
+    if (a === "close") return dlg.close();
+    if (a === "review") { if (review) { dlg.close(); review(); } return; }
+    if (a === "new") return openCreate();
+    if (a === "filter") { S.filter = b.dataset.f; return render(); }
+    if (a === "pick") { if (S.view === "create") saveDraft(); if (S.id !== b.dataset.id) { S.id = b.dataset.id; S.run = S.runs.find((r) => r.id === S.id) || null; S.events = null; S.step = null; S.runErr = ""; } S.view = "detail"; render(); reload(); return; }
+    if (a === "back") { S.view = "list"; return render(); }
+    if (a === "reload") return reload();
+    if (a === "step") { S.step = b.dataset.step; return render(); }
+    if (a === "act") return act(b.dataset.act, b.dataset.step);
+    if (a === "cancelCreate") { saveDraft(); S.view = S.id ? "detail" : "list"; q$(".fl-main")._h = null; render(); return; }
+    if (!d) return;
+    if (a === "tab") {
+      d.tab = b.dataset.tab;
+      if (d.tab === "yaml" && (!d.yaml.trim() || !d.yamlEdited)) { d.yaml = toYaml(d); d.yamlEdited = false; }
+      saveDraft(); renderCreate(); return;
+    }
+    if (a === "fromBuilder") { if (d.yamlEdited && !confirm(L2("직접 고친 YAML을 빌더 내용으로 바꿀까요?", "Replace your edited YAML with the builder's?"))) return; d.yaml = toYaml(d); d.yamlEdited = false; saveDraft(); renderCreate(); return; }
+    if (a === "import") return importSource();
+    if (a === "add") return addStep(b.dataset.k);
+    if (a === "rm") {
+      const [gone] = d.steps.splice(+b.dataset.si, 1);
+      for (const s of d.steps) s.needs = s.needs.filter((n) => n !== gone.id);
+      saveDraft(); renderCreate(); return;
+    }
+    if (a === "mv") {
+      const i = +b.dataset.si, j = i + +b.dataset.d;
+      [d.steps[i], d.steps[j]] = [d.steps[j], d.steps[i]];
+      sanitize(d); saveDraft(); renderCreate(); return;
+    }
+    if (a === "resetDraft") { if (!confirm(L2("초안을 비울까요?", "Clear the draft?"))) return; S.draft = freshDraft(); S.out = ""; saveDraft(); renderCreate(); return; }
+    if (a === "plan") return submit(true);
+    if (a === "start") return submit(false);
+  }
+  function onInput(e) {
+    const t = e.target;
+    if (t.classList.contains("fl-search")) { S.q = t.value; return renderList(); }
+    if (t.dataset.ans) { S.answers[t.dataset.ans] = t.value; return; }
+    const d = S.draft; if (!d || S.view !== "create") return;
+    if (t.dataset.f) { d[t.dataset.f] = t.value; if (t.dataset.f === "yaml") d.yamlEdited = true; saveDraft(); if (["maxParallel", "maxAttempts", "name"].includes(t.dataset.f)) refreshBuilderPreview(); return; }
+    const s = d.steps[+t.dataset.si]; if (!s || t.dataset.need != null) return;
+    const k = t.dataset.sf;
+    if (k && k !== "id" && k !== "type" && k !== "profile") { s[k] = t.value; saveDraft(); refreshBuilderPreview(); }
+  }
+  function onChange(e) {
+    const t = e.target, d = S.draft; if (!d || S.view !== "create" || t.dataset.si == null) return;
+    const s = d.steps[+t.dataset.si]; if (!s) return;
+    if (t.dataset.need != null) {
+      const n = t.dataset.need;
+      s.needs = t.checked ? [...s.needs, n] : s.needs.filter((x) => x !== n);
+      saveDraft(); refreshBuilderPreview(); return;
+    }
+    const k = t.dataset.sf;
+    if (k === "id") {
+      const old = s.id, id = t.value.trim();
+      s.id = id;
+      if (old !== id) for (const x of d.steps) x.needs = x.needs.map((n) => (n === old ? id : n));
+      saveDraft(); renderCreate(); return;
+    }
+    if (k === "type" || k === "profile") { s[k] = t.value; saveDraft(); renderCreate(); }
+  }
+
+  return {
+    async open(id) {
+      if (!dlg) mount();
+      if (id) { S.id = id; S.run = S.runs.find((r) => r.id === id) || null; S.events = null; S.step = null; S.view = "detail"; }
+      else if (S.view === "detail" && !S.id) S.view = "list";
+      if (S.view === "create") renderCreate();
+      render();
+      if (!dlg.open) dlg.showModal();
+      await reload();
+      schedule();
+    },
+  };
+};

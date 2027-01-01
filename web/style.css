@@ -117,6 +117,8 @@ code.path { font: var(--fs-xs) var(--mono); color: var(--muted); user-select: al
 [data-pop].on { background: var(--hl); }
 .pop { position: absolute; top: calc(100% + 4px); right: 0; z-index: 30; min-width: 220px; padding: 4px; background: var(--card); border: 1px solid var(--border); border-radius: 8px; box-shadow: 0 6px 24px rgba(0, 0, 0, .12); white-space: normal; display: flex; flex-direction: column; gap: 2px; }
 .ov-head .pop { left: 0; right: auto; }
+#more-pop { max-height: calc(100dvh - 64px); overflow-y: auto; }
+#more-pop > button { flex-shrink: 0; }
 .pop > button { height: auto; min-height: 30px; padding: 6px 10px; border: none; border-radius: 6px; background: none; text-align: left; display: flex; flex-direction: column; gap: 1px; }
 .pop > button:hover { background: var(--hl); }
 .pop > button b { font-weight: 500; font-size: var(--fs-m); }

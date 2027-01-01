@@ -280,7 +280,7 @@ fn walk(root: &Path) -> Vec<PathBuf> {
     out
 }
 
-fn denied(q: &Path) -> bool {
+pub(crate) fn denied(q: &Path) -> bool {
     let name = q.file_name().map(|n| n.to_string_lossy().to_ascii_lowercase()).unwrap_or_default();
     q.components().any(|c| matches!(c, Component::Normal(s) if s == ".ssh" || s == ".gnupg"))
         || name.starts_with("credentials")

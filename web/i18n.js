@@ -55,6 +55,12 @@ window.adashPickLang = (saved, langs) => (saved === "en" || saved === "ko" ? sav
     "기타 대기 = 권한·승인 대기, 답변 보류": "Other waits = permission/approval waits, held replies", "입력창 초안으로 막힌 전달 · 미룬 것 제외": "deliveries blocked by an input draft · snoozed excluded",
     "기록 없음: 현재 상태만": "No history: current state only", "갱신": "Updated", "연결 실패:": "Connection failed:",
     // ----- top bar / menus -----
+    "워크플로": "Workflows", "작업 연결·승인·복구": "Connect tasks, approve and recover runs",
+    "그룹 검토 요청": "Request group review", "검토본을 고정하고 검토자 선택": "Freeze a copy and choose reviewers",
+    "검토자 설정": "Reviewer settings", "프로필·모델·그룹과 기본 판정": "Profiles, models, groups and verdict rules",
+    "작업 기록": "Activity inspector", "도구·산출물·동시 편집": "Tools, artifacts and concurrent edits",
+    "의존관계": "Dependencies", "대기 중인 작업과 요청": "Pending tasks and requests",
+    "자리를 비운 동안": "While away", "지난 확인 이후의 활동": "Activity since last check",
     "새 세션": "New session", "보기 ▾": "View ▾", "필터": "Filter", "정렬": "Sort", "전체": "All", "대기만": "Waiting only", "라이브만": "Live only",
     "지난 세션": "Past sessions", "지난 세션을 찾아 보거나 이어서 엶": "Find a past session to view or resume", "제목·이름·프로젝트·첫 지시로 찾기": "Filter by title, name, project or first prompt",
     "보기": "View", "이어서 열기": "Resume", "채팅 열기": "Open chat", "← 목록": "← List", "지난 세션 목록으로": "Back to past sessions", "일치하는 세션 없음": "No matching session", "찾아서 이어서 열기": "find and resume",

@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Choose reviewer profiles, group size, models, effort and verdict rules in Reviewer settings. Run a one-off roster or repeat a review on a frozen copy of a file without an external review script.
+- Workflows connects agent tasks, waits and approvals. Runs and their events survive a server restart. Unconfirmed delivery waits for reconciliation rather than automatically sending again.
+- Inspect activity, overlapping edits and dependencies, catch up since your last check, and find commands with `>` in the palette.
+
 - Model lists are read again from the harness every time a dialog with one opens (change model, new session, attach an agent, harness defaults): the kept list shows at once and the new one replaces it within a second or two. A provider missing from the last read ("No matching model" for a model omp has) stayed missing for up to 20 minutes.
 - Answering an omp form in a narrow terminal: a choice whose label wraps onto a second line is found (it failed with "could not reach … in the question box" even with the cursor on it), and choices whose first line is the same are told apart by their whole text.
 
