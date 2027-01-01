@@ -240,11 +240,7 @@ pub(super) fn compile_plan(plan: &Value, cwd: &Path, snap: &Snapshot, settings: 
     let mut run = compile::compile(&source.to_string(), &Value::Null, &local)?;
     for s in run["steps"].as_array_mut().ok_or("compiled plan has no steps")? {
         if let Some(a) = bound.get(text(s, "id")) {
-            s["agent"] = json!(a.handle);
-            s["handle"] = json!(a.handle);
-            s["identity"] = json!(a.identity);
-            s["agentName"] = json!(a.name);
-            s["model"] = json!(a.model);
+            super::bind_session(s, a);
         }
         if checks.contains(text(s, "id")) {
             let (id, name, model) = if s["profile"].is_object() {
@@ -326,6 +322,23 @@ mod tests {
         let d = text(&r, "digest");
         assert!(d.len() == 64 && d.bytes().all(|c| c.is_ascii_hexdigit()));
         assert_eq!(run(&basic(), &s).unwrap()["digest"], r["digest"]);
+    }
+
+    #[test]
+    fn preview_preserves_the_worker_and_its_reported_effort() {
+        let mut a = agent("Auditor", "t_1", CWD);
+        a.agent_type = "antigravity".into();
+        a.model = Some("gemini-4-neon-medium".into());
+        let r = run(&basic(), &snap(vec![a.clone()])).unwrap();
+        let step = &steps(&r)[0];
+        assert_eq!(step["agentName"], "Auditor");
+        assert_eq!(step["harness"], "antigravity");
+        assert_eq!(step["model"], "gemini-4-neon-medium");
+        assert_eq!(step["effort"], "medium");
+        a.agent_type = "claude".into();
+        let other = run(&basic(), &snap(vec![a])).unwrap();
+        assert!(steps(&other)[0]["effort"].is_null());
+        assert_ne!(other["digest"], r["digest"]);
     }
 
     #[test]

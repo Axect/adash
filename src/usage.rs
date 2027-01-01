@@ -394,18 +394,34 @@ fn thinking_flag(args: &[String]) -> Option<String> {
     })
 }
 
+fn session_effort(a: &crate::collect::Agent, recorded: Option<String>) -> Option<String> {
+    recorded.or_else(|| match a.agent_type.as_str() {
+        "antigravity" => a.model.as_deref().and_then(level_suffix),
+        "omp" if a.session_path.is_some() => a.handle.as_deref().and_then(launch_thinking),
+        _ => None,
+    })
+}
+
+/// Snapshot a verified assignment without loading account or capacity data.
+pub(crate) fn effort(a: &crate::collect::Agent) -> Option<String> {
+    let recorded = match (a.agent_type.as_str(), a.session_path.as_deref()) {
+        (kind @ ("omp" | "codex"), Some(path)) => read(kind, path).thinking,
+        _ => None,
+    };
+    session_effort(a, recorded)
+}
+
 /// The usage view of one agent (`agents[].usage` and GET /api/agents/{name}/usage); parts
 /// that do not apply are null.
 pub fn view(a: &crate::collect::Agent) -> Value {
     let kind = a.agent_type.as_str();
     let Some(path) = a.session_path.as_deref().filter(|_| matches!(kind, "omp" | "claude" | "codex")) else {
-        // Antigravity names the level in the model (`gemini-4-argon-medium`)
-        let thinking = if kind == "antigravity" { a.model.as_deref().and_then(level_suffix) } else { None };
+        let thinking = session_effort(a, None);
         return json!({"context": null, "session": null, "model": a.model, "thinking": thinking, "account": null});
     };
     let acc = read(kind, path);
     // the session's own record, else omp's `--thinking` launch flag; never guessed
-    let thinking = acc.thinking.clone().or_else(|| if kind == "omp" { a.handle.as_deref().and_then(launch_thinking) } else { None });
+    let thinking = session_effort(a, acc.thinking);
     let model = acc.model.clone().or_else(|| a.model.clone());
     let limit = acc.window.or_else(|| {
         let w = windows();

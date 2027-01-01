@@ -354,8 +354,7 @@ fn start(db: &Store, run: &Value, i: usize, snap: &Snapshot, leases: &mut Leases
         if s.get("identity").is_some_and(|v| v.as_str() != Some(&a.identity)) {
             return Err("session identity changed".into());
         }
-        s["handle"] = json!(a.handle);
-        s["identity"] = json!(a.identity);
+        super::bind_session(&mut s, a);
         if a.agent_type == "codex" && s["type"] == "agent" {
             s["resultChannel"] = json!("transcript");
         }

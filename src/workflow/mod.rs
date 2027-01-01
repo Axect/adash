@@ -178,6 +178,18 @@ fn plan(j: &Value) -> Res<Value> {
     Ok(run)
 }
 
+// A handle routes work; it is not a name and does not describe the model used.
+// Keep the assignment intelligible even after the session closes or is reused.
+fn bind_session(step: &mut Value, agent: &crate::collect::Agent) {
+    step["agent"] = json!(agent.handle);
+    step["handle"] = json!(agent.handle);
+    step["identity"] = json!(agent.identity);
+    step["agentName"] = json!(agent.name);
+    step["harness"] = json!(agent.agent_type);
+    step["model"] = json!(agent.model);
+    step["effort"] = json!(crate::usage::effort(agent));
+}
+
 fn create(mut run: Value, snap: &Snapshot) -> Res<Value> {
     let id = format!("w{}{}", crate::term::new_handle().trim_start_matches("t_"), crate::term::new_handle().trim_start_matches("t_"));
     run["id"] = json!(id);
@@ -195,9 +207,7 @@ fn create(mut run: Value, snap: &Snapshot) -> Res<Value> {
         if s["type"] == "observe" && a.state != "working" {
             return Err(format!("{key}: no work in progress"));
         }
-        s["agent"] = json!(a.handle);
-        s["handle"] = json!(a.handle);
-        s["identity"] = json!(a.identity);
+        bind_session(s, a);
     }
     let store = db()?;
     store.create(&run)?;

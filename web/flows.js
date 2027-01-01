@@ -3,9 +3,31 @@
 // that writes the YAML dialect either by hand or from a visual builder of sequential, parallel and joining steps.
 // Mounted by app.js. agents() returns the dashboard's live, local agents only.
 // All data goes through `api` (the fixture demo answers it), so this module never reads live state on its own.
+// A completed step describes that attempt, not the current settings of its terminal.
+window.adashWorker = (s, live, L2) => {
+  const p = typeof s.profile === "object" ? s.profile : null;
+  const o = s.observation;
+  const seen = o?.axes?.binding === "trusted" && o.handle === s.handle && o.identity && o.identity === s.identity ? o : null;
+  const current = ["waiting", "ready", "dispatching", "running", "blocked", "uncertain"].includes(s.status) ? live : null;
+  const name = p?.name || current?.name || seen?.name || s.agentName || live?.name || p?.id || s.profile || s.agent || s.id;
+  const harness = current?.agentType || seen?.harness || s.harness || p?.harness;
+  const model = current?.model || seen?.model || s.model || p?.model;
+  const suffix = harness === "antigravity" ? model?.match(/-(off|minimal|low|medium|high|xhigh|max)$/) : null;
+  const level = current?.usage?.thinking || seen?.effort || suffix?.[1] || (model === s.model && s.effort) || p?.effort;
+  const unknown = L2("미확인", "unknown");
+  const now = !current && live?.agentType === harness && live?.model === model && live?.usage?.thinking;
+  const effort = level || (now ? L2(`미기록 (현재 ${now})`, `not recorded (now ${now})`) : unknown);
+  const label = harness === "antigravity" ? "Antigravity" : harness === "claude" ? "Claude Code" : harness || unknown;
+  const short = suffix && suffix[1] === level ? model.slice(0, -suffix[0].length) : model || unknown;
+  return { name, harness: label, model: model || unknown, short, effort, summary: `${label} · ${short} · Effort ${effort}` };
+};
+
 window.adashFlows = ({ api, esc, L2, toast, FIXTURE, review, quick, agents: liveAgents, visitSession }) => {
   const enc = encodeURIComponent;
-  const evidence = window.adashEvidence({ esc, L2 });
+  const boundSession = s => s?.handle && s.identity && liveAgents().find(a => a.handle === s.handle && a.identity === s.identity);
+  const worker = s => window.adashWorker(s, boundSession(s), L2);
+  const whoOf = s => worker(s).name;
+  const evidence = window.adashEvidence({ esc, L2, whoOf });
   // The board stream reports committed changes. This is only a fallback after a missed update.
   const POLL_MS = 30000;
   const STATUS = {
@@ -293,9 +315,9 @@ window.adashFlows = ({ api, esc, L2, toast, FIXTURE, review, quick, agents: live
       const v = s.result?.verdict, findings = s.result?.findings;
       const label = v === "accepted" ? L2("수락", "Accepted") : v === "changes_requested" ? L2("수정 필요", "Changes requested") : stLabel(s.status);
       const note = Array.isArray(findings) ? findings : s.result ? [s.result.answer ?? pretty(s.result)] : s.message ? [s.message] : [];
-      const model = [s.profile?.harness, s.profile?.model, s.profile?.effort].filter(Boolean).join(" · ");
-      return `<li><div class="fl-voter"><b data-no-i18n>${esc(s.profile?.name || s.agent || s.id)}</b>
-        <span class="muted small" data-no-i18n>${esc(model)}</span>
+      const w = worker(s);
+      return `<li><div class="fl-voter"><b data-no-i18n>${esc(w.name)}</b>
+        <span class="muted small" data-no-i18n>${esc(w.summary)}</span>
         <span class="fl-st fl-${v === "changes_requested" ? "warn" : tone(s.status)}">${esc(label)}</span></div>
         ${note.length ? `<ol data-no-i18n>${note.map(f => `<li>${esc(pretty(f))}</li>`).join("")}</ol>` : ""}</li>`;
     }).join("")}</ul>`;
@@ -335,11 +357,13 @@ window.adashFlows = ({ api, esc, L2, toast, FIXTURE, review, quick, agents: live
   }
   function card(s, live) {
     const needs = s.needs || [];
-    const who = s.profile?.name || s.agentName || s.agent || "";
+    const w = (s.profile || s.agent || s.handle) && worker(s);
     const label = live && S.run?.digest && s.prompt ? s.prompt.split("\n")[0].slice(0, 60) : s.id;
     const inner = `<span class="fl-c-top"><span class="fl-dot" aria-hidden="true"></span><b data-no-i18n>${esc(label)}</b><span class="fl-type small">${esc(typeLabel(s.type))}</span></span>
       ${live ? `<span class="fl-c-st small">${esc(stLabel(s.status))}${s.attemptNo ? ` · ${esc(L2(`시도 ${s.attemptNo}`, `try ${s.attemptNo}`))}` : ""}</span>` : ""}
-      ${who ? `<span class="fl-c-ag small" data-no-i18n>${esc(who)}</span>` : ""}
+      ${w ? `<span class="fl-c-ag small" data-no-i18n>${esc(w.name)} · ${esc(w.harness)}</span>
+        <span class="fl-worker small muted" data-no-i18n>${esc(w.short)}</span>
+        <span class="fl-worker small muted" data-no-i18n>Effort ${esc(w.effort)}</span>` : ""}
       ${needs.length && !(live && S.run?.digest) ? `<span class="fl-c-needs small" title="${esc(L2("먼저 끝나야 하는 단계", "Runs after"))}">← <span data-no-i18n>${esc(needs.join(", "))}</span></span>` : ""}
       ${live && s.message ? `<span class="fl-c-msg small" data-no-i18n>${esc(String(s.message).slice(0, 140))}</span>` : ""}`;
     return live ? `<button type="button" class="fl-card fl-${tone(s.status)} ${s.id === S.step ? "on" : ""}" data-a="step" data-step="${esc(s.id)}" aria-pressed="${s.id === S.step}">${inner}</button>`
@@ -375,12 +399,17 @@ window.adashFlows = ({ api, esc, L2, toast, FIXTURE, review, quick, agents: live
   function stepPanel(r, s) {
     if (!s) return `<p class="muted small">${esc(L2("단계를 누르면 증거와 작업이 여기에 보입니다.", "Select a step to see its evidence and actions."))}</p>`;
     const deps = steps(r).filter((x) => (x.needs || []).includes(s.id)).map((x) => x.id);
-    const pf = s.profile;
+    const w = (s.agent || s.handle || s.profile) && worker(s);
+    const field = (label, value) => [label, `<span data-no-i18n>${esc(value)}</span>`];
     const kv = [
       [L2("종류", "Type"), esc(typeLabel(s.type))],
       [L2("상태", "Status"), badge(s.status)],
-      s.agent && !pf ? [L2("에이전트", "Agent"), `<span data-no-i18n>${esc(s.agentName || s.agent)}</span>`] : null,
-      pf ? [L2("프로필", "Profile"), `<span data-no-i18n>${esc([pf.name || pf.id, pf.harness, pf.model, pf.effort].filter(Boolean).join(" · "))}</span>`] : null,
+      ...(w ? [
+        field(s.profile ? L2("프로필", "Profile") : L2("에이전트", "Agent"), w.name),
+        field(L2("하네스", "Harness"), w.harness),
+        field(L2("모델", "Model"), w.model),
+        field("Effort", w.effort),
+      ] : []),
       s.attempt ? [L2("시도", "Attempt"), esc(s.attempt)] : null,
       s.handle ? [L2("핸들", "Handle"), `<code data-no-i18n>${esc(s.handle)}</code>`] : null,
       [L2("먼저", "After"), (s.needs || []).length ? `<span data-no-i18n>${esc(s.needs.join(", "))}</span>` : esc(L2("없음(바로 시작)", "none (starts first)"))],
@@ -433,7 +462,6 @@ window.adashFlows = ({ api, esc, L2, toast, FIXTURE, review, quick, agents: live
   // ---------- results: summaries of every finished agent step, and a side discussion with the same session ----------
   const KEYS = ["summary", "answer", "verdict", "decision", "conclusion", "recommendation", "findings", "issues", "changes", "next", "text", "message"];
   const clip = (t, n = 600) => (t.length > n ? `${t.slice(0, n)}…` : t);
-  const whoOf = (s) => s.agentName || s.profile?.name || s.agent || s.id;
   const norm = (t) => String(t ?? "").replace(/\s+/g, " ").trim();
   // Named key fields first; otherwise the top-level scalars. The full evidence is in the step panel.
   function keyHtml(v, n = 600) {
@@ -445,12 +473,13 @@ window.adashFlows = ({ api, esc, L2, toast, FIXTURE, review, quick, agents: live
     return `<dl class="fl-key">${rows.map(([k, x]) => `${k ? `<dt data-no-i18n>${esc(k)}</dt>` : ""}<dd data-no-i18n>${esc(clip(text(x), n))}</dd>`).join("")}</dl>`;
   }
   const discussable = (r, s) => s.type === "agent" && s.status === "succeeded" && s.result != null && !(r.proposal && s.id === "planner");
-  const boundSession = s => s?.handle && s.identity && liveAgents().find(a => a.handle === s.handle && a.identity === s.identity);
   const sessionButton = s => boundSession(s) ? `<button type="button" data-a="session" data-step="${esc(s.id)}">${esc(L2("세션 열기", "Open session"))}</button>` : "";
   function sessionLink(s) {
     if (!s?.handle || !s.identity) return "";
     const action = sessionButton(s);
-    return `<div class="fl-session"><span data-no-i18n>${esc(whoOf(s))}</span>${action || `<span class="muted small">${esc(L2("원래 세션에 연결할 수 없습니다", "Original session unavailable"))}</span>`}</div>`;
+    const w = worker(s);
+    return `<div class="fl-session"><b data-no-i18n>${esc(w.name)}</b>${action || `<span class="muted small">${esc(L2("원래 세션에 연결할 수 없습니다", "Original session unavailable"))}</span>`}
+      ${["blocked","uncertain","approval"].includes(s.status) ? `<span class="fl-worker small muted" data-no-i18n>${esc(w.summary)}</span>` : ""}</div>`;
   }
   function visit(stepId) {
     const run = S.run, s = steps(run).find(x => x.id === stepId), agent = boundSession(s);
@@ -481,6 +510,7 @@ window.adashFlows = ({ api, esc, L2, toast, FIXTURE, review, quick, agents: live
         ${sessionButton(s)}
         <button type="button" data-a="step" data-step="${esc(s.id)}" aria-pressed="${s.id === S.step}">${esc(L2("자세히", "Details"))}</button>
         <button type="button" class="primary" data-a="talk" data-step="${esc(s.id)}">${esc(L2("이 결과로 대화", "Discuss result"))}</button></div>
+      <div class="fl-worker small muted" data-no-i18n>${esc(worker(s).summary)}</div>
       ${keyHtml(s.result, 280)}</article>`).join("")}</section>`;
   }
 

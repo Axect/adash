@@ -76,13 +76,13 @@ window.adashPlanCard = function adashPlanCard({ esc, L2 }) {
       return {
         kind: "new",
         label: fresh ? L2("새 세션", "New session") : p.name || p.id,
-        sub: fresh ? p.harness || "" : L2("저장된 프로필로 새 세션", "New session from a saved profile"),
-        model: [p.model || L2("기본 모델", "default model"), p.effort].filter(Boolean).join(" · "),
+        sub: fresh ? "" : L2("저장된 프로필로 새 세션", "New session from a saved profile"),
+        model: window.adashWorker(step, null, L2).summary,
         role: p.role || "",
         instructions: p.instructions || "",
       };
     }
-    if (step?.handle || step?.agentName) return { kind: "live", label: step.agentName || step.handle, model: step.model || L2("모델 미확인", "model not reported") };
+    if (step?.handle || step?.agentName) return { kind: "live", label: step.agentName || step.handle, model: window.adashWorker(step, null, L2).summary };
     if (row?.launch) return { kind: "new", label: L2("새 세션", "New session"), sub: row.launch.harness || "", model: [row.launch.model, row.launch.effort].filter(Boolean).join(" · ") };
     if (row?.profile) return { kind: "new", label: row.profile, sub: L2("저장된 프로필로 새 세션", "New session from a saved profile"), model: "" };
     return { kind: "live", label: row?.agent || "?", sub: "", model: "" };

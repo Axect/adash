@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Workflow steps show the agent name, harness, model and reasoning effort. Handles remain in the details. Completed steps use recorded settings rather than the current model of a reused terminal.
+
 - Fix a CLI crash when a long workflow result or other dashboard response splits a multibyte character across HTTP chunks.
 
 - Start new Codex sessions without a shared background server where supported, honor the selected effort, and submit short chat messages without leaving them in the input box. Existing terminals are not restarted.

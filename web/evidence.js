@@ -1,6 +1,6 @@
 "use strict";
 // Present the worker's own conclusions, never infer a verdict from job success.
-window.adashEvidence = ({ esc, L2 }) => {
+window.adashEvidence = ({ esc, L2, whoOf }) => {
   const fields = [
     ["decision", "판정", "Decision"], ["verdict", "판정", "Verdict"], ["conclusion", "결론", "Conclusion"],
     ["summary", "요약", "Summary"], ["answer", "답변", "Answer"], ["scope", "실행 범위", "Scope"],
@@ -65,7 +65,7 @@ window.adashEvidence = ({ esc, L2 }) => {
     const rest = Object.entries(obj).filter(([k,v]) => !shown.has(k) && v != null && !(attachments && files.includes(k) && (typeof v === "string" || ["files","artifacts"].includes(k))));
     const extra = rest.length ? value(Object.fromEntries(rest)) : "";
     return `<article class="fl-evidence" data-no-i18n>
-      <header>${esc(s.agentName || s.profile?.name || s.agent || s.id)} · ${esc(L2("제출한 결과", "Reported result"))}</header>
+      <header>${esc(whoOf(s))} · ${esc(L2("제출한 결과", "Reported result"))}</header>
       ${sections}${attachments}
       ${extra && sections ? `<details><summary>${esc(L2("세부 결과와 측정값", "More results and measurements"))}</summary>${extra}</details>` : extra}
       <details class="ev-raw"><summary>${esc(L2("원본 JSON", "Original JSON"))}</summary><pre>${esc(JSON.stringify(data, null, 2))}</pre></details></article>`;

@@ -19,8 +19,8 @@ window.adashQuickFlow = ({ api, esc, L2, toast, FIXTURE, agents: liveAgents, ope
   const agents = () => (liveAgents() || []).filter((a) => a?.handle);
   const base = (p) => String(p || "").replace(/\/+$/, "").split("/").pop();
   const stateLabel = (s) => (STATE[s] ? L2(...STATE[s]) : String(s || ""));
-  const agentLabel = (a, where) => [a.name || a.handle, where && (a.project || base(a.worktreePath)), a.model || a.agentType, stateLabel(a.state)].filter(Boolean).join(" · ");
-  const profLabel = (p) => [p.name || p.id, p.harness, p.model].filter(Boolean).join(" · ");
+  const agentLabel = (a, where) => [a.name || a.handle, where && (a.project || base(a.worktreePath)), window.adashWorker({status:"waiting"}, a, L2).summary, stateLabel(a.state)].filter(Boolean).join(" · ");
+  const profLabel = (p) => [p.name || p.id, window.adashWorker({profile:p}, null, L2).summary].join(" · ");
   const opt = (v, label, cur) => `<option value="${esc(v)}"${v === cur ? " selected" : ""}>${esc(label)}</option>`;
   const runSteps = (r) => (Array.isArray(r?.steps) ? r.steps : []);
   const total = () => S.stages.reduce((n, st) => n + st.steps.length, 0);
@@ -339,7 +339,7 @@ window.adashQuickFlow = ({ api, esc, L2, toast, FIXTURE, agents: liveAgents, ope
       const p = typeof s.profile === "object" ? s.profile : { id: s.profile };
       who = `<b>${esc(L2("새 세션", "New session"))}</b><span data-no-i18n>${esc(p.name || p.id)}</span><span class="muted small" data-no-i18n>${esc([p.harness, p.model, p.effort, p.role].filter(Boolean).join(" · "))}</span>`;
       extra = `<div class="qf-pv-lbl">${esc(L2("프로필 지침 (함께 전달됨)", "Profile instructions (sent along)"))}</div>${p.instructions ? `<pre data-no-i18n>${esc(p.instructions)}</pre>` : `<p class="muted small">${esc(L2("지침 없음", "No instructions"))}</p>`}`;
-    } else who = `<b>${esc(L2("기존 에이전트", "Existing agent"))}</b><span data-no-i18n>${esc(s.agentName || s.agent || "?")}</span><span class="muted small" data-no-i18n>${esc([s.agentName && s.agent, s.model].filter(Boolean).join(" · "))}</span>`;
+    } else who = `<b>${esc(L2("기존 에이전트", "Existing agent"))}</b><span data-no-i18n>${esc(s.agentName || s.agent || "?")}</span><span class="muted small" data-no-i18n>${esc(window.adashWorker(s, null, L2).summary)}</span>`;
     const what = s.type === "agent" ? L2("보낼 지시 전체", "Full instruction sent") : L2("나에게 보여 줄 내용", "What I will be shown");
     return `<li class="qf-pv-step"><div class="qf-pv-who"><span class="qf-num">${esc(label)}</span>${who}<span class="spacer"></span><button type="button" class="qf-link" data-a="editAt" ${at(si, ti)}>${esc(L2("고치기", "Edit"))}</button></div>
       ${extra}<div class="qf-pv-lbl">${esc(what)}</div><pre data-no-i18n>${esc(s.prompt || "")}</pre></li>`;
@@ -457,7 +457,7 @@ window.adashQuickFlow = ({ api, esc, L2, toast, FIXTURE, agents: liveAgents, ope
       const ids = st.map(() => `step${++n}`);
       st.forEach((r, i) => {
         const a = r.agent && ag.get(r.agent);
-        steps.push({ id: ids[i], type: r.type, needs: prev, prompt: r.prompt, ...(r.agent ? { agent: r.agent, identity: a?.identity, agentName: a?.name, model: a?.model } : {}), ...(r.launch ? { profile: r.launch } : r.profile ? { profile: pf.get(r.profile) || { id: r.profile } } : {}) });
+        steps.push({ id: ids[i], type: r.type, needs: prev, prompt: r.prompt, ...(r.agent ? { agent: r.agent, identity: a?.identity, agentName: a?.name, harness: a?.agentType, model: a?.model, effort: a?.usage?.thinking } : {}), ...(r.launch ? { profile: r.launch } : r.profile ? { profile: pf.get(r.profile) || { id: r.profile } } : {}) });
       });
       prev = ids;
     }
