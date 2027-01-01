@@ -655,6 +655,23 @@ pub fn op_send_files(snap: &Snapshot, key: &str, text: &str, images: &[String], 
     let a = find_target(snap, key)?;
     let lk = term::send_lock(a.handle.as_deref().unwrap_or(""));
     let _g = lk.plock();
+    if text.starts_with("[adash direct ") {
+        if let Some(sh) = SHARED.get() {
+            let current = sh.snap.plock();
+            let live = find_target(&current, key)?;
+            if live.identity != a.identity
+                || live.handle != a.handle
+                || live.prompt != a.prompt
+                || live.last_human_at != a.last_human_at
+                || !live.mapping_exact
+                || !matches!(live.state.as_str(), "idle" | "done")
+                || live.queued.is_some()
+                || live.draft.is_some()
+            {
+                return Err("not delivered: originating turn changed".into());
+            }
+        }
+    }
     let imgs = images.iter().map(|p| crate::uploads::check_upload_path(p)).collect::<Res<Vec<_>>>()?;
     let fls = files.iter().map(|p| crate::uploads::check_upload_path(p)).collect::<Res<Vec<_>>>()?;
     let composed = crate::uploads::compose_all(text, &imgs, &fls, &a.agent_type);
@@ -678,7 +695,7 @@ pub fn op_send_files(snap: &Snapshot, key: &str, text: &str, images: &[String], 
     }
     // a selection box of the harness is open: keys would answer it instead (even a forced send)
     if let Some(lines) = a.handle.as_deref().and_then(|h| term::screen(h).ok()) {
-        if a.agent_type == "omp" && text.starts_with("[adash job ") && crate::btw::screen_state(&lines).is_some() {
+        if a.agent_type == "omp" && (text.starts_with("[adash job ") || text.starts_with("[adash direct ")) && crate::btw::screen_state(&lines).is_some() {
             return held("btw_open");
         }
         if let Some(v) = crate::auth::approval(&a.agent_type, &lines) {
@@ -3357,7 +3374,7 @@ fn handle(sh: &Shared, mut req: Request) {
         let ts_origin = sh.ts_host.as_ref().map(|h| format!("https://{h}"));
         let origin_ok = hdr("Origin")
             .is_none_or(|o| o == format!("http://127.0.0.1:{port}") || o == format!("http://localhost:{port}") || ts_origin.as_deref() == Some(o.as_str()));
-        if matches!(segs.as_slice(), ["api", "flows", _, "approve" | "reject" | "respond"] | ["api", "flows", "start" | "suggest" | "discuss"])
+        if matches!(segs.as_slice(), ["api", "flows", _, "approve" | "reject" | "respond" | "direct"] | ["api", "flows", "start" | "suggest" | "discuss"])
             && hdr("Origin").is_none()
         {
             reply_json(req, 403, &json!({"error": "open the dashboard to approve or reject a workflow step"}));
@@ -3920,12 +3937,20 @@ fn api(sh: &Shared, method: &Method, segs: &[&str], body: &str, query: &str) -> 
                 return Err((413, "workflow request exceeds 1 MiB".into()));
             }
             let state = match (method, segs) {
+                // Commits to a conversation or an approved graph must not use a
+                // potentially stale polling snapshot after a terminal restart.
+                (Method::Post, ["api", "flows", _, "direct"] | ["api", "flows", "start"]) => {
+                    let mut fresh = sh.coll.plock().collect(&Meta::load()).map_err(|e| (409, format!("cannot verify live sessions: {e}")))?;
+                    attach_drafts(sh, &mut fresh);
+                    fresh
+                }
+                (Method::Get, ["api", "flows", _, "chat"]) => snap(),
                 (
                     Method::Post,
                     ["api", "jobs", ..]
                     | ["api", "flows"]
                     | ["api", "flows", _, "respond" | "retry"]
-                    | ["api", "flows", "start" | "suggest" | "discuss" | "preview" | "context" | "optimize" | "alternatives" | "propose"],
+                    | ["api", "flows", "suggest" | "discuss" | "preview" | "context" | "optimize" | "alternatives" | "propose"],
                 ) => snap(),
                 _ => Snapshot::default(),
             };
@@ -4789,8 +4814,11 @@ fn api(sh: &Shared, method: &Method, segs: &[&str], body: &str, query: &str) -> 
                     let files: Vec<String> = j["files"].as_array().map(|a| a.iter().filter_map(|x| x.as_str().map(String::from)).collect()).unwrap_or_default();
                     let offer = find(&s.agents, name).and_then(|a| crate::workflow::automatic::offer(a, &j));
                     let mut r = op_send_files(&s, name, offer.as_ref().map_or(text.as_str(), |o| o.text.as_str()), &images, &files, force);
-                    if let (Ok(receipt), Some(offer)) = (&r, offer) {
+                    if let (Ok(receipt), Some(offer)) = (&mut r, offer) {
                         offer.delivered(receipt);
+                        if receipt["delivered"] == true {
+                            receipt["suggestionArmed"] = json!(true);
+                        }
                     }
                     if let (Ok(v), Some(q)) = (r.as_mut(), btw_q) {
                         v["kind"] = json!("btw");

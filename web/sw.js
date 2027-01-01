@@ -1,7 +1,7 @@
 // adash service worker: keeps the app shell of one build (API is always network), shows Web Push notifications.
 // The server fills in the build, so a new build is a new worker with a new cache.
 const SHELL = "adash-shell-__BUILD__";
-const SHELL_FILES = ["/", "/sync.js", "/i18n.js", "/app.js", "/style.css", "/profiles.js", "/profiles.css", "/flows.js", "/flows.css", "/evidence.js", "/evidence.css", "/quickflow.js", "/quickflow.css", "/suggestion.js", "/suggestion.css", "/operations.css", "/manifest.webmanifest", "/vendor/markdown-it.umd.min.js", "/vendor/katex.min.js", "/vendor/katex.min.css", "/vendor/texmath.js", "/icons/icon-192.png", "/icons/favicon.svg"];
+const SHELL_FILES = ["/", "/sync.js", "/i18n.js", "/app.js", "/style.css", "/profiles.js", "/profiles.css", "/flows.js", "/flows.css", "/evidence.js", "/evidence.css", "/quickflow.js", "/quickflow.css", "/suggestion.js", "/suggestion.css", "/plan-card.js", "/plan-card.css", "/chat-plans.js", "/operations.css", "/manifest.webmanifest", "/vendor/markdown-it.umd.min.js", "/vendor/katex.min.js", "/vendor/katex.min.css", "/vendor/texmath.js", "/icons/icon-192.png", "/icons/favicon.svg"];
 // On the machine itself the network costs nothing: always the current files, the cache only when adash is down.
 const LOCAL = /^(127\.0\.0\.1|localhost)$/.test(self.location.hostname);
 

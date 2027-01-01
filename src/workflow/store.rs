@@ -159,14 +159,30 @@ impl Store {
     pub fn board(&self) -> Res<Value> {
         let conn = self.lock();
         let version: i64 = conn.query_row("SELECT COALESCE(MAX(seq), 0) FROM events", [], |r| r.get(0)).map_err(db_err)?;
-        let mut st = conn.prepare_cached("SELECT id, status FROM runs WHERE active = 1 ORDER BY created_at, id").map_err(db_err)?;
+        let mut st = conn
+            .prepare_cached(
+                "SELECT id, status, revision,
+            CASE WHEN status='approval' AND EXISTS (SELECT 1 FROM suggestion_keys WHERE run_id=runs.id)
+            THEN json_extract(doc,'$.automatic.originHandle','$.automatic.originTurnAt','$.proposal.approved') END
+            FROM runs WHERE active = 1 ORDER BY created_at, id",
+            )
+            .map_err(db_err)?;
+        let mut chats = Vec::new();
         let mut rows = st.query([]).map_err(db_err)?;
         let (mut approvals, mut blocked) = (0, 0);
         let mut next = None;
         while let Some(row) = rows.next().map_err(db_err)? {
             let status: String = row.get(1).map_err(db_err)?;
             match status.as_str() {
-                "approval" => approvals += 1,
+                "approval" => {
+                    approvals += 1;
+                    if let Some(raw) = row.get::<_, Option<String>>(3).map_err(db_err)? {
+                        let meta: Value = serde_json::from_str(&raw).map_err(|e| e.to_string())?;
+                        if meta[2] != true && meta[0].is_string() && meta[1].is_i64() {
+                            chats.push(json!({"id":row.get::<_,String>(0).map_err(db_err)?,"revision":row.get::<_,i64>(2).map_err(db_err)?,"handle":meta[0],"turnAt":meta[1]}));
+                        }
+                    }
+                }
                 "blocked" => blocked += 1,
                 _ => continue,
             }
@@ -174,7 +190,7 @@ impl Store {
                 next = Some(row.get::<_, String>(0).map_err(db_err)?);
             }
         }
-        Ok(json!({"version": version, "approvals": approvals, "blocked": blocked, "next": next}))
+        Ok(json!({"version": version, "approvals": approvals, "blocked": blocked, "next": next, "chats": chats}))
     }
 
     /// Keep active work reachable even after a burst of newer completed runs.

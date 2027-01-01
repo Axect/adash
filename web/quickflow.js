@@ -59,7 +59,7 @@ window.adashQuickFlow = ({ api, esc, L2, toast, FIXTURE, agents: liveAgents, ope
     if (d?.v !== 1) return;
     S.cwd = String(d.cwd || ""); S.name = String(d.name || ""); S.stages = cleanStages(d.stages);
     S.ask = { agent: String(d.ask?.agent || ""), request: String(d.ask?.request || ""), source: d.ask?.source };
-    S.proposal = d.proposal?.id ? { id: String(d.proposal.id), revision: d.proposal.revision, request: String(d.proposal.request || ""), planner: String(d.proposal.planner || ""), source: d.proposal.source } : null;
+    S.proposal = d.proposal?.id ? { id: String(d.proposal.id), revision: d.proposal.revision, request: String(d.proposal.request || ""), planner: String(d.proposal.planner || ""), source: d.proposal.source, automatic: !!d.proposal.automatic } : null;
     if (["describe", "direct"].includes(d.view)) S.view = d.view;
   }
   const editorUsed = () => !!S.name.trim() || S.stages.some((st) => st.steps.some((s) => s.prompt.trim() || s.to));
@@ -301,7 +301,7 @@ window.adashQuickFlow = ({ api, esc, L2, toast, FIXTURE, agents: liveAgents, ope
     const p = S.proposal, probs = S.tried ? problems() : [];
     const dirs = [...new Set(agents().map((a) => a.worktreePath).filter(Boolean))];
     const banner = p ? `<div class="qf-banner"><span>${esc(p.planner ? L2(`${p.planner}이(가) 제안한 계획을 고치는 중입니다.`, `Editing the plan proposed by ${p.planner}.`) : L2("제안된 계획을 고치는 중입니다.", "Editing a proposed plan."))}${p.request ? ` <span class="muted" data-no-i18n>“${esc(p.request)}”</span>` : ""}</span>
-        <button type="button" class="qf-link" data-a="detach">${esc(L2("제안과 연결 끊고 새 워크플로로", "Unlink and make a new workflow"))}</button></div>` : "";
+        ${p.automatic ? "" : `<button type="button" class="qf-link" data-a="detach">${esc(L2("제안과 연결 끊고 새 워크플로로", "Unlink and make a new workflow"))}</button>`}</div>` : "";
     const stale = S.stale ? `<div class="qf-banner qf-warn" role="alert"><span>${esc(L2("이 계획은 그 사이 다른 곳에서 바뀌었습니다. 최신 계획을 불러오거나, 연결을 끊고 새 워크플로로 만드세요.", "This plan changed elsewhere in the meantime. Load the latest plan, or unlink it and make a new workflow."))}</span>
         <button type="button" data-a="reload" ${S.busy ? "disabled" : ""}>${esc(L2("최신 계획 불러오기", "Load the latest plan"))}</button></div>` : "";
     const notes = S.notes.length ? `<ul class="qf-notes">${S.notes.map((n) => `<li>${esc(n)}</li>`).join("")}</ul>` : "";
@@ -511,19 +511,19 @@ window.adashQuickFlow = ({ api, esc, L2, toast, FIXTURE, agents: liveAgents, ope
     S.busy = ""; render();
   }
   // Load a proposal run into the editor; keeps the user's edits of the same revision, asks before replacing others.
-  function takeProposal(run) {
+  function takeProposal(run, alternative) {
     S.err = ""; S.preview = null; S.accepted = false;
     if (run?.proposal?.approved) { S.pending = { run, why: "approved" }; S.view = "wait"; return; }
-    const plan = planOf(run);
+    const plan = alternative || planOf(run);
     if (!plan) { S.pending = { run, why: "waiting" }; S.view = "wait"; return; }
     const planner = runSteps(run).find((s) => s.id === "planner");
-    const meta = { id: String(run.id), revision: run.revision, request: String(run.proposal?.request || ""), planner: String(planner?.agentName || planner?.agent || ""), source: run.source };
+    const meta = { id: String(run.id), revision: run.revision, request: String(run.proposal?.request || ""), planner: String(planner?.agentName || planner?.agent || run.automatic?.originName || ""), source: run.source, automatic: !!run.automatic };
     S.pending = null; S.view = "direct";
-    if (S.proposal?.id === meta.id && S.proposal.revision === meta.revision && editorUsed()) { S.stale = false; return; }
+    if (!alternative && S.proposal?.id === meta.id && S.proposal.revision === meta.revision && editorUsed()) { S.stale = false; return; }
     const replacing = S.proposal?.id === meta.id
       ? L2("최신 계획으로 바꾸면 여기서 고친 내용은 사라집니다. 바꿀까요?", "Loading the latest plan discards your edits here. Continue?")
       : L2("작성 중인 초안을 이 제안된 계획으로 바꿀까요? 지금 초안은 사라집니다.", "Replace your current draft with this proposed plan? The draft will be lost.");
-    if (editorUsed() && !confirm(replacing)) return;
+    if (editorUsed() && !confirm(replacing)) return false;
     const f = fromPlan(plan);
     S.proposal = meta; S.name = f.name; S.stages = f.stages; S.notes = f.notes; S.stale = false; S.tried = false;
     if (run.cwd) S.cwd = String(run.cwd);
@@ -675,12 +675,12 @@ window.adashQuickFlow = ({ api, esc, L2, toast, FIXTURE, agents: liveAgents, ope
   }
 
   return {
-    open({ mode, agent, request, proposal, source } = {}) {
+    open({ mode, agent, request, proposal, source, alternative } = {}) {
       if (!S.dlg) mount();
       if (S.dlg.open && S.busy) return;
       S.profiles = null;
       S.err = ""; S.preview = null; S.accepted = false;
-      if (proposal) takeProposal(proposal);
+      if (proposal) { if (takeProposal(proposal, alternative) === false) return; }
       else if (mode === "describe") {
         S.view = "describe";
         if (agent?.handle) S.ask.agent = agent.handle;

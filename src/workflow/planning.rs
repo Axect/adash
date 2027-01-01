@@ -79,7 +79,7 @@ pub(super) fn pending(root: &std::path::Path, plan: &Value) -> Res<Value> {
     Ok(json!({"name":plan["name"],"cwd":root,"version":1,"proposal":{"request":plan["name"],"plan":plan},"steps":[gate(false)]}))
 }
 
-fn awaiting(r: &Value, j: &Value) -> Res<()> {
+pub(super) fn awaiting(r: &Value, j: &Value) -> Res<()> {
     if r["status"] != "approval"
         || !r["proposal"].is_object()
         || r["proposal"]["approved"] == true
@@ -117,6 +117,7 @@ pub(super) fn prepare(j: &Value, snap: &Snapshot, start: bool) -> Res<Value> {
             continuation::attach(&mut run, source)?;
         }
         if original["automatic"].is_object() {
+            super::automatic::origin(&original, snap)?;
             super::automatic::bind(&mut run, &original, &j["plan"])?;
         }
     } else if j.get("source").is_some() {

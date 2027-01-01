@@ -238,7 +238,8 @@ window.adashFlows = ({ api, esc, L2, toast, FIXTURE, review, quick, agents: live
     }
     const html = `${heading}
       ${pending.length && (!gate || pending.length > 1) ? `<div class="fl-row fl-pending"><span class="small">${esc(L2("답변 대기", "Waiting for input"))}</span>${pending.map(s => `<button type="button" data-a="step" data-step="${esc(s.id)}" aria-pressed="${s.id === S.step}">${esc(s.id)}</button>`).join("")}</div>` : ""}
-      ${r.automatic ? `<p class="fl-hint">${esc(L2("자동 제안", "Automatic suggestion"))} · <span data-no-i18n>${esc(r.automatic.originName)}</span></p>` : ""}
+      ${r.automatic ? `<p class="fl-hint">${esc(L2("자동 제안", "Automatic suggestion"))} · <span data-no-i18n>${esc(r.automatic.originName)}</span>
+        ${r.automatic.directStatus ? ` · ${esc(L2("직접 진행", "Direct follow-up"))}: <span data-no-i18n>${esc(r.automatic.directReason || r.automatic.directStatus)}</span>` : ""}</p>` : ""}
       ${r.supersededBy ? `<button type="button" data-a="pick" data-id="${esc(r.supersededBy)}">${esc(L2("수정된 실행 보기", "Open revised run"))}</button>` : ""}
       ${r.source ? `<button type="button" data-a="pick" data-id="${esc(r.source.run)}">${esc(L2("원래 결과 보기", "Open source run"))} · ${esc(r.source.step)}</button>` : ""}
       ${gate ? panel : ""}

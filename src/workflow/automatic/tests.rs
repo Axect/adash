@@ -134,6 +134,65 @@ fn unconfigured_review_can_use_a_permitted_independent_session_only() {
 }
 
 #[test]
+fn only_the_proposing_session_and_original_turn_can_act() {
+    let a = Agent {
+        prompt: "Check the inputs and ask me".into(),
+        last_human_at: Some(9000),
+        worktree_path: "/work".into(),
+        model: Some("one".into()),
+        ..agent("omp")
+    };
+    let run = json!({"cwd":"/work","automatic":{"key":turn_key(&a),"originHandle":a.handle,"originSession":hash(&a.identity),
+        "originTurnAt":9000,"originModel":"one","originHarness":"omp"}});
+    let snap = Snapshot { agents: vec![a.clone()], ..Default::default() };
+    assert_eq!(origin(&run, &snap).unwrap().name, "Writer");
+    for update in [
+        (|x: &mut Agent| x.identity = "other".into()) as fn(&mut Agent),
+        |x| x.prompt = "a later message".into(),
+        |x| x.last_human_at = Some(9001),
+        |x| x.model = Some("other".into()),
+        |x| x.agent_type = "claude".into(),
+        |x| x.worktree_path = "/other".into(),
+        |x| x.state = "working".into(),
+        |x| x.hidden = true,
+        |x| x.mapping_exact = false,
+        |x| x.handle = None,
+    ] {
+        let mut changed = snap.clone();
+        update(&mut changed.agents[0]);
+        assert!(origin(&run, &changed).is_err());
+    }
+    let mut ambiguous = snap;
+    ambiguous.agents.push(a);
+    assert!(origin(&run, &ambiguous).is_err());
+}
+
+#[test]
+fn card_reference_disappears_on_approval_even_for_an_immediate_question() {
+    let store = super::super::store::Store::memory().unwrap();
+    let plan = json!({"name":"Example","stages":[[{"type":"question","prompt":"Question?"}]]});
+    let mut r = planning::pending(std::path::Path::new("/work"), &plan).unwrap();
+    r["automatic"] = json!({"originHandle":"t1","originTurnAt":100,"bucket":"checkpoint","key":"key","proposedDigest":"before"});
+    r["id"] = json!("w1");
+    r["status"] = json!("approval");
+    store.create(&r).unwrap();
+    let before = store.get("w1").unwrap();
+    assert_eq!(store.board().unwrap()["chats"], json!([{"id":"w1","revision":1,"handle":"t1","turnAt":100}]));
+    let mut changed = json!({"cwd":"/work","steps":[],"digest":"changed"});
+    assert!(bind(&mut changed, &before, &plan).is_err());
+    store
+        .update("w1", "plan_approved", |r| {
+            r["proposal"]["approved"] = json!(true);
+            r["steps"] = json!([{"id":"q1_1","type":"question","status":"approval","needs":[]}]);
+            Ok(())
+        })
+        .unwrap();
+    let board = store.board().unwrap();
+    assert_eq!(board["approvals"], 1);
+    assert_eq!(board["chats"], json!([]));
+}
+
+#[test]
 fn editing_proposed_work_changes_feedback_and_keeps_origin() {
     let p = json!({"name":"Example","stages":[[{"type":"approval","prompt":"Ship?"}]]});
     let origin = json!({"automatic":{"originHandle":"t_writer","key":"key"},"proposal":{"plan":p}});

@@ -4,6 +4,7 @@ pub(crate) mod automatic;
 pub mod cli;
 mod compile;
 mod continuation;
+mod direct;
 mod engine;
 mod optimize;
 mod planning;
@@ -254,6 +255,8 @@ pub fn api(method: &Method, route: &[&str], j: &Value, snap: &Snapshot) -> Res<V
             Ok(json!(crate::config::save_suggestion(&parse("expected")?, &parse("settings")?)?))
         }
         (Method::Post, ["flows", id, "feedback"]) => db()?.feedback(id, text(j, "event")),
+        (Method::Get, ["flows", id, "chat"]) => automatic::chat(id, snap),
+        (Method::Post, ["flows", id, "direct"]) => direct::proceed(id, j, snap),
         (Method::Post, ["flows", "propose"]) if j["automatic"] == true => automatic::from_cli(j, snap),
         (Method::Post, ["flows", "plan"]) => plan(j),
         (Method::Post, ["flows", op @ ("context" | "optimize" | "alternatives")]) => optimize::advise(op, j, snap),

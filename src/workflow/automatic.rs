@@ -194,7 +194,7 @@ struct Ticket {
     typed_hash: String,
 }
 static PENDING: LazyLock<Mutex<HashMap<String, Ticket>>> = LazyLock::new(Default::default);
-fn hash(s: &str) -> String {
+pub(super) fn hash(s: &str) -> String {
     format!("{:x}", Sha256::digest(s.trim().as_bytes()))
 }
 
@@ -358,13 +358,57 @@ fn independent_session(candidate: &mut Value, origin: &Agent, snap: &Snapshot, s
     }
 }
 
+pub(super) fn turn_key(a: &Agent) -> String {
+    hash(&format!("{}:{}:{}", a.identity, a.last_human_at.unwrap_or_default(), hash(&a.prompt)))
+}
+
+// A handle can outlive a session. Matching a name, timestamp or even the same
+// session file is insufficient once another user turn has reached the terminal.
+pub(super) fn origin<'a>(run: &Value, snap: &'a Snapshot) -> Res<&'a Agent> {
+    let meta = &run["automatic"];
+    let h = text(meta, "originHandle");
+    let mut matching = snap.agents.iter().filter(|a| a.handle.as_deref() == Some(h));
+    let stale = "stale workflow proposal: the original conversation, turn or model changed";
+    let a = matching.next().ok_or(stale)?;
+    if h.is_empty()
+        || matching.next().is_some()
+        || !available(a)
+        || a.prompt.trim().is_empty()
+        || !matches!(a.state.as_str(), "idle" | "done")
+        || a.last_error.is_some()
+        || a.identity.trim().is_empty()
+        || hash(&a.identity) != text(meta, "originSession")
+        || a.last_human_at.is_none()
+        || a.last_human_at != meta["originTurnAt"].as_i64()
+        || a.agent_type != text(meta, "originHarness")
+        || a.model.as_deref() != meta["originModel"].as_str()
+        || turn_key(a) != text(meta, "key")
+        || !proposal::same_folder(&a.worktree_path, std::path::Path::new(text(run, "cwd")))
+        || snap.agents.iter().any(|b| !std::ptr::eq(a, b) && (b.name == h || b.identity == a.identity))
+    {
+        return Err(stale.into());
+    }
+    Ok(a)
+}
+
+pub(super) fn chat(id: &str, snap: &Snapshot) -> Res<Value> {
+    let run = db()?.get(id)?;
+    let a = origin(&run, snap)?;
+    let allowed = a.queued.is_none()
+        && a.draft.is_none()
+        && a.ask.is_none()
+        && !crate::network::agent_held(a)
+        && !crate::server::BTW_OPEN.plock().get(text(&run["automatic"], "originHandle")).is_some_and(|b| b["open"] == true);
+    Ok(json!({"run":run,"directAllowed":allowed,"identity":a.identity}))
+}
+
 fn submit(a: &Agent, signal: Signal, plan: &Value, snap: &Snapshot) -> Res<Value> {
     let cfg = config::suggestion()?;
     if !eligible(&cfg, signal)? {
         return Ok(json!({"kind":"direct","reason":"preference"}));
     }
     let h = a.handle.as_deref().ok_or("missing session handle")?;
-    let key = hash(&format!("{}:{}:{}", a.identity, a.last_human_at.unwrap_or_default(), hash(&a.prompt)));
+    let key = turn_key(a);
     let store = db()?;
     if let Some(id) = store.suggestion_id(&key)? {
         return Ok(json!({"kind":"duplicate","id":id}));
@@ -382,7 +426,8 @@ fn submit(a: &Agent, signal: Signal, plan: &Value, snap: &Snapshot) -> Res<Value
     let preview = proposal::compile_plan(&plan, &root, snap, &settings)?;
     super::compile::preflight(&preview)?;
     let automatic = json!({"key":key,"bucket":signal.bucket,"learn":cfg.learn_from_history,"originHandle":h,"originName":a.name,
-        "originHarness":a.agent_type,"originSession":hash(&a.identity),"originTurnAt":a.last_human_at,"strategy":cfg.strategy,
+        "originHarness":a.agent_type,"originSession":hash(&a.identity),"originTurnAt":a.last_human_at,"originModel":a.model,
+        "proposedDigest":preview["digest"],"strategy":cfg.strategy,
         "reasons":advice["reasons"],"metrics":advice["metrics"]});
     let mut run = planning::pending(&root, &plan)?;
     run["automatic"] = automatic;
@@ -397,6 +442,9 @@ fn submit(a: &Agent, signal: Signal, plan: &Value, snap: &Snapshot) -> Res<Value
 pub(super) fn bind(run: &mut Value, original: &Value, edited: &Value) -> Res<()> {
     if run["cwd"] != original["cwd"] {
         return Err("keep automatic suggestions in the originating workspace".into());
+    }
+    if original["proposal"]["plan"] == *edited && original["automatic"].get("proposedDigest").is_some_and(|d| d != &run["digest"]) {
+        return Err("revision conflict: the proposed recipients changed; review and edit the assignments".into());
     }
     let cfg = config::suggestion()?;
     if cfg.mode == "off" {

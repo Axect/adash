@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Compare, approve or edit suggested plans directly in the originating chat. **Just proceed** closes the suggestion and asks the original agent to continue once.
+
 - The agent you're talking to can propose a workflow during an ordinary request. Control suggestions and local feedback under **Automatic suggestions**. No work starts on a proposal without approval.
 - Open the assigned session directly from a workflow and return to the same step after resolving a question.
 

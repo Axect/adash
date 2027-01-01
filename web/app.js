@@ -800,6 +800,7 @@
       pending.dataset.run = signal.next;
     }
     if (!savedAt && flowVisit) checkFlowVisit(signal);
+    if (!savedAt && ov.open) chatPlans.sync(signal?.chats);
     if (!savedAt && signal && signal.version !== ops.version) {
       ops.version = signal.version;
       ops.flowsAt = 0;
@@ -4045,9 +4046,11 @@
     $("#overlay").hidden = false;
     document.body.classList.add("ov-open");
     render();
+    chatPlans.sync(state?.workflows?.chats);
     if (name) pollTranscript(true);
   }
   function closeChat() {
+    chatPlans.clear();
     const visit = flowVisit;
     clearFlowVisit();
     saveChat(); ov.open = false; $("#overlay").hidden = true; sync?.watch(null);
@@ -5214,14 +5217,14 @@ html = `<dl class="kv"><dt>제목</dt><dd>${esc(a.title || "-")}</dd>
         }
       } else if (m.kind === "btw" || m.btw) { const open = !!agentBy(ov.name)?.btw?.open; blocks.push([`${m.id}:${m.status || ""}:${open}`, btwBubble(m, msgs, open)]); }
       else if (m.role === "user") {
-        const pos = m.text?.search(/ \\[adash-plan:t_[a-f0-9]{8}t_[a-f0-9]{8}\\] Only for this request:/) ?? -1;
+        const pos = m.text?.search(/ \[adash-plan:t_[a-f0-9]{8}t_[a-f0-9]{8}\] Only for this request:/) ?? -1;
         if (pos > 0 && m.text.endsWith("[/adash-plan]")) {
           blocks.push([m.id, userBubble({ ...m, text:m.text.slice(0,pos) })]);
-          blocks.push([`${m.id}:protocol`, `<details class="m system"><summary>${esc(L2("이 요청에 적용한 자동 제안 규약", "Suggestion instruction for this turn"))}</summary><pre data-no-i18n>${esc(m.text.slice(pos+1))}</pre></details>`]);
+          blocks.push([`${m.id}:protocol`, `<details class="m system plan-source"><summary>${esc(L2("이 요청에 적용한 자동 제안 규약", "Suggestion instruction for this turn"))}</summary><pre data-no-i18n>${esc(m.text.slice(pos+1))}</pre></details>`]);
         } else blocks.push([m.id, userBubble(m)]);
       }
       // keyed by length and status too: a message re-sent longer (agy writes a step in place) is drawn again
-      else if (m.role === "assistant") blocks.push([`${m.id}:${(m.text || "").length}:${m.status || ""}`, `<div class="m assistant md${m.status === "streaming" ? " streaming" : ""}" title="${esc(tsTitle(m.ts))}">${msgCopyBtn(m.text)}${md(m.text, ov.name, m.id ?? m.ts)}${m.status === "streaming" ? `<div class="muted small writing">${esc(L2("작성 중…", "writing…"))}</div>` : ""}</div>`]);
+      else if (m.role === "assistant") blocks.push(chatPlans.raw(m) || [`${m.id}:${(m.text || "").length}:${m.status || ""}`, `<div class="m assistant md${m.status === "streaming" ? " streaming" : ""}" title="${esc(tsTitle(m.ts))}">${msgCopyBtn(m.text)}${md(m.text, ov.name, m.id ?? m.ts)}${m.status === "streaming" ? `<div class="muted small writing">${esc(L2("작성 중…", "writing…"))}</div>` : ""}</div>`]);
       else if (m.role === "error") blocks.push([m.id, errorBubble(m)]);
       else if (m.role === "shell") blocks.push([m.id, shellBubble(m)]);
       else if (m.role === "media") blocks.push([m.id, mediaRow(m)]);
@@ -5230,6 +5233,9 @@ html = `<dl class="kv"><dt>제목</dt><dd>${esc(a.title || "-")}</dd>
       else if (/^\s*<system-reminder\b/.test(m.text || "")) blocks.push([`${m.id}:${ov.openGroups.has(m.id)}`, reminderRow(m)]);
       else blocks.push([m.id, `<div class="m system${tx?.source === "terminal" ? " term" : ""}" title="${esc(tsTitle(m.ts))}">${esc(m.text)}</div>`]);
     }
+    const planBlock = chatPlans.block();
+    const beforeCard = planBlock && log.querySelector("[data-plan-card]");
+    if (planBlock) blocks.push(planBlock);
     outbox().filter((x) => x.name === ov.name).forEach((x) => blocks.push([`o:${x.id}:${x.fail || ""}`, outboxHtml(x)]));
     (ov.cmdRuns || []).filter((c) => c.at > Date.now() - 10 * 60_000).forEach((c, i) => blocks.push([`c:${i}:${c.at}`, `<div class="m system cmd-run"><code>${esc(c.cmd)}</code> ${esc(L2("실행", "ran"))}${c.out.length ? ` · ${esc(c.out.join(" · "))}` : ""}</div>`]));
     ov.pending.forEach((p, i) => blocks.push([`p:${i}:${p.stale ? 1 : 0}`, `<div class="m user pending md${p.stale ? " stale" : ""}">${p.text.trim() ? md(p.text, ov.name) : ""}${thumbs(p.urls.map((u, k) => [u, p.images[k]]))}${fileChips(p.files || [], p.sizes, false)}${p.stale ? `<div class="pend-st">${L2("전달 안 됨 · 30초 동안 세션 기록에 없음", "Not delivered · not in the session record after 30 s")} <button type="button" data-act="pending-resend" data-i="${i}">${L2("다시 보내기", "Send again")}</button> <button type="button" data-act="pending-drop" data-i="${i}">${L2("지우기", "Dismiss")}</button></div>` : ""}</div>`]));
@@ -5262,8 +5268,13 @@ html = `<dl class="kv"><dt>제목</dt><dd>${esc(a.title || "-")}</dd>
     if (cmdCache.has(ov.name)) highlightSkills(log, ov.name);
     else { const n = ov.name; loadCommands(n).then(() => { if (ov.name === n) highlightSkills($("#chat-log"), n); }); }
     enhanceRich(log);
-    if (initial || !hadContent || nearBottom) { log.scrollTop = log.scrollHeight; $("#new-pill").hidden = true; }
-    else $("#new-pill").hidden = false;
+    if (initial || !hadContent || nearBottom) {
+      const shown = planBlock && log.querySelector("[data-plan-card]");
+      if (shown && !beforeCard && shown.offsetHeight > log.clientHeight) {
+        log.scrollTop += shown.getBoundingClientRect().top - log.getBoundingClientRect().top - 10;
+      } else log.scrollTop = log.scrollHeight;
+      $("#new-pill").hidden = true;
+    } else $("#new-pill").hidden = false;
   }
 
   function renderWorkLine() {
@@ -5696,6 +5707,7 @@ html = `<dl class="kv"><dt>제목</dt><dd>${esc(a.title || "-")}</dd>
       $("#send-result").textContent = "";
       renderHeld();
       if (flowVisit?.name === name) { flowVisit.sent = true; renderChat(); return; }
+      if (r.suggestionArmed) { renderChat(); return; }
       if (isMobile()) { mtab = "mine"; localStorage.setItem("adash.mtab", mtab); }
       closeChat();
       if (isMobile()) window.scrollTo(0, 0);
@@ -7089,13 +7101,35 @@ html = `<dl class="kv"><dt>제목</dt><dd>${esc(a.title || "-")}</dd>
     planningDraft = { name: ov.name, handle: agent.handle, text };
     quick.open({ agent, request: text, mode: "describe" });
   });
+  const chatPlans = window.adashChatPlans({
+    api, esc, L2, toast, refresh,
+    current: () => {
+      const a = ov.open && agentBy(ov.name);
+      return !FIXTURE && canPlan(a) ? a : null;
+    },
+    repaint: () => renderChat(),
+    draft: () => !!($("#composer-text").value.trim() || ov.atts.length || ov.held),
+    edit: (proposal, alternative) => quick.open({ mode:"direct", proposal, alternative }),
+    view: id => workflows.open(id),
+  });
+  $("#chat-log").addEventListener("click", e => {
+    const button = e.target.closest(".chat-plan button[data-plan-act]");
+    if (button) chatPlans.act(button);
+  });
   const reviewers = window.adashProfiles({
     api, esc, L2, toast, FIXTURE,
     openRun: id => workflows.open(id),
     project: () => (ov.open && agentBy(ov.name)?.project) || "",
   });
   opsHooks.openRun = id => workflows.open(id);
-  $("#flow-attention").addEventListener("click", e => workflows.open(e.currentTarget.dataset.run));
+  $("#flow-attention").addEventListener("click", e => {
+    const id = e.currentTarget.dataset.run;
+    const hint = state?.workflows?.chats?.find(c => c.id === id);
+    const a = hint && liveWorkers().find(x => x.handle === hint.handle && x.lastHumanAt === hint.turnAt);
+    if (!a || agentBy(a.name) !== a) return workflows.open(id);
+    openChat(a.name);
+    $("#chat-log").scrollTop = $("#chat-log").scrollHeight;
+  });
   for (const [id, open] of [["profile-settings", reviewers.settings], ["native-review", reviewers.review], ["workflows", () => workflows.open()]]) {
     $(`#${id}`).addEventListener("click", () => { $("#more-pop").hidden = true; open(); });
   }
