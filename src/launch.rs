@@ -280,7 +280,8 @@ pub fn model_args(agent: &str, model: Option<&str>, effort: Option<&str>) -> Res
         // omp: effort is a model suffix (`--effort` errors for omp)
         ("omp", Some(m), Some(e)) => a.extend(["--model".into(), format!("{}:{e}", m.split(':').next().unwrap_or(m))]),
         ("omp", None, Some(_)) => return Err((400, "omp effort needs a model (it is a model suffix)".into())),
-        ("codex" | "claude", Some(m), Some(e)) => a.extend(["--model".into(), m.to_string(), "--effort".into(), e.to_string()]),
+        ("codex", Some(m), Some(e)) => a.extend(["--model".into(), m.to_string(), "-c".into(), format!("model_reasoning_effort={}", json!(e))]),
+        ("claude", Some(m), Some(e)) => a.extend(["--model".into(), m.to_string(), "--effort".into(), e.to_string()]),
         // Antigravity names the level in the model id (`gemini-4-argon-medium`)
         ("antigravity", Some(m), Some(e)) => a.extend(["--model".into(), format!("{m}-{e}")]),
         (_, None, Some(_)) => return Err((400, "--effort requires a model".into())),
@@ -346,6 +347,13 @@ fn agent_command(agent: &str, model: Option<&str>, effort: Option<&str>, prompt:
     agent_ok(agent)?;
     let bin = if agent == "antigravity" { "agy" } else { agent };
     let mut parts = vec![bin.to_string()];
+    // A shared Codex daemon owns multiple rollouts. It cannot prove which
+    // transcript belongs to this pane. Older CLIs run locally by default.
+    if agent == "codex"
+        && find_bin(bin).is_some_and(|path| crate::platform::timeout(3).arg(path).args(["--no-daemon", "--version"]).output().is_ok_and(|o| o.status.success()))
+    {
+        parts.push("--no-daemon".into());
+    }
     parts.extend(model_args(agent, model, effort)?.iter().map(|a| crate::lifecycle::sq(a)));
     if let Some(p) = prompt.filter(|p| !p.trim().is_empty()) {
         // agy reads a first prompt only from `-i` (a bare argument is refused)
@@ -959,7 +967,7 @@ mod tests {
     fn effort_args_follow_agent_mode() {
         assert_eq!(model_args("omp", Some("anthropic/claude-opus-5-5"), Some("low")).unwrap(), vec!["--model", "anthropic/claude-opus-5-5:low"]);
         assert_eq!(model_args("omp", Some("anthropic/claude-opus-5-5:high"), Some("low")).unwrap(), vec!["--model", "anthropic/claude-opus-5-5:low"]);
-        assert_eq!(model_args("codex", Some("gpt-6-sol"), Some("high")).unwrap(), vec!["--model", "gpt-6-sol", "--effort", "high"]);
+        assert_eq!(model_args("codex", Some("gpt-6-sol"), Some("high")).unwrap(), vec!["--model", "gpt-6-sol", "-c", r#"model_reasoning_effort="high""#]);
         assert!(model_args("omp", None, Some("low")).is_err());
         assert_eq!(model_args("claude", Some("opus"), Some("low")).unwrap(), vec!["--model", "opus", "--effort", "low"]);
         assert_eq!(model_args("antigravity", Some("gemini-4-argon"), Some("high")).unwrap(), vec!["--model", "gemini-4-argon-high"]);

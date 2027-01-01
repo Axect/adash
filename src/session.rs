@@ -245,6 +245,7 @@ fn user_text(v: &Value, kind: &str) -> String {
         }
     }
     let c = match kind {
+        "codex" if v["payload"]["type"] == "item_completed" => &v["payload"]["item"]["content"],
         "codex" => return v["payload"]["message"].as_str().unwrap_or("").to_string(),
         _ => &v["message"]["content"],
     };
@@ -272,6 +273,7 @@ pub(crate) fn feed_turn(kind: &str, line: &str, t: &mut TurnInfo) {
                 || line.contains("task_complete")
                 || line.contains("turn_aborted")
                 || line.contains("\"user_message\"")
+                || line.contains("\"UserMessage\"")
                 || line.contains("\"type\":\"error\"")
                 || line.contains("\"agent_message\"")
                 || line.contains("\"function_call\"")
@@ -288,7 +290,12 @@ pub(crate) fn feed_turn(kind: &str, line: &str, t: &mut TurnInfo) {
     let is_user = match kind {
         "omp" => crate::transcript::omp_user(&v).is_some(),
         "claude" => v["type"] == "user" && v["isMeta"] != true && !tool_result,
-        "codex" => v["payload"]["type"] == "user_message",
+        // New rollouts also contain injected context as role=user. Only the UI
+        // event identifies the human's message, never a generic response_item.
+        "codex" => {
+            v["type"] == "event_msg"
+                && (v["payload"]["type"] == "user_message" || (v["payload"]["type"] == "item_completed" && v["payload"]["item"]["type"] == "UserMessage"))
+        }
         _ => false,
     };
     // review-script pointer lines come from another agent: not the human's last word
@@ -331,6 +338,7 @@ pub(crate) fn feed_turn(kind: &str, line: &str, t: &mut TurnInfo) {
         }
         "codex" => match v["payload"]["type"].as_str() {
             Some("agent_message") => (v["payload"]["message"].as_str().unwrap_or("").to_string(), None),
+            Some("task_complete") => (v["payload"]["last_agent_message"].as_str().unwrap_or("").to_string(), None),
             Some("function_call" | "custom_tool_call") => (String::new(), v["payload"]["name"].as_str()),
             _ => (String::new(), None),
         },
@@ -561,16 +569,20 @@ impl SessionCache {
             fc.offset = crate::agy::resume_after(fc.offset as i64, &steps).max(0) as u64;
             // an answer is a finished model step with text: agy also finishes a model step before
             // every tool call, and those carry only thinking (seen in real conversations)
-            for s in steps
-                .iter()
-                .filter(|s| s.kind == crate::agy::MODEL && s.status == crate::agy::FINISHED && s.text.as_deref().is_some_and(|t| !t.trim().is_empty()))
-            {
-                fc.turn.last_answer = Some(fc.turn.last_answer.map_or(s.ts, |h| h.max(s.ts)));
-            }
             if let Some(p) = crate::agy::phase(&steps) {
                 // keep the phase start while it doesn't change
                 if fc.turn.phase.is_none_or(|(o, _)| o != p.0) {
                     fc.turn.phase = Some(p);
+                }
+            }
+            if let Some(answer) = steps
+                .into_iter()
+                .rev()
+                .find(|s| s.kind == crate::agy::MODEL && s.status == crate::agy::FINISHED && s.text.as_deref().is_some_and(|t| !t.trim().is_empty()))
+            {
+                if fc.turn.last_answer.is_none_or(|at| answer.ts >= at) {
+                    fc.turn.last_answer = Some(answer.ts);
+                    fc.turn.last_text = answer.text;
                 }
             }
         }
@@ -984,16 +996,43 @@ mod tests {
         let t = cache.update_agy(&db).3;
         assert_eq!(t.phase.map(|p| p.0), Some(true), "model step running: working");
         assert!(t.last_answer.is_none());
+        assert!(t.last_text.is_none());
         let t = cache.update_agy(&db).3;
         assert_eq!(t.phase.map(|p| p.0), Some(true), "nothing changed yet");
         c.execute("UPDATE steps SET status = 3 WHERE idx = 2", []).unwrap();
         let t = cache.update_agy(&db).3;
         assert_eq!(t.phase.map(|p| p.0), Some(false), "the same row finished: done");
         assert!(t.last_answer.is_some());
+        assert_eq!(t.last_text.as_deref(), Some("ok"));
         // a new turn after it is read normally
         c.execute_batch("INSERT INTO steps VALUES (3, 14, 3, NULL, NULL), (4, 15, 1, NULL, NULL);").unwrap();
         assert_eq!(cache.update_agy(&db).3.phase.map(|p| p.0), Some(true));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn codex_completed_items_keep_the_human_turn_separate_from_context() {
+        use super::{feed_turn, TurnInfo};
+        let mut t = TurnInfo::default();
+        feed_turn(
+            "codex",
+            r#"{"type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"project rules"}]}}"#,
+            &mut t,
+        );
+        assert!(t.last_human.is_none());
+        feed_turn(
+            "codex",
+            r#"{"timestamp":"2026-10-29T00:00:01Z","type":"event_msg","payload":{"type":"item_completed","item":{"type":"UserMessage","content":[{"type":"text","text":"compare both"}]}}}"#,
+            &mut t,
+        );
+        feed_turn(
+            "codex",
+            r#"{"timestamp":"2026-10-29T00:00:02Z","type":"event_msg","payload":{"type":"task_complete","last_agent_message":"{\"adashProposal\":\"abc\"}"}}"#,
+            &mut t,
+        );
+        assert_eq!(t.prompt.as_deref(), Some("compare both"));
+        assert_eq!(t.last_text.as_deref(), Some(r#"{"adashProposal":"abc"}"#));
+        assert_eq!((t.last_human, t.last_answer), (Some(1793232001000), Some(1793232002000)));
     }
 
     use super::titles_equal;

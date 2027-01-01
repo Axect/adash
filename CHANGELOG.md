@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Start new Codex sessions without a shared background server where supported, honor the selected effort, and submit short chat messages without leaving them in the input box. Existing terminals are not restarted.
+- Recognize completed replies from Antigravity and the newer Codex conversation format when matching suggestions to the original request.
+- Show a proposal title or Codex result preview on the board and in notifications instead of raw JSON. The full response is still available in the chat.
+
 - Compare, approve or edit suggested plans directly in the originating chat. **Just proceed** closes the suggestion and asks the original agent to continue once.
 
 - The agent you're talking to can propose a workflow during an ordinary request. Control suggestions and local feedback under **Automatic suggestions**. No work starts on a proposal without approval.

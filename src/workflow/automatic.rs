@@ -263,6 +263,41 @@ fn reply(t: &Ticket, a: &Agent) -> Option<Value> {
     Some(v["plan"].take())
 }
 
+// Keep the full envelope in the transcript. A board preview, notification or
+// linked task comment needs the title, not a ticket and the workers' prompts.
+// This is presentation only: it neither validates nor registers a suggestion.
+pub(crate) fn summarize_replies(snap: &mut Snapshot) {
+    for a in &mut snap.agents {
+        let raw = a.last_message.trim();
+        if !raw.starts_with('{') || !(raw.contains("\"adashProposal\"") || raw.contains("\"adashJob\"")) {
+            continue;
+        }
+        let Ok(v) = serde_json::from_str::<Value>(raw) else { continue };
+        if let Some(job) = v["adashJob"].as_str() {
+            if a.agent_type != "codex" || job.is_empty() || crate::runtime::job_marker(&a.prompt) != format!("[adash job {job}]") {
+                continue;
+            }
+            let Some(result) = v["result"].as_object() else { continue };
+            let summary = ["summary", "answer", "verdict"]
+                .iter()
+                .filter_map(|k| result.get(*k).and_then(Value::as_str))
+                .find(|s| !s.trim().is_empty())
+                .or_else(|| if result.len() == 1 { result.values().next()?.as_str() } else { None });
+            a.last_message = crate::util::first_line(summary.unwrap_or("Workflow result"), 160);
+            continue;
+        }
+        let token = text(&v, "adashProposal");
+        let name = text(&v["plan"], "name").trim();
+        if token.len() == 20
+            && token.as_bytes().chunks_exact(10).all(|s| s.starts_with(b"t_") && s[2..].iter().all(u8::is_ascii_hexdigit))
+            && v["plan"]["stages"].is_array()
+            && !name.is_empty()
+        {
+            a.last_message = crate::util::first_line(name, 160);
+        }
+    }
+}
+
 // Only revisit handles explicitly armed by an eligible send. No transcript scans.
 pub(crate) fn receive(snap: &Snapshot) {
     let mut pending = PENDING.plock();

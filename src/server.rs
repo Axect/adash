@@ -683,7 +683,7 @@ pub fn op_send_files(snap: &Snapshot, key: &str, text: &str, images: &[String], 
     let mode = match (multi, a.agent_type.as_str()) {
         // Codex coalesces a burst of literal keys with Enter into a multiline draft.
         // Bracketed paste delimits the input before the single submit keystroke.
-        (false, "codex") if text.len() > 80 => "paste",
+        (false, "codex") if !text.starts_with('/') => "paste",
         (false, _) => "line",
         (true, "omp") => "paste",
         (true, _) => "file",
@@ -781,7 +781,7 @@ pub fn op_send_files(snap: &Snapshot, key: &str, text: &str, images: &[String], 
             let p = dir.join(format!("{safe}-{}.md", chrono::Local::now().format("%Y%m%d-%H%M%S")));
             crate::util::atomic_write(&p, text.as_bytes())?;
             typed = format!("[adash] 사용자 메시지(여러 줄): {} 를 읽고 그 지시를 따르세요.", p.display());
-            let r = term::send_line(&h, &typed)?;
+            let r = if a.agent_type == "codex" { term::send_paste(&h, &typed)? } else { term::send_line(&h, &typed)? };
             file = Some(p.to_string_lossy().into_owned());
             r
         }
@@ -1845,6 +1845,8 @@ fn tick(sh: &Shared, notifier: &mut Notifier) {
     // drafts and login prompts change states (auth) before anyone looks at them
     let mut snap = snap;
     attach_drafts(sh, &mut snap);
+    crate::workflow::automatic::receive(&snap);
+    crate::workflow::automatic::summarize_replies(&mut snap);
     notifier.observe(&snap);
     // agents attached to ClickUp tasks on this host move their tasks through the stages
     crate::tasks::clickup::tick(&snap);
@@ -1882,7 +1884,6 @@ fn tick(sh: &Shared, notifier: &mut Notifier) {
         let cutoff = now_ms() - 3_600_000;
         ANSWER_JOBS.plock().retain(|_, v| matches!(v["state"].as_str(), Some("queued" | "running")) || v["startedAt"].as_i64().unwrap_or(0) > cutoff);
     }
-    crate::workflow::automatic::receive(&snap);
     crate::workflow::schedule(&snap);
     *sh.snap.plock() = snap;
     nudge_pages();
@@ -2600,6 +2601,7 @@ fn refresh(sh: &Shared) {
         // drafts and screen prompts (auth, trust) are part of every snapshot, also one taken
         // between ticks
         attach_drafts(sh, &mut s);
+        crate::workflow::automatic::summarize_replies(&mut s);
         *sh.snap.plock() = s;
         nudge_pages();
     }
@@ -2638,7 +2640,8 @@ pub fn serve(port: u16) -> Res<()> {
         }
     };
     let mut coll = Collector::new();
-    let first = coll.collect(&Meta::load()).unwrap_or_default();
+    let mut first = coll.collect(&Meta::load()).unwrap_or_default();
+    crate::workflow::automatic::summarize_replies(&mut first);
     // tailnet identity: MagicDNS host for the CSRF origin, owner login(s) allowed through serve
     // (meta.yaml `mobile.allowedLogins` overrides)
     let ts = {

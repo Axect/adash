@@ -68,6 +68,12 @@ fn only_the_exact_final_answer_of_the_armed_turn_is_a_plan() {
         let envelope = json!({"adashProposal":ticket.token,"plan":plan});
         a.last_message = envelope.to_string();
         assert_eq!(reply(&ticket, &a), Some(plan));
+        let mut board = Snapshot { agents: vec![a.clone()], ..Default::default() };
+        summarize_replies(&mut board);
+        assert_eq!(board.agents[0].last_message, "Compare");
+        board.agents[0].last_message = r#"{"adashProposal":"example","plan":{"name":"Not a ticket","stages":[]}}"#.into();
+        summarize_replies(&mut board);
+        assert!(board.agents[0].last_message.starts_with('{'));
         for (k, v) in [("adashProposal", json!("not-this-ticket")), ("plan", Value::Null)] {
             let mut bad = envelope.clone();
             bad[k] = v;
@@ -91,6 +97,19 @@ fn only_the_exact_final_answer_of_the_armed_turn_is_a_plan() {
         a.identity = "different".into();
         assert!(reply(&ticket, &a).is_none());
     }
+}
+
+#[test]
+fn codex_job_preview_requires_a_matching_request() {
+    let mut a = agent("codex");
+    a.prompt = "[adash job other] Read brief".into();
+    a.last_message = r#"{"adashJob":"w1-0-1-1","result":{"title":"Night sky"}}"#.into();
+    let mut snap = Snapshot { agents: vec![a], ..Default::default() };
+    summarize_replies(&mut snap);
+    assert!(snap.agents[0].last_message.starts_with('{'));
+    snap.agents[0].prompt = "[adash job w1-0-1-1] Read brief".into();
+    summarize_replies(&mut snap);
+    assert_eq!(snap.agents[0].last_message, "Night sky");
 }
 
 #[test]

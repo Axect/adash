@@ -286,7 +286,8 @@ impl Harness for Codex {
     fn detect(&self, args: &[String]) -> bool {
         let a1 = args.get(1).map(String::as_str).unwrap_or("");
         match args.first().map(|a| base(a)).as_deref() {
-            Some("codex") => true,
+            // The shared server may outlive its first pane and hold other sessions.
+            Some("codex") => a1 != "app-server",
             Some("node" | "bun") => matches!(base(a1).as_str(), "codex" | "codex.js"),
             _ => false,
         }
@@ -335,7 +336,8 @@ impl Harness for Codex {
     fn resume_command(&self, file: &Path, args: &[String]) -> Option<String> {
         let s = stem(file);
         let id = if s.len() >= 36 { s[s.len() - 36..].to_string() } else { s };
-        Some(format!("codex{} resume {}", kept_flags(args), shell_quote(&id)))
+        let local = if args.iter().any(|a| a == "--no-daemon") { " --no-daemon" } else { "" };
+        Some(format!("codex{local}{} resume {}", kept_flags(args), shell_quote(&id)))
     }
     fn exit_keys(&self) -> Vec<(&'static str, bool)> {
         vec![("/quit", true)]
@@ -468,6 +470,7 @@ mod tests {
         assert!(detect(&a(&["omp", "__omp_worker"])).is_none());
         assert_eq!(detect(&a(&["node", "/opt/lib/claude/cli.js"])).map(|h| h.kind()), Some("claude"));
         assert_eq!(detect(&a(&["codex", "resume", "x"])).map(|h| h.kind()), Some("codex"));
+        assert!(detect(&a(&["codex", "app-server", "--listen", "unix://", "--managed-daemon"])).is_none());
         assert_eq!(detect(&a(&["agy"])).map(|h| h.kind()), Some("antigravity"));
         assert!(detect(&a(&["bash"])).is_none());
     }
@@ -547,6 +550,7 @@ mod tests {
         }
         assert_eq!((acc.cache_read, acc.window), (60, Some(258400)));
         assert_eq!(h.mention("web/app.js"), "web/app.js");
+        assert_eq!(h.resume_command(Path::new("/c/id.jsonl"), &["codex".into(), "--no-daemon".into()]).unwrap(), "codex --no-daemon resume 'id'");
         assert!(h
             .resume_command(Path::new("/c/rollout-2026-10-01T00-00-00-01a18e7b-14de-72af-bfcf-dfd164b211eb.jsonl"), &[])
             .unwrap()
