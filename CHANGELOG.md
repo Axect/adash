@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Reopen a workflow conversation after its terminal restarts. If a step failed before dispatch, confirm **Retry in resumed session** to reconnect that step and its unstarted dependents to the same verified conversation. A matching name alone is not enough.
+
 - Workflow steps show the agent name, harness, model and reasoning effort. Handles remain in the details. Completed steps use recorded settings rather than the current model of a reused terminal.
 
 - Fix a CLI crash when a long workflow result or other dashboard response splits a multibyte character across HTTP chunks.

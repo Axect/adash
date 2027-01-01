@@ -10,13 +10,13 @@ window.adashWorker = (s, live, L2) => {
   const seen = o?.axes?.binding === "trusted" && o.handle === s.handle && o.identity && o.identity === s.identity ? o : null;
   const current = ["waiting", "ready", "dispatching", "running", "blocked", "uncertain"].includes(s.status) ? live : null;
   const name = p?.name || current?.name || seen?.name || s.agentName || live?.name || p?.id || s.profile || s.agent || s.id;
-  const harness = current?.agentType || seen?.harness || s.harness || p?.harness;
+  const harness = current?.agentType || seen?.harness || s.harness || p?.harness || live?.agentType;
   const model = current?.model || seen?.model || s.model || p?.model;
   const suffix = harness === "antigravity" ? model?.match(/-(off|minimal|low|medium|high|xhigh|max)$/) : null;
   const level = current?.usage?.thinking || seen?.effort || suffix?.[1] || (model === s.model && s.effort) || p?.effort;
   const unknown = L2("미확인", "unknown");
   const now = !current && live?.agentType === harness && live?.model === model && live?.usage?.thinking;
-  const effort = level || (now ? L2(`미기록 (현재 ${now})`, `not recorded (now ${now})`) : unknown);
+  const effort = level || (now ? (s.attempt ? L2(`미기록 (현재 ${now})`, `not recorded (now ${now})`) : L2(`현재 ${now}`, `now ${now}`)) : unknown);
   const label = harness === "antigravity" ? "Antigravity" : harness === "claude" ? "Claude Code" : harness || unknown;
   const short = suffix && suffix[1] === level ? model.slice(0, -suffix[0].length) : model || unknown;
   return { name, harness: label, model: model || unknown, short, effort, summary: `${label} · ${short} · Effort ${effort}` };
@@ -24,7 +24,16 @@ window.adashWorker = (s, live, L2) => {
 
 window.adashFlows = ({ api, esc, L2, toast, FIXTURE, review, quick, agents: liveAgents, visitSession }) => {
   const enc = encodeURIComponent;
-  const boundSession = s => s?.handle && s.identity && liveAgents().find(a => a.handle === s.handle && a.identity === s.identity);
+  function boundSession(s) {
+    if (!s?.handle || !s.identity) return null;
+    const agents = liveAgents();
+    const matches = agents.filter(a => a.identity === s.identity);
+    if (matches.length !== 1) return null;
+    const a = matches[0];
+    if (a.handle === s.handle) return a;
+    if (s.profile || a.ambiguous || !S.run?.cwd || a.worktreePath !== S.run.cwd || agents.some(x => x.handle === s.handle)) return null;
+    return a;
+  }
   const worker = s => window.adashWorker(s, boundSession(s), L2);
   const whoOf = s => worker(s).name;
   const evidence = window.adashEvidence({ esc, L2, whoOf });
@@ -425,7 +434,20 @@ window.adashFlows = ({ api, esc, L2, toast, FIXTURE, review, quick, agents: live
       acts.push(`<button type="button" class="danger" data-a="act" data-act="reject" data-step="${esc(s.id)}" ${dis}>${esc(L2("거절", "Reject"))}</button>`);
     }
     if (s.status === "blocked" || s.status === "uncertain") return blocker(r,s,dis);
-    if (s.status === "failed") acts.push(`<button type="button" data-a="act" data-act="retry" data-step="${esc(s.id)}" ${dis}>${esc(L2("이 단계 다시 시도", "Retry this step"))}</button>`);
+    if (s.status === "failed") {
+      const session = boundSession(s);
+      const moved = session && session.handle !== s.handle;
+      const missing = s.type === "agent" && s.identity && !s.profile && !session;
+      const changed = moved && (s.attemptNo || s.attempt || s.model && s.model !== session.model || s.harness && s.harness !== session.agentType ||
+        s.effort && s.effort !== session.usage?.thinking);
+      const busy = moved && (!["idle","done"].includes(session.state) || session.draft || session.ask || session.auth || session.queued || session.lastError);
+      const reason = missing ? L2("원래 대화를 먼저 재개하세요.", "Resume the original conversation first.")
+        : changed ? L2("기존 시도 또는 설정 변경이 있어 새 계획이 필요합니다.", "Prior attempt or changed settings. Review a new plan.")
+        : busy ? L2("재개된 세션이 비어 있어야 합니다.", "The resumed session must be idle with an empty composer.") : "";
+      const label = moved ? L2("재개된 세션에서 다시 시도", "Retry in resumed session") : L2("이 단계 다시 시도", "Retry this step");
+      if (reason) acts.push(`<span class="small muted">${esc(reason)}</span>`);
+      acts.push(`<button type="button" data-a="act" data-act="retry" data-step="${esc(s.id)}" ${reason ? "disabled" : dis}>${esc(label)}</button>`);
+    }
     const det = (k, label, body) => `<details data-k="${esc(k)}" ${S.open.has(k) ? "open" : ""}><summary>${esc(label)}</summary><pre data-no-i18n>${esc(body)}</pre></details>`;
     const text = s.prompt ?? s.message;
     if (s.status === "approval") {
@@ -478,7 +500,10 @@ window.adashFlows = ({ api, esc, L2, toast, FIXTURE, review, quick, agents: live
     if (!s?.handle || !s.identity) return "";
     const action = sessionButton(s);
     const w = worker(s);
+    const session = boundSession(s);
+    const moved = session && session.handle !== s.handle;
     return `<div class="fl-session"><b data-no-i18n>${esc(w.name)}</b>${action || `<span class="muted small">${esc(L2("원래 세션에 연결할 수 없습니다", "Original session unavailable"))}</span>`}
+      ${moved ? `<span class="small muted" data-no-i18n>${esc(L2("같은 대화가 새 터미널에서 재개됨", "Same conversation resumed in a new terminal"))} · ${esc(s.handle)} → ${esc(session.handle)}</span>` : ""}
       ${["blocked","uncertain","approval"].includes(s.status) ? `<span class="fl-worker small muted" data-no-i18n>${esc(w.summary)}</span>` : ""}</div>`;
   }
   function visit(stepId) {
@@ -722,12 +747,19 @@ window.adashFlows = ({ api, esc, L2, toast, FIXTURE, review, quick, agents: live
   async function act(action, step) {
     const r = S.run; if (!r || S.busy) return;
     if (["retry", "approve", "reject"].includes(action) && !step) return;
-    if (CONFIRM[action] && !confirm(CONFIRM[action](step))) return;
+    const failed = action === "retry" && steps(r).find(x => x.id === step && x.status === "failed");
+    const session = failed && boundSession(failed);
+    const resumed = session && session.handle !== failed.handle;
+    if (resumed) {
+      if (!confirm(L2(`'${step}'부터 재개된 ${session.name} 세션(${session.handle})에서 다시 시도할까요? 같은 세션에 배정된 미실행 후속 단계도 연결합니다. 완료한 단계는 반복하지 않습니다.`,
+        `Retry '${step}' in the resumed ${session.name} session (${session.handle})? Unstarted dependent tasks assigned to this conversation will follow it. Completed work will not repeat.`))) return;
+    } else if (CONFIRM[action] && !confirm(CONFIRM[action](step))) return;
     if (step && q$(".fl-step")?.dataset.revision !== String(r.revision)) {
       toast(L2("실행 상태가 바뀌었습니다. 새 내용을 확인하세요.", "Run changed. Check the latest details first."), 4000);
       return reload();
     }
     const body = { revision: r.revision };
+    if (resumed) body.resumeHandle = session.handle;
     if (step) body.step = step;
     if (action === "respond") {
       const s = steps(r).find(x => x.id === step);

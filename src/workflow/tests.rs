@@ -169,6 +169,67 @@ fn interrupted_intents_are_not_sent_again_on_recovery() {
 }
 
 #[test]
+fn resumed_retry_preserves_finished_steps_and_only_follows_the_original_conversation() {
+    let a = crate::collect::Agent {
+        name: "Writer".into(),
+        handle: Some("t_new".into()),
+        identity: "session-a".into(),
+        mapping_exact: true,
+        agent_type: "omp".into(),
+        model: Some("model-a".into()),
+        worktree_path: "/work/example".into(),
+        state: "done".into(),
+        ..Default::default()
+    };
+    let snap = Snapshot { agents: vec![a.clone()], ..Default::default() };
+    let run = json!({"revision":7,"status":"failed","cwd":"/work/example","steps":[
+        {"id":"A","type":"agent","status":"succeeded","identity":"session-a","handle":"t_old","result":{"answer":"keep"}},
+        {"id":"B","type":"agent","status":"failed","identity":"session-a","agent":"t_old","handle":"t_old","model":"model-a","needs":["A"]},
+        {"id":"C","type":"agent","status":"skipped","identity":"session-b","handle":"t_other","needs":["B"]},
+        {"id":"D","type":"agent","status":"skipped","identity":"session-a","handle":"t_old","needs":["C"]}
+    ]});
+    let body = json!({"revision":7,"step":"B","resumeHandle":"t_new"});
+    let mut resumed = run.clone();
+    engine::recover_step(&mut resumed, "retry", &body, &snap).unwrap();
+    assert_eq!(resumed["steps"][0], run["steps"][0]);
+    assert_eq!(resumed["steps"][2]["handle"], "t_other");
+    for idx in [1, 3] {
+        let s = &resumed["steps"][idx];
+        assert_eq!(s["handle"], "t_new");
+        assert_eq!(s["agent"], "t_new");
+        assert_eq!(s["previousHandle"], "t_old");
+        assert_eq!(s["identity"], "session-a");
+        assert_eq!(s["status"], "waiting");
+    }
+    assert!(engine::recover_step(&mut resumed, "retry", &body, &snap).is_err());
+    for bad in
+        [json!({"revision":7,"step":"B"}), json!({"revision":6,"step":"B","resumeHandle":"t_new"}), json!({"revision":7,"step":"B","resumeHandle":"t_wrong"})]
+    {
+        assert!(engine::recover_step(&mut run.clone(), "retry", &bad, &snap).is_err());
+    }
+    for field in ["attempt", "attemptNo", "profile"] {
+        let mut sent = run.clone();
+        sent["steps"][1][field] = json!(1);
+        assert!(engine::recover_step(&mut sent, "retry", &body, &snap).is_err());
+    }
+    for change in [
+        (|x: &mut crate::collect::Agent| x.identity = "other".into()) as fn(&mut crate::collect::Agent),
+        |x| x.worktree_path = "/work/other".into(),
+        |x| x.model = Some("different".into()),
+        |x| x.mapping_exact = false,
+        |x| x.state = "working".into(),
+        |x| x.draft = Some(json!({"text":"unsent"})),
+    ] {
+        let mut other = snap.clone();
+        change(&mut other.agents[0]);
+        assert!(engine::recover_step(&mut run.clone(), "retry", &body, &other).is_err());
+    }
+    let mut ambiguous = snap.clone();
+    ambiguous.agents.push(a);
+    assert!(engine::recover_step(&mut run.clone(), "retry", &body, &ambiguous).is_err());
+}
+
+#[test]
 fn manual_retry_and_cancellation_reject_late_results() {
     let mut r = assigned();
     let snap = Snapshot::default();

@@ -3942,7 +3942,7 @@ fn api(sh: &Shared, method: &Method, segs: &[&str], body: &str, query: &str) -> 
             let state = match (method, segs) {
                 // Commits to a conversation or an approved graph must not use a
                 // potentially stale polling snapshot after a terminal restart.
-                (Method::Post, ["api", "flows", _, "direct"] | ["api", "flows", "start"]) => {
+                (Method::Post, ["api", "flows", _, "direct" | "retry"] | ["api", "flows", "start"]) => {
                     let mut fresh = sh.coll.plock().collect(&Meta::load()).map_err(|e| (409, format!("cannot verify live sessions: {e}")))?;
                     attach_drafts(sh, &mut fresh);
                     fresh
@@ -3952,7 +3952,7 @@ fn api(sh: &Shared, method: &Method, segs: &[&str], body: &str, query: &str) -> 
                     Method::Post,
                     ["api", "jobs", ..]
                     | ["api", "flows"]
-                    | ["api", "flows", _, "respond" | "retry"]
+                    | ["api", "flows", _, "respond"]
                     | ["api", "flows", "suggest" | "discuss" | "preview" | "context" | "optimize" | "alternatives" | "propose"],
                 ) => snap(),
                 _ => Snapshot::default(),

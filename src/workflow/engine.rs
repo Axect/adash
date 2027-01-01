@@ -552,6 +552,97 @@ pub(super) fn job(r: &mut Value, attempt: &str, action: &str, j: &Value, snap: &
     Ok(())
 }
 
+fn retry_scope(run: &Value, i: usize) -> HashSet<String> {
+    let mut affected = HashSet::from([text(&steps(run)[i], "id").to_owned()]);
+    loop {
+        let n = affected.len();
+        for d in steps(run) {
+            if d["needs"].as_array().is_some_and(|ns| ns.iter().any(|id| id.as_str().is_some_and(|id| affected.contains(id)))) {
+                affected.insert(text(d, "id").to_owned());
+            }
+        }
+        if n == affected.len() {
+            return affected;
+        }
+    }
+}
+
+// A restarted terminal has a new handle. Only an explicit retry of a step
+// that never dispatched may follow a unique, verified continuation.
+fn retry_resumed(run: &mut Value, i: usize, j: &Value, snap: &Snapshot) -> Res<()> {
+    let s = &steps(run)[i];
+    let old = text(s, "handle");
+    let identity = text(s, "identity");
+    let target = text(j, "resumeHandle");
+    if old.is_empty()
+        || identity.is_empty()
+        || target.is_empty()
+        || s["status"] != "failed"
+        || s["type"] != "agent"
+        || !s["profile"].is_null()
+        || !s["attemptNo"].is_null()
+        || !s["attempt"].is_null()
+        || snap.agents.iter().any(|a| a.handle.as_deref() == Some(old))
+    {
+        return Err("cannot move an existing or previously dispatched assignment".into());
+    }
+    let mut matching = snap.agents.iter().filter(|a| a.identity == identity);
+    let a = matching.next().ok_or("the original session is not running")?;
+    if matching.next().is_some()
+        || a.handle.as_deref() != Some(target)
+        || !a.mapping_exact
+        || a.hidden
+        || a.ambiguous
+        || !super::proposal::same_folder(&a.worktree_path, Path::new(text(run, "cwd")))
+        || snap.agents.iter().any(|other| !std::ptr::eq(a, other) && (other.handle.as_deref() == Some(target) || other.name == target))
+    {
+        return Err("the resumed session or its working folder changed".into());
+    }
+    if !matches!(a.state.as_str(), "done" | "idle")
+        || a.draft.is_some()
+        || a.auth.is_some()
+        || a.ask.is_some()
+        || a.queued.is_some()
+        || a.last_error.is_some()
+        || super::owns(Some(target))
+    {
+        return Err("the resumed session must be idle and have an empty composer".into());
+    }
+    let affected = retry_scope(run, i);
+    let effort = crate::usage::effort(a);
+    let mut rebind = Vec::new();
+    for (idx, d) in steps(run).iter().enumerate() {
+        if !affected.contains(text(d, "id")) || d["handle"] != old || d["identity"] != identity {
+            continue;
+        }
+        if d["type"] != "agent"
+            || !d["profile"].is_null()
+            || !d["attemptNo"].is_null()
+            || !d["attempt"].is_null()
+            || d["harness"].as_str().is_some_and(|h| h != a.agent_type)
+            || d["model"].as_str().is_some_and(|m| Some(m) != a.model.as_deref())
+            || d["effort"].as_str().is_some_and(|e| Some(e) != effort.as_deref())
+        {
+            return Err("assignment changed or already attempted; review a new plan".into());
+        }
+        if d["verify"] == true {
+            let model = a.model.as_deref().unwrap_or_default();
+            let deny = &crate::config::get().review.deny;
+            if model.is_empty() && !deny.is_empty() || crate::profiles::review_exclusion(target, &a.name, model, deny).is_some() {
+                return Err("resumed reviewer is excluded".into());
+            }
+        }
+        rebind.push(idx);
+    }
+    control(run, "retry", j)?;
+    for idx in rebind {
+        let step = &mut run["steps"][idx];
+        step["previousHandle"] = step["handle"].take();
+        super::bind_session(step, a);
+    }
+    Ok(())
+}
+
 // Resume a confirmed block in the same terminal. Retire the old attempt before
 // scheduling the new brief so double clicks and late results cannot advance it twice.
 pub(super) fn recover_step(run: &mut Value, action: &str, j: &Value, snap: &Snapshot) -> Res<()> {
@@ -562,6 +653,12 @@ pub(super) fn recover_step(run: &mut Value, action: &str, j: &Value, snap: &Snap
         return Err("agent already working or awaiting input; not sending a duplicate".into());
     }
     if action == "retry" {
+        if j.get("resumeHandle").is_some() {
+            return retry_resumed(run, i, j, snap);
+        }
+        if s["type"] == "agent" && s["profile"].is_null() && s["identity"].is_string() && a.is_none() {
+            return Err("original terminal unavailable; reopen the workflow to check for a resumed session".into());
+        }
         return control(run, action, j);
     }
     let answer = text(j, "answer").trim();
@@ -625,18 +722,7 @@ pub(super) fn control(run: &mut Value, action: &str, j: &Value) -> Res<()> {
                 {
                     return Err("not retryable or attempt limit reached".into());
                 }
-                let mut affected = HashSet::from([text(s, "id").to_owned()]);
-                loop {
-                    let n = affected.len();
-                    for d in steps(run) {
-                        if d["needs"].as_array().is_some_and(|ns| ns.iter().any(|id| affected.contains(id.as_str().unwrap_or("")))) {
-                            affected.insert(text(d, "id").to_owned());
-                        }
-                    }
-                    if n == affected.len() {
-                        break;
-                    }
-                }
+                let affected = retry_scope(run, i);
                 if steps(run)
                     .iter()
                     .enumerate()
