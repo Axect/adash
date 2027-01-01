@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Reviewer settings and review requests show the default group separately from `review.deny`. The workflow builder offers live agents, keeps dependencies when moving steps and warns before removing prerequisites.
+- Claude Code reviews can resume after a long folder trust prompt, and model aliases match their resolved family. Codex jobs return an explicit result in the conversation without calling the local API. Long single-line Codex prompts use bracketed paste.
+
 - Choose reviewer profiles, group size, models, effort and verdict rules in Reviewer settings. Run a one-off roster or repeat a review on a frozen copy of a file without an external review script.
 - Workflows connects agent tasks, waits and approvals. Runs and their events survive a server restart. Unconfirmed delivery waits for reconciliation rather than automatically sending again.
 - Inspect activity, overlapping edits and dependencies, catch up since your last check, and find commands with `>` in the palette.

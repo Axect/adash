@@ -6971,7 +6971,10 @@ html = `<dl class="kv"><dt>제목</dt><dd>${esc(a.title || "-")}</dd>
       await refresh(); await refreshHistory();
     }, Math.max(1000, +new URLSearchParams(location.search).get("simms") || 5000));
   }
-  const workflows = window.adashFlows({ api, esc, L2, toast, FIXTURE, review: () => reviewers.review() });
+  const workflows = window.adashFlows({
+    api, esc, L2, toast, FIXTURE, review: () => reviewers.review(),
+    agents: () => (state?.agents || []).filter(a => !a.hidden && a.handle && a.stateSource === "transcript"),
+  });
   const reviewers = window.adashProfiles({
     api, esc, L2, toast, FIXTURE,
     openRun: id => workflows.open(id),

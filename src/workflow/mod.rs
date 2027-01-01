@@ -167,10 +167,17 @@ fn apply(id: &str, event: &str, f: impl FnOnce(&mut Value) -> Res<()>) -> Res<Va
     store.get(id)
 }
 
+// The deny list belongs to config.toml, never to the editable group defaults.
+fn profile_view(s: profiles::Settings) -> Value {
+    let mut v = json!(s);
+    v["reviewDeny"] = json!(crate::config::get().review.deny);
+    v
+}
+
 pub fn api(method: &Method, route: &[&str], j: &Value, snap: &Snapshot) -> Res<Value> {
     match (method, route) {
-        (Method::Get, ["profiles"]) => Ok(json!(profiles::load()?)),
-        (Method::Put, ["profiles"]) => Ok(json!(profiles::save(j)?)),
+        (Method::Get, ["profiles"]) => profiles::load().map(profile_view),
+        (Method::Put, ["profiles"]) => profiles::save(j).map(profile_view),
         (Method::Post, ["profiles", "resolve"]) => {
             let settings = profiles::load()?;
             if j.get("profilesRevision").is_some_and(|v| v.as_u64() != Some(settings.revision)) {

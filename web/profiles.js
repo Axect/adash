@@ -151,6 +151,16 @@ window.adashProfiles = function adashProfiles({ api, esc, L2, toast, FIXTURE, op
   // ================= settings =================
   const S = { dlg: null, body: null, base: null, draft: null, tab: "profiles", sel: { profiles: 0, groups: 0 }, projRows: [], conflict: null, error: "", saving: false, refs: null, onSaved: [] };
   const projObj = () => Object.fromEntries(S.projRows.filter(([n]) => n.trim()).map(([n, g]) => [n.trim(), g]));
+  function reviewPolicy(settings) {
+    const deny = (settings.reviewDeny || []).map(s => s.trim()).filter(Boolean);
+    const group = settings.groups.find(g => g.id === settings.defaultGroup);
+    return `<div class="pf-policy small">
+      <span>${esc(L2("기본 그룹", "Default group"))}: <b data-no-i18n>${esc(group?.name || group?.id || L2("없음", "None"))}</b></span>
+      <span>${esc(L2("검토 차단", "Review exclusions"))}: <b data-no-i18n>${esc(deny.join(", ") || L2("없음", "None"))}</b></span>
+      <span class="muted">${esc(deny.length
+        ? L2("기본 그룹과 별개로 config.toml의 review.deny를 적용합니다. 프로필 ID, 이름, 모델명에 해당 문자열이 포함되면 검토에서 제외합니다.", "Independent of the default group. config.toml review.deny matches substrings in profile IDs, names and models.")
+        : L2("기본 그룹에 없는 검토자도 선택할 수 있습니다.", "You can also select reviewers outside the default group."))}</span></div>`;
+  }
   const comparable = (d) => JSON.stringify({ p: d.profiles, g: d.groups, dg: d.defaultGroup, pj: d.projects });
   const sDirty = () => !!S.draft && comparable({ ...S.draft, projects: projObj() }) !== comparable(S.base);
 
@@ -196,6 +206,7 @@ window.adashProfiles = function adashProfiles({ api, esc, L2, toast, FIXTURE, op
         <div class="row"><button type="button" data-act="reload-latest">${esc(L2("최신 설정 불러오기 (내 변경 버림)", "Load latest (drop my changes)"))}</button><button type="button" class="danger" data-act="overwrite">${esc(L2("내 변경으로 덮어쓰기", "Overwrite with mine"))}</button></div></div>` : ""}
       ${S.error ? `<div class="pf-err" role="alert">${esc(S.error)}</div>` : ""}
       <div class="pf-tabs" role="tablist">${tabs.map(([k, t, n]) => `<button type="button" role="tab" aria-selected="${S.tab === k}" class="${S.tab === k ? "on" : ""}" data-tab="${k}">${esc(t)} <span class="muted">${n}</span></button>`).join("")}</div>
+      ${reviewPolicy(d)}
       <div class="pf-main">${S.tab === "profiles" ? profilesTab() : S.tab === "groups" ? groupsTab() : projectsTab()}</div>
       <div class="pf-issues" data-issues></div>
       <div class="pf-foot"><span class="muted small" data-dirty></span><span class="spacer"></span><button type="button" data-act="revert">${esc(L2("되돌리기", "Revert"))}</button><button type="button" class="primary" data-act="save">${esc(S.saving ? L2("저장 중…", "Saving…") : L2("저장", "Save"))}</button></div>`;
@@ -522,6 +533,7 @@ window.adashProfiles = function adashProfiles({ api, esc, L2, toast, FIXTURE, op
     const unusedSaved = s.profiles.filter((p) => !R.rows.some((r) => r.pid === p.id));
     R.body.innerHTML = `<div class="pf-head"><h3>${esc(L2("네이티브 검토 요청", "Request a native review"))}</h3>${FIXTURE ? `<span class="pf-badge">${esc(L2("데모", "demo"))}</span>` : ""}<span class="spacer"></span><button type="button" data-act="edit-profiles">${esc(L2("프로필 편집", "Edit profiles"))}</button>${closeBtn()}</div>
       <div class="pf-sec">
+        ${reviewPolicy(s)}
         <label class="pf-f"><span>${esc(L2("검토할 파일", "File"))}</span><input type="text" data-rf="file" value="${esc(R.form.file)}" placeholder="${esc(L2("예: docs/draft.md", "e.g. docs/draft.md"))}" autocomplete="off" spellcheck="false" required></label>
         <label class="pf-f"><span>${esc(L2("작업 폴더", "Folder"))}</span><input type="text" data-rf="cwd" value="${esc(R.form.cwd)}" placeholder="${esc(L2("상대 경로라면 필수 (예: ~/work)", "Required for relative paths (e.g. ~/work)"))}" autocomplete="off" spellcheck="false"></label>
         <label class="pf-f"><span>${esc(L2("방식", "Mode"))}</span><select data-rf="mode">${MODES.map((m) => `<option value="${m}"${m === R.form.mode ? " selected" : ""}>${esc(modeLabel(m))}</option>`).join("")}</select></label>
@@ -574,6 +586,8 @@ window.adashProfiles = function adashProfiles({ api, esc, L2, toast, FIXTURE, op
     if (R.rows.length > MAX_REVIEWERS) out.push({ field: "count", msg: L2(`검토자는 ${MAX_REVIEWERS}명까지`, `At most ${MAX_REVIEWERS} reviewers`) });
     R.rows.forEach((r, k) => {
       const p = rowProfile(r), who = `${k + 1}. ${pName(p)}`;
+      const denied = R.s.reviewDeny?.find(key => key.trim() && [p.id, p.name, p.model].some(v => v?.toLowerCase().includes(key.trim().toLowerCase())));
+      if (denied) out.push({ k, msg: L2(`${who}: review.deny에서 차단한 문자열 '${denied}'과 일치합니다`, `${who}: matches review.deny entry '${denied}'`) });
       if (seen.has(r.pid)) out.push({ k, msg: L2(`${who}: 같은 프로필이 두 번 있습니다`, `${who}: the same profile is listed twice`) });
       seen.add(r.pid);
       if (r.custom) for (const [f, m] of profileErrors(r.custom)) out.push({ k, f, msg: `${who}: ${m}` });

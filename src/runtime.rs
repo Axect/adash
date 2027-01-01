@@ -208,7 +208,7 @@ fn check_worker(a: &Agent, mark: Option<&WorkerMark>, p: &Profile, cwd: &str) ->
     let want = p.model.trim();
     if !want.is_empty() {
         if let Some(m) = a.model.as_deref() {
-            if crate::analytics::norm_model(m) != crate::analytics::norm_model(want) {
+            if !crate::model_switch::matches_launch(&p.harness, want, m) {
                 return Err(Dispatch::Failed(format!("worker {h} runs model {m}, the profile names {want}")));
             }
         }
@@ -493,6 +493,31 @@ pub fn evidence(snap: &Snapshot, handle: &str, identity: Option<&str>, marker: &
     user_has_marker(view["messages"].as_array().map(Vec::as_slice).unwrap_or(&[]), marker, &inbox_dir())
 }
 
+/// Local-network-free result channel. Require a completed, identified Codex turn,
+/// the exact job prefix on the latest user request and an explicit JSON envelope
+/// in the last assistant reply. Never interpret a tool result, quote or older turn.
+pub(crate) fn codex_result(snap: &Snapshot, handle: &str, identity: &str, attempt: &str) -> Option<Value> {
+    let a = snap.agents.iter().find(|a| a.handle.as_deref() == Some(handle))?;
+    if a.agent_type != "codex" || !a.mapping_exact || a.identity != identity || a.state != "done" || a.last_error.is_some() {
+        return None;
+    }
+    let mut cache = TRANSCRIPTS.plock();
+    let messages = cache.update("codex", a.session_path.as_deref()?);
+    let last = messages.last()?;
+    if last.role != "assistant" || last.text.len() > 66 * 1024 {
+        return None;
+    }
+    let user = messages.iter().rfind(|m| m.role == "user")?;
+    if job_marker(&user.text) != format!("[adash job {attempt}]") {
+        return None;
+    }
+    let mut reply: Value = serde_json::from_str(&last.text).ok()?;
+    if reply["adashJob"] != attempt || !reply["result"].is_object() {
+        return None;
+    }
+    Some(reply["result"].take())
+}
+
 /// Dedicated workers launched for job `marker` (`[adash job <attempt>]`), for recovery after a
 /// restart that lost the launch result: terminals whose worker mark names the job, or whose
 /// trusted session shows it in a user message. More than one hit is for the caller to resolve.
@@ -650,6 +675,15 @@ mod tests {
     }
 
     #[test]
+    fn claude_launch_alias_matches_only_its_resolved_family() {
+        use crate::model_switch::matches_launch;
+        assert!(matches_launch("claude", "haiku", "claude-haiku-5-5"));
+        assert!(!matches_launch("claude", "haiku", "claude-sonnet-5-5"));
+        assert!(!matches_launch("claude", "claude-haiku-5-4", "claude-haiku-5-5"));
+        assert!(!matches_launch("omp", "haiku", "claude-haiku-5-5"));
+    }
+
+    #[test]
     fn worker_reuse_requires_the_exact_profile_folder_model_and_session() {
         let p = profile();
         let a = agent("W", "t_work01");
@@ -724,6 +758,38 @@ mod tests {
         assert!(!user_has_marker(&[ptr(&outside)], m, &inbox));
         assert!(!user_has_marker(&[ptr(&inbox.join("../elsewhere.md"))], m, &inbox));
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn codex_receipt_requires_the_assigned_turn_and_final_json() {
+        use std::io::Write;
+        let dir = scratch("receipt");
+        let path = dir.join("session.jsonl");
+        let mut f = std::fs::File::create(&path).unwrap();
+        let mut a = agent("W", "t_test");
+        a.agent_type = "codex".into();
+        a.session_path = Some(path.clone());
+        let id = a.identity.clone();
+        let mut snap = Snapshot { agents: vec![a], ..Default::default() };
+        let mut append = |role: &str, text: &str| {
+            let item = json!({"type":"response_item","payload":{"type":"message","role":role,"content":[{"type":"output_text","text":text}]}});
+            writeln!(f, "{item}").unwrap();
+        };
+        let reply = r#"{"adashJob":"a-2","result":{"ok":true}}"#;
+        append("user", "[adash job a-2] Read the brief");
+        append("assistant", "Done");
+        assert!(codex_result(&snap, "t_test", &id, "a-2").is_none());
+        append("assistant", reply);
+        assert!(codex_result(&snap, "t_test", &id, "a-1").is_none());
+        assert!(codex_result(&snap, "t_test", "different", "a-2").is_none());
+        snap.agents[0].state = "working".into();
+        assert!(codex_result(&snap, "t_test", &id, "a-2").is_none());
+        snap.agents[0].state = "done".into();
+        assert_eq!(codex_result(&snap, "t_test", &id, "a-2"), Some(json!({"ok":true})));
+        append("user", "new user request");
+        append("assistant", reply);
+        assert!(codex_result(&snap, "t_test", &id, "a-2").is_none());
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

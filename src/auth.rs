@@ -61,7 +61,16 @@ static OPTION: LazyLock<regex::Regex> =
 
 /// A trust screen: {question, options: [{n, label, selected}], yes, no} (yes/no = option index).
 pub fn trust(kind: &str, screen: &[String]) -> Option<Value> {
-    let (_, q) = TRUST.iter().find(|(k, q)| *k == kind && screen.iter().any(|l| l.contains(q)))?;
+    // Claude 2.1.358 shortened the question. Require the companion security line as
+    // well: a bare question in an assistant answer must not trigger folder trust.
+    let q = if kind == "claude"
+        && screen.iter().any(|l| l.trim() == "Trust this folder?")
+        && screen.iter().any(|l| l.trim().starts_with("Files here can run code without asking."))
+    {
+        "Trust this folder?"
+    } else {
+        TRUST.iter().find(|(k, q)| *k == kind && screen.iter().any(|l| l.contains(q)))?.1
+    };
     let opts: Vec<(bool, String)> = screen.iter().filter_map(|l| OPTION.captures(l)).map(|c| (c.get(1).is_some(), c[2].to_string())).collect();
     let yes = opts.iter().position(|(_, l)| l.starts_with(TRUST_YES));
     let no = opts.iter().position(|(_, l)| l.starts_with("No"));
@@ -292,6 +301,10 @@ mod tests {
         ]);
         let v = trust("claude", &cc).unwrap();
         assert_eq!((v["yes"].as_u64(), moves(&v, 1)), (Some(1), Some(("Down", 1))));
+        let mut current = s(&["Trust this folder?", "Files here can run code without asking. Learn more", "❯ No, exit", "  Yes, I trust this folder"]);
+        assert_eq!(moves(&trust("claude", &current).unwrap(), 1), Some(("Down", 1)));
+        current.remove(1);
+        assert!(trust("claude", &current).is_none());
     }
 
     #[test]

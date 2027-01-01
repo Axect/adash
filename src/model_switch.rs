@@ -28,6 +28,19 @@ const CLAUDE_EFFORTS: &[&str] = &["low", "medium", "high", "xhigh", "max"];
 /// Claude Code's model aliases (`claude --help`: "an alias for the latest model").
 const CLAUDE_MODELS: &[(&str, &str)] = &[("opus", "Opus (latest)"), ("sonnet", "Sonnet (latest)"), ("haiku", "Haiku (latest)"), ("fable", "Fable (latest)")];
 
+/// Claude records the resolved model ID for a launch alias (e.g. haiku → claude-haiku-5-5).
+/// Never relax a concrete model version or apply the alias rule to another harness.
+pub(crate) fn matches_launch(kind: &str, requested: &str, observed: &str) -> bool {
+    let actual = crate::analytics::norm_model(observed);
+    crate::analytics::norm_model(requested) == actual
+        || (kind == "claude"
+            && CLAUDE_MODELS.iter().any(|(id, _)| *id == requested)
+            && actual
+                .strip_prefix("claude-")
+                .and_then(|id| id.split_once('-'))
+                .is_some_and(|(family, version)| family == requested && version.starts_with(|c: char| c.is_ascii_digit())))
+}
+
 /// `omp models --json` → models with their thinking levels.
 pub fn parse_omp_models(v: &Value) -> Vec<ModelOpt> {
     let list = if v.is_array() { v } else { &v["models"] };

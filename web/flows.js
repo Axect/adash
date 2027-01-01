@@ -1,9 +1,9 @@
 "use strict";
 // Workflows (adash/v1): a list of runs, one run's dependency timeline with step evidence and actions, and a creator
 // that writes the YAML dialect either by hand or from a visual builder of sequential, parallel and joining steps.
-// Mounted by app.js: window.adashFlows({ api, esc, L2, toast, FIXTURE, review }) → { open(id?) }.
+// Mounted by app.js. agents() returns the dashboard's live, local agents only.
 // All data goes through `api` (the fixture demo answers it), so this module never reads live state on its own.
-window.adashFlows = ({ api, esc, L2, toast, FIXTURE, review }) => {
+window.adashFlows = ({ api, esc, L2, toast, FIXTURE, review, agents: liveAgents }) => {
   const enc = encodeURIComponent;
   const POLL_MS = 3000;
   const STATUS = {
@@ -378,15 +378,20 @@ window.adashFlows = ({ api, esc, L2, toast, FIXTURE, review }) => {
   }
   function saveDraft() { if (S.draft) try { localStorage.setItem(DRAFT_KEY, JSON.stringify(S.draft)); } catch { /* storage full */ } }
   const uniqueId = (d, stem = "step") => { let n = d.steps.length + 1; while (d.steps.some((s) => s.id === `${stem}${n}`)) n++; return `${stem}${n}`; };
-  // Dependencies may point only at earlier steps, so the builder can never form a cycle.
-  function sanitize(d) {
+  // Do not turn a dependency into concurrent work by dropping it on import or reorder.
+  function ordered(list) {
     const seen = new Set();
-    for (const s of d.steps) { s.needs = [...new Set((s.needs || []).filter((n) => seen.has(n)))]; seen.add(s.id); }
+    for (const s of list) {
+      if (seen.has(s.id) || !Array.isArray(s.needs ?? []) || (s.needs || []).some(n => !seen.has(n))) return false;
+      seen.add(s.id);
+    }
+    return true;
   }
   function validate(d) {
     const errs = [], ids = new Set();
     if (!d.name.trim()) errs.push(L2("이름을 쓰세요", "Enter a name"));
     if (!d.steps.length) errs.push(L2("단계가 하나 이상 필요합니다", "Add at least one step"));
+    if (!ordered(d.steps)) errs.push(L2("의존 단계의 순서와 ID를 확인하세요", "Check dependency order and step IDs"));
     const num = (v, lo, hi) => v === "" || (Number.isInteger(+v) && +v >= lo && +v <= hi);
     if (!num(d.maxParallel, 1, 128)) errs.push(L2("동시 실행은 1~128", "Max parallel must be 1–128"));
     if (!num(d.maxAttempts, 1, 32)) errs.push(L2("시도 횟수는 1~32", "Max attempts must be 1–32"));
@@ -462,9 +467,10 @@ window.adashFlows = ({ api, esc, L2, toast, FIXTURE, review }) => {
       return Object.keys(s).some((k) => !["id", "type", "needs", "status"].includes(k) && !ok.includes(k));
     });
     if (bad.length) return setOut(L2(`빌더에 없는 종류나 항목이 있어 YAML로 편집해야 합니다: ${bad.map((s) => s.id).join(", ")}`, `These steps use types or fields the builder lacks; edit them as YAML: ${bad.map((s) => s.id).join(", ")}`), true);
+    if (!ordered(list)) return setOut(L2("참조하는 단계가 먼저 나오도록 YAML 순서를 바꾸세요. 의존관계는 변경하지 않았습니다.", "Put prerequisites first before importing. No dependencies were removed."), true);
     d.name = name; d.maxParallel = pol.max_parallel ?? ""; d.maxAttempts = pol.max_attempts ?? "";
     d.steps = list.map((s) => ({ ...newStep(s.id, [...(s.needs || [])]), type: s.type, agent: s.profile ? "" : s.agent || "", profile: typeof s.profile === "object" ? s.profile?.id || "" : s.profile || "", prompt: s.prompt || "", message: s.type === "notify" ? s.message || "" : "", seconds: s.seconds ?? 10, mode: s.mode || "all", timeout: s.timeout ?? "" }));
-    sanitize(d); d.tab = "builder"; d.yamlEdited = false; saveDraft();
+    d.tab = "builder"; d.yamlEdited = false; saveDraft();
     setOut(L2(`${d.steps.length}단계를 빌더로 불러왔습니다`, `Loaded ${d.steps.length} steps into the builder`));
     renderCreate();
   }
@@ -514,16 +520,13 @@ window.adashFlows = ({ api, esc, L2, toast, FIXTURE, review }) => {
   async function openCreate() {
     loadDraft(); S.view = "create"; S.out = "";
     renderCreate(); render();
-    if (S.profiles == null) {
-      try { const st = await api("GET", "/api/profiles", undefined, { quiet: true }); S.profiles = Array.isArray(st?.profiles) ? st.profiles : []; }
-      catch { S.profiles = []; }
-      if (S.view === "create") renderCreate();
+    try {
+      const st = await api("GET", "/api/profiles", undefined, { quiet: true });
+      S.profiles = st.profiles;
+      if (S.view === "create" && !q$(".fl-main").contains(document.activeElement)) renderCreate();
+    } catch (e) {
+      if (S.view === "create") setOut(e.message, true);
     }
-  }
-  function knownAgents() {
-    const names = new Set();
-    for (const r of S.runs) for (const s of steps(r)) if (s.agent && !s.profile) names.add(s.agent);
-    return [...names].sort();
   }
   function renderCreate() {
     const d = S.draft, main = q$(".fl-main");
@@ -550,7 +553,7 @@ window.adashFlows = ({ api, esc, L2, toast, FIXTURE, review }) => {
   }
   function builderHtml(d) {
     const profs = S.profiles || [];
-    const agents = knownAgents();
+    const agents = liveAgents();
     const rows = d.steps.map((s, i) => {
       const earlier = d.steps.slice(0, i);
       const needs = earlier.length ? earlier.map((e) => `<label class="fl-chk"><input type="checkbox" data-si="${i}" data-need="${esc(e.id)}" ${s.needs.includes(e.id) ? "checked" : ""}><span data-no-i18n>${esc(e.id)}</span></label>`).join("")
@@ -572,8 +575,8 @@ window.adashFlows = ({ api, esc, L2, toast, FIXTURE, review }) => {
           <input type="text" class="fl-bs-id" ${f("id", s.id)} aria-label="ID" data-no-i18n>
           <select data-si="${i}" data-sf="type" aria-label="${esc(L2("종류", "Type"))}">${BUILDER_TYPES.map((t) => `<option value="${t}" ${t === s.type ? "selected" : ""}>${esc(typeLabel(t))}</option>`).join("")}</select>
           <span class="spacer"></span>
-          <button type="button" data-a="mv" data-si="${i}" data-d="-1" ${i ? "" : "disabled"} aria-label="${esc(L2("위로", "Move up"))}">↑</button>
-          <button type="button" data-a="mv" data-si="${i}" data-d="1" ${i < d.steps.length - 1 ? "" : "disabled"} aria-label="${esc(L2("아래로", "Move down"))}">↓</button>
+          <button type="button" data-a="mv" data-si="${i}" data-d="-1" ${i && !s.needs.includes(earlier.at(-1).id) ? "" : "disabled"} aria-label="${esc(L2("위로", "Move up"))}">↑</button>
+          <button type="button" data-a="mv" data-si="${i}" data-d="1" ${i < d.steps.length - 1 && !d.steps[i + 1].needs.includes(s.id) ? "" : "disabled"} aria-label="${esc(L2("아래로", "Move down"))}">↓</button>
           <button type="button" data-a="rm" data-si="${i}" class="danger" aria-label="${esc(L2("삭제", "Remove"))}">✕</button></div>
         <div class="fl-needs"><span class="small muted">${esc(L2("먼저 끝나야 할 단계", "Runs after"))}</span>${needs}</div>
         ${kind}
@@ -584,7 +587,7 @@ window.adashFlows = ({ api, esc, L2, toast, FIXTURE, review }) => {
         <label class="fl-fld"><span>${esc(L2("동시 실행 최대 (1~128, 기본 4)", "Max parallel (1–128, default 4)"))}</span><input type="number" min="1" max="128" data-f="maxParallel" value="${esc(d.maxParallel)}" placeholder="4"></label>
         <label class="fl-fld"><span>${esc(L2("단계별 시도 최대 (1~32, 기본 2)", "Max attempts (1–32, default 2)"))}</span><input type="number" min="1" max="32" data-f="maxAttempts" value="${esc(d.maxAttempts)}" placeholder="2"></label>
       </div>
-      <datalist id="fl-agents">${agents.map((a) => `<option value="${esc(a)}">`).join("")}</datalist>
+      <datalist id="fl-agents">${agents.map(a => `<option value="${esc(a.handle)}" label="${esc([a.name, a.project, a.model].filter(Boolean).join(" · "))}"></option>`).join("")}</datalist>
       <ol class="fl-bsl">${rows}</ol>
       <div class="fl-row fl-add">
         <button type="button" data-a="add" data-k="seq" title="${esc(L2("마지막 단계가 끝나면 시작", "Starts after the last step"))}">+ ${esc(L2("다음 단계(순차)", "Next step (sequential)"))}</button>
@@ -640,6 +643,8 @@ window.adashFlows = ({ api, esc, L2, toast, FIXTURE, review }) => {
     if (a === "import") return importSource();
     if (a === "add") return addStep(b.dataset.k);
     if (a === "rm") {
+      const affected = d.steps.filter(s => s.needs.includes(d.steps[+b.dataset.si].id)).map(s => s.id);
+      if (affected.length && !confirm(L2(`다음 단계의 선행 조건도 사라집니다. 삭제할까요? ${affected.join(", ")}`, `This removes a prerequisite for ${affected.join(", ")}. Remove it?`))) return;
       const [gone] = d.steps.splice(+b.dataset.si, 1);
       for (const s of d.steps) s.needs = s.needs.filter((n) => n !== gone.id);
       saveDraft(); renderCreate(); return;
@@ -647,7 +652,11 @@ window.adashFlows = ({ api, esc, L2, toast, FIXTURE, review }) => {
     if (a === "mv") {
       const i = +b.dataset.si, j = i + +b.dataset.d;
       [d.steps[i], d.steps[j]] = [d.steps[j], d.steps[i]];
-      sanitize(d); saveDraft(); renderCreate(); return;
+      if (!ordered(d.steps)) {
+        [d.steps[i], d.steps[j]] = [d.steps[j], d.steps[i]];
+        return setOut(L2("의존관계를 먼저 해제하세요", "Remove the dependency before moving this step"), true);
+      }
+      saveDraft(); renderCreate(); return;
     }
     if (a === "resetDraft") { if (!confirm(L2("초안을 비울까요?", "Clear the draft?"))) return; S.draft = freshDraft(); S.out = ""; saveDraft(); renderCreate(); return; }
     if (a === "plan") return submit(true);
@@ -669,11 +678,15 @@ window.adashFlows = ({ api, esc, L2, toast, FIXTURE, review }) => {
     if (t.dataset.need != null) {
       const n = t.dataset.need;
       s.needs = t.checked ? [...s.needs, n] : s.needs.filter((x) => x !== n);
-      saveDraft(); refreshBuilderPreview(); return;
+      saveDraft(); renderCreate(); return;
     }
     const k = t.dataset.sf;
     if (k === "id") {
       const old = s.id, id = t.value.trim();
+      if (!ID_RE.test(id) || d.steps.some(x => x !== s && x.id === id)) {
+        t.value = old;
+        return setOut(L2("고유한 단계 ID를 입력하세요", "Choose a unique, valid step ID"), true);
+      }
       s.id = id;
       if (old !== id) for (const x of d.steps) x.needs = x.needs.map((n) => (n === old ? id : n));
       saveDraft(); renderCreate(); return;

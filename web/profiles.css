@@ -4,6 +4,8 @@ dialog.pf-review { width: min(680px, 94vw); }
 .pf-body { display: flex; flex-direction: column; gap: 10px; max-height: 92vh; padding: 14px 18px; overflow: auto; box-sizing: border-box; }
 .pf-head { display: flex; align-items: center; gap: 8px; position: sticky; top: -14px; z-index: 2; margin: -14px -18px 0; padding: 12px 18px 8px; background: var(--card); border-bottom: 1px solid var(--border); }
 .pf-head h3 { margin: 0; }
+.pf-policy { display: flex; flex-wrap: wrap; gap: 5px 16px; padding: 8px 10px; background: var(--bg-sub); border-radius: 6px; overflow-wrap: anywhere; }
+.pf-policy .muted { flex-basis: 100%; }
 .pf-x { width: 30px; padding: 0; }
 .pf-badge { padding: 1px 6px; border-radius: 4px; background: var(--bg-sub); border: 1px solid var(--border); color: var(--muted); font-size: var(--fs-xs); }
 .pf-tabs { display: flex; gap: 4px; border-bottom: 1px solid var(--border); overflow-x: auto; }

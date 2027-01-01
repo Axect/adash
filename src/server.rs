@@ -651,6 +651,9 @@ pub fn op_send_files(snap: &Snapshot, key: &str, text: &str, images: &[String], 
     }
     let multi = text.contains('\n');
     let mode = match (multi, a.agent_type.as_str()) {
+        // Codex coalesces a burst of literal keys with Enter into a multiline draft.
+        // Bracketed paste delimits the input before the single submit keystroke.
+        (false, "codex") if text.len() > 80 => "paste",
         (false, _) => "line",
         (true, "omp") => "paste",
         (true, _) => "file",
@@ -722,8 +725,13 @@ pub fn op_send_files(snap: &Snapshot, key: &str, text: &str, images: &[String], 
             let r = term::send_paste(&h, text)?;
             // the Enter after a paste must submit: the input box empties (omp, claude, codex)
             if matches!(a.agent_type.as_str(), "omp" | "claude" | "codex") && !submitted(&a.agent_type, &h) {
-                term::send_keys(&h, &["Enter"])?;
-                if !submitted(&a.agent_type, &h) {
+                // A second Enter can answer a newly opened permission prompt. Never
+                // synthesize one for a single-line message or a workflow dispatch.
+                let one_shot = !multi || text.starts_with("[adash job ");
+                if !one_shot {
+                    term::send_keys(&h, &["Enter"])?;
+                }
+                if one_shot || !submitted(&a.agent_type, &h) {
                     term::snapshot(&h, "paste-not-submitted");
                     return Ok(
                         json!({"ok": false, "delivered": false, "held": "not_submitted", "detail": "the text is in the agent's input box but Enter did not send it; send or clear it from the draft bar or the terminal", "mode": mode, "file": null, "name": a.name}),

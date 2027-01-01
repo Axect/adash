@@ -310,7 +310,7 @@ pub fn task_choice(j: &Value) -> Result<(String, Option<String>, Option<String>)
 }
 
 /// `model` (an omp `id:level` suffix counts as the effort) and `effort` against one catalog entry.
-fn check_model(entry: &Value, model: Option<&str>, effort: Option<&str>) -> Result<(), ApiErr> {
+pub(crate) fn check_model(entry: &Value, model: Option<&str>, effort: Option<&str>) -> Result<(), ApiErr> {
     let Some(m) = model else { return Ok(()) };
     let (base, suffix) = match m.split_once(':') {
         Some((b, e)) => (b, Some(e)),

@@ -107,9 +107,8 @@ pub fn save(v: &Value) -> Res<Settings> {
 /// Harness enabled and installed, model and effort offered by the launch catalog (a harness whose
 /// model list cannot be read takes any model). Run before dispatching resolved profiles.
 pub fn validate_available(profiles: &[Profile]) -> Res<()> {
-    for p in profiles {
-        denied(p, &crate::config::get().review.deny)?;
-    }
+    // Review policy is applied by resolve() to a review roster. An ordinary workflow
+    // agent using a saved model profile isn't a reviewer.
     let cat = crate::launch::catalog();
     check_available(&cat, |h| crate::config::get().harness_enabled(h), profiles)
 }
@@ -429,23 +428,7 @@ fn check_available(cat: &Value, enabled: impl Fn(&str) -> bool, profiles: &[Prof
         if p.model.is_empty() {
             continue;
         }
-        let (base, suffix) = match p.model.split_once(':') {
-            Some((b, e)) => (b, Some(e)),
-            None => (p.model.as_str(), None),
-        };
-        fn listed(k: &Value) -> Vec<&str> {
-            k.as_array().map(|a| a.iter().filter_map(Value::as_str).collect()).unwrap_or_default()
-        }
-        let models = listed(&entry["models"]);
-        if !models.is_empty() && !models.contains(&base) {
-            return Err(format!("profile {id}: model {base} is not offered by {}", p.harness));
-        }
-        let levels = listed(&entry["effortsByModel"][base]);
-        for e in [p.effort.as_deref(), suffix].into_iter().flatten() {
-            if !levels.is_empty() && !levels.contains(&e) {
-                return Err(format!("profile {id}: effort {e} is not offered for {base}"));
-            }
-        }
+        crate::launch::check_model(entry, Some(&p.model), p.effort.as_deref()).map_err(|(_, e)| format!("profile {id}: {e}"))?;
     }
     Ok(())
 }
@@ -655,6 +638,8 @@ mod tests {
     #[test]
     fn review_deny_refuses_profiles() {
         let s = sample();
+        let (_, reviewers) = s.resolve_with(&json!({"group":"solo"}), &[]).unwrap();
+        assert_eq!(ids(&reviewers), vec!["gamma"], "a non-default group is selectable without an explicit deny rule");
         let deny = vec!["MODEL-B".to_string(), String::new()];
         assert!(s.resolve_with(&json!({"group": "solo"}), &deny).is_ok());
         assert!(s.resolve_with(&json!({}), &deny).unwrap_err().contains("refused"), "model substring, any case");

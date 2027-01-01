@@ -586,7 +586,7 @@ impl TranscriptCache {
     }
 
     /// Parse only bytes appended since the last call.
-    fn update(&mut self, kind: &str, path: &Path) -> &Vec<Msg> {
+    pub(crate) fn update(&mut self, kind: &str, path: &Path) -> &Vec<Msg> {
         let tf = self.files.entry(path.to_path_buf()).or_default();
         tf.used = crate::util::now_ms();
         if tf.pos.moved(path) {
@@ -782,8 +782,14 @@ impl TranscriptCache {
     /// Read-only transcript of any session file by kind (offline sessions from search hits).
     pub fn session_view(&mut self, kind: &str, path: &Path, around: Option<&str>, limit: usize) -> Res<Value> {
         let limit = limit.clamp(1, 2000);
-        let msgs: Vec<Msg> = if kind == "antigravity" { self.agy_messages(path).ok_or("conversation not decodable")? } else { self.update(kind, path).clone() };
-        let (start, end) = window(&msgs, None, around, limit);
+        let agy;
+        let msgs = if kind == "antigravity" {
+            agy = self.agy_messages(path).ok_or("conversation not decodable")?;
+            &agy
+        } else {
+            self.update(kind, path)
+        };
+        let (start, end) = window(msgs, None, around, limit);
         Ok(
             json!({"source": source_of(kind), "file": path.to_string_lossy(), "total": msgs.len(), "start": start, "messages": &msgs[start..end], "readOnly": true}),
         )

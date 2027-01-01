@@ -828,12 +828,17 @@ pub(crate) fn claude_file(p: &Proc) -> Option<(PathBuf, bool)> {
     jsonl_in(&dir).into_iter().map(|f| (mtime_ms(&f), f)).filter(|(m, _)| *m >= p.start_ms).max_by_key(|x| x.0).map(|x| (x.1, false))
 }
 
-/// The session jsonl a Claude Code process names in its pid file, when the file belongs to this
-/// process (started within 10 s of it; a reused pid's stale file does not) and exists.
+/// Claude can register its session minutes after process start, after a folder trust
+/// prompt. An old PID file predates this process; never bind to that earlier session.
 fn claude_pid_session(dir: &Path, p: &Proc) -> Option<PathBuf> {
     let v: Value = serde_json::from_str(&std::fs::read_to_string(dir.join(format!("{}.json", p.pid))).ok()?).ok()?;
     let started = v["startedAt"].as_i64()?;
-    if (started - p.start_ms).abs() > 10_000 {
+    if started < p.start_ms.saturating_sub(10_000) || started > crate::util::now_ms().saturating_add(10_000) {
+        return None;
+    }
+    if started > p.start_ms.saturating_add(10_000)
+        && (p.start_ms <= 0 || v["pid"].as_u64() != Some(u64::from(p.pid)) || v["cwd"].as_str().map(Path::new) != Some(p.cwd.as_path()))
+    {
         return None;
     }
     let id = v["sessionId"].as_str().filter(|i| !i.is_empty() && !i.contains('/'))?;
@@ -948,8 +953,14 @@ mod tests {
         };
         write(1_002_000);
         assert_eq!(super::claude_pid_session(&dir, &p), Some(pdir.join(format!("{id}.jsonl"))));
-        write(5_000_000);
+        write(1_180_000);
+        assert_eq!(super::claude_pid_session(&dir, &p), Some(pdir.join(format!("{id}.jsonl"))), "trust was answered three minutes later");
+        let moved = super::Proc { cwd: dir.join("other"), ..p.clone() };
+        assert_eq!(super::claude_pid_session(&dir, &moved), None);
+        write(980_000);
         assert_eq!(super::claude_pid_session(&dir, &p), None, "another process with the same pid");
+        write(crate::util::now_ms() + 60_000);
+        assert_eq!(super::claude_pid_session(&dir, &p), None, "future timestamp");
         let _ = std::fs::remove_dir_all(&pdir);
         let _ = std::fs::remove_dir_all(&dir);
     }
