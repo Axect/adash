@@ -123,7 +123,7 @@ impl Settings {
         self.resolve_with(request, &crate::config::get().review.deny)
     }
 
-    fn resolve_with(&self, req: &Value, deny: &[String]) -> Res<(Group, Vec<Profile>)> {
+    pub(crate) fn resolve_with(&self, req: &Value, deny: &[String]) -> Res<(Group, Vec<Profile>)> {
         if !(req.is_object() || req.is_null()) {
             return Err("resolve request must be an object".into());
         }
@@ -289,7 +289,7 @@ fn check_id(kind: &str, id: &str) -> Res<()> {
     }
 }
 
-fn check_profile(p: &Profile) -> Res<()> {
+pub(crate) fn check_profile(p: &Profile) -> Res<()> {
     check_id("profile", &p.id)?;
     if !HARNESSES.contains(&p.harness.as_str()) {
         return Err(format!("profile {}: unknown harness {:?} (one of {})", p.id, p.harness, HARNESSES.join(", ")));
@@ -364,13 +364,17 @@ fn validate(s: &Settings) -> Res<()> {
 
 /// `[review] deny` (case-insensitive substrings) against the profile's id, name and model.
 fn denied(p: &Profile, deny: &[String]) -> Res<()> {
-    for field in [&p.id, &p.name, &p.model] {
-        let l = field.to_lowercase();
-        if let Some(d) = deny.iter().map(|d| d.trim()).find(|d| !d.is_empty() && l.contains(&d.to_lowercase())) {
-            return Err(format!("profile {} is refused by [review] deny ({d})", p.id));
-        }
+    if let Some(d) = review_exclusion(&p.id, &p.name, &p.model, deny) {
+        return Err(format!("profile {} is refused by [review] deny ({d})", p.id));
     }
     Ok(())
+}
+
+pub(crate) fn review_exclusion<'a>(id: &str, name: &str, model: &str, deny: &'a [String]) -> Option<&'a str> {
+    [id, name, model].into_iter().find_map(|field| {
+        let lower = field.to_lowercase();
+        deny.iter().map(|d| d.trim()).find(|d| !d.is_empty() && lower.contains(&d.to_lowercase()))
+    })
 }
 
 fn opt_str(req: &Value, key: &str) -> Res<Option<String>> {
@@ -414,7 +418,7 @@ fn overrides(req: &Value) -> Res<Vec<Profile>> {
 
 /// Profiles against a launch catalog (`launch::catalog` shape). A `model:level` suffix counts
 /// as the effort.
-fn check_available(cat: &Value, enabled: impl Fn(&str) -> bool, profiles: &[Profile]) -> Res<()> {
+pub(crate) fn check_available(cat: &Value, enabled: impl Fn(&str) -> bool, profiles: &[Profile]) -> Res<()> {
     for p in profiles {
         let id = &p.id;
         if !enabled(&p.harness) {

@@ -5,6 +5,7 @@
 // All data goes through `api` (the fixture demo answers it), so this module never reads live state on its own.
 window.adashFlows = ({ api, esc, L2, toast, FIXTURE, review, quick, agents: liveAgents }) => {
   const enc = encodeURIComponent;
+  const evidence = window.adashEvidence({ esc, L2 });
   // The board stream reports committed changes. This is only a fallback after a missed update.
   const POLL_MS = 30000;
   const STATUS = {
@@ -137,8 +138,8 @@ window.adashFlows = ({ api, esc, L2, toast, FIXTURE, review, quick, agents: live
       if (S.id !== id) return;
       // An immediate refresh after start can see only waiting tasks. When a
       // decision first arrives, surface it without stealing focus from an answer.
-      const wasPending = new Set(steps(S.run).filter(s => s.status === "approval").map(s => s.id));
-      if (!wasPending.has(S.step) && steps(run).some(s => s.status === "approval" && !wasPending.has(s.id))) S.step = null;
+      const wasPending = new Set(steps(S.run).filter(s => NEEDS_ME.has(s.status)).map(s => s.id));
+      if (!wasPending.has(S.step) && steps(run).some(s => NEEDS_ME.has(s.status) && !wasPending.has(s.id))) S.step = null;
       S.run = run; S.runErr = "";
       S.events = Array.isArray(ev) ? ev : Array.isArray(ev?.events) ? ev.events : null;
     } catch (e) {
@@ -217,7 +218,7 @@ window.adashFlows = ({ api, esc, L2, toast, FIXTURE, review, quick, agents: live
       S.step = (pending[0] || list.find(s => RETRYABLE.has(s.status)) || list.find(s => ["running", "dispatching", "ready", "waiting"].includes(s.status)) || list.at(-1))?.id || null;
     }
     const selected = list.find(s => s.id === S.step);
-    const gate = pending.includes(selected);
+    const gate = pending.includes(selected) || selected?.status === "blocked" || selected?.status === "uncertain";
     const panel = `<div class="fl-step${gate ? " fl-gate" : ""}" data-revision="${r.revision}">${stepPanel(r, selected)}</div>`;
     const counts = {};
     for (const s of list) counts[s.status] = (counts[s.status] || 0) + 1;
@@ -237,8 +238,11 @@ window.adashFlows = ({ api, esc, L2, toast, FIXTURE, review, quick, agents: live
     }
     const html = `${heading}
       ${pending.length && (!gate || pending.length > 1) ? `<div class="fl-row fl-pending"><span class="small">${esc(L2("답변 대기", "Waiting for input"))}</span>${pending.map(s => `<button type="button" data-a="step" data-step="${esc(s.id)}" aria-pressed="${s.id === S.step}">${esc(s.id)}</button>`).join("")}</div>` : ""}
-      ${r.review ? reviewBox(r) : ""}
+      ${r.supersededBy ? `<button type="button" data-a="pick" data-id="${esc(r.supersededBy)}">${esc(L2("수정된 실행 보기", "Open revised run"))}</button>` : ""}
+      ${r.source ? `<button type="button" data-a="pick" data-id="${esc(r.source.run)}">${esc(L2("원래 결과 보기", "Open source run"))} · ${esc(r.source.step)}</button>` : ""}
       ${gate ? panel : ""}
+      ${list.filter(s => s !== selected && ["blocked","uncertain"].includes(s.status)).map(s => `<button type="button" data-a="step" data-step="${esc(s.id)}">${esc(whoOf(s))} · ${esc(clip(s.message || stLabel(s.status), 90))}</button>`).join("")}
+      ${r.review ? reviewBox(r) : ""}
       <div class="fl-meta small muted">
         <span>ID <code>${esc(r.id)}</code></span>${r.cwd ? `<span>${esc(L2("폴더", "Folder"))} <code>${esc(r.cwd)}</code></span>` : ""}
         <span>${esc(L2("판", "Rev"))} ${esc(r.revision ?? "?")}</span>
@@ -252,6 +256,7 @@ window.adashFlows = ({ api, esc, L2, toast, FIXTURE, review, quick, agents: live
         ${Object.entries(counts).map(([k, n]) => `<span class="fl-st fl-${tone(k)} fl-cnt">${esc(stLabel(k))} ${n}</span>`).join("")}
       </div>
       ${lastBox()}
+      ${summariesBox(r)}
       <h5>${esc(L2("단계와 의존성", "Steps and dependencies"))}</h5>
       ${timeline(list, true)}
       ${gate ? "" : panel}
@@ -260,7 +265,6 @@ window.adashFlows = ({ api, esc, L2, toast, FIXTURE, review, quick, agents: live
   }
   function hint(r) {
     const msg = r.status === "paused" ? L2("일시 정지됨: 다시 시작하면 준비된 단계부터 이어 갑니다.", "Paused: resume continues from the ready steps.")
-      : r.status === "blocked" ? L2("막힘: 막힌 단계를 확인하고, 원인을 해결한 뒤 그 단계를 다시 시도하세요.", "Blocked: check the blocked step, fix the cause, then retry that step.")
       : r.status === "changes_requested" ? L2("검토자가 수정을 요청했습니다. 파일을 고친 뒤 '다음 검토 차례'로 다시 검토를 받으세요.", "Reviewers asked for changes. Edit the file, then start the next review round.")
       : "";
     return (msg ? `<p class="fl-hint small">${esc(msg)}</p>` : "") + (r.message ? `<p class="fl-hint small" data-no-i18n>${esc(r.message)}</p>` : "");
@@ -339,6 +343,33 @@ window.adashFlows = ({ api, esc, L2, toast, FIXTURE, review, quick, agents: live
     return live ? `<button type="button" class="fl-card fl-${tone(s.status)} ${s.id === S.step ? "on" : ""}" data-a="step" data-step="${esc(s.id)}" aria-pressed="${s.id === S.step}">${inner}</button>`
       : `<div class="fl-card fl-idle">${inner}</div>`;
   }
+  const reportMd = window.markdownit({ html: false, linkify: false, breaks: true }).disable(["image", "link", "autolink"]);
+  const blockKey = (r,s) => `${r.id}/${s.id}/${s.attempt}`;
+  function blocker(r, s, dis) {
+    const a = liveAgents().find(x => x.handle === s.handle && x.identity === s.identity);
+    const same = a?.prompt?.includes(`[adash job ${s.attempt}]`);
+    const busy = a && (a.state === "working" || a.state === "asking" || a.queued);
+    const current = same && a.lastAnswerAt >= s.startedAt && a.lastMessage;
+    const canReply = same && s.status === "blocked" && s.confirmed && !a.draft && !a.auth && !a.ask && !busy && ["done","idle"].includes(a.state);
+    const answered = a && !same && a.lastHumanAt > s.startedAt;
+    const note = busy ? L2("담당자가 작업 중입니다. 중복 전송하지 않습니다.", "The agent is working. No duplicate will be sent.")
+      : !a ? L2("원래 세션이 연결되어 있지 않습니다.", "Original session unavailable.")
+      : answered ? L2("이미 후속 메시지가 전달됐습니다. 같은 작업을 다시 시작하지 마세요.", "A follow-up was already sent. Do not restart the same work.")
+      : s.status === "uncertain" ? L2("이전 전달 여부가 불확실합니다. 다시 보내면 중복될 수 있습니다.", "Delivery is unconfirmed. Retrying may duplicate work.")
+      : a.draft ? L2("작성 중인 입력이 있어 전송하지 않습니다.", "An unsent draft is protected.") : "";
+    const choices = canReply ? (a.decisions || []).map((d,i) => `<div class="fl-row"><b>${esc(d.text)}</b>${(d.options || []).map(o =>
+      `<button type="button" data-a="choice" data-idx="${i+1}" data-value="${esc(o)}">${esc(o)}</button>`).join("")}</div>`).join("") : "";
+    return `<section class="fl-block"><h4>${esc(whoOf(s))} · ${esc(stLabel(s.status))}</h4>
+      <p class="fl-subject" data-no-i18n>${esc(s.message || s.observation?.error || stLabel(s.status))}</p>
+      ${current ? `<div class="md fl-report" data-no-i18n>${reportMd.render(current)}</div>` : ""}
+      ${note ? `<p class="fl-hint">${esc(note)}</p>` : ""}
+      ${canReply ? `${choices}<label class="fl-ans"><span>${esc(L2("담당자에게 보낼 답변", "Your reply to this agent"))}</span>
+        <textarea rows="3" data-reply="${esc(blockKey(r,s))}">${esc(S.answers.get(blockKey(r,s)) || "")}</textarea></label>
+        <button type="button" class="primary" data-a="act" data-act="respond" data-step="${esc(s.id)}" ${dis}>${esc(L2("답변하고 이 단계 계속", "Reply and continue this step"))}</button>` : ""}
+      ${!busy && !answered ? `<details><summary>${esc(L2("이전 지시로 다시 시작", "Restart with the previous instructions"))}</summary>
+        <button type="button" data-a="act" data-act="retry" data-step="${esc(s.id)}" ${dis}>${esc(L2("이 단계 다시 시도", "Retry this step"))}</button></details>` : ""}
+      <details><summary>${esc(L2("원래 작업", "Original task"))}</summary><p class="fl-subject" data-no-i18n>${esc(s.prompt || "")}</p></details></section>`;
+  }
   function stepPanel(r, s) {
     if (!s) return `<p class="muted small">${esc(L2("단계를 누르면 증거와 작업이 여기에 보입니다.", "Select a step to see its evidence and actions."))}</p>`;
     const deps = steps(r).filter((x) => (x.needs || []).includes(s.id)).map((x) => x.id);
@@ -362,9 +393,8 @@ window.adashFlows = ({ api, esc, L2, toast, FIXTURE, review, quick, agents: live
       acts.push(`<button type="button" class="primary" data-a="act" data-act="approve" data-step="${esc(s.id)}" ${dis}>${esc(s.type === "question" ? L2("답 보내기", "Send answer") : L2("승인", "Approve"))}</button>`);
       acts.push(`<button type="button" class="danger" data-a="act" data-act="reject" data-step="${esc(s.id)}" ${dis}>${esc(L2("거절", "Reject"))}</button>`);
     }
-    if (RETRYABLE.has(s.status)) acts.push(`<button type="button" data-a="act" data-act="retry" data-step="${esc(s.id)}" ${dis}>${esc(L2("이 단계 다시 시도", "Retry this step"))}</button>`);
-    const note = s.status === "uncertain" ? L2("결과를 확인하지 못했습니다. 중복 실행을 피하려면 에이전트 화면을 먼저 확인하세요.", "Result unconfirmed. Check the agent before retrying to avoid duplicate work.")
-      : s.status === "blocked" ? L2("에이전트가 작업을 막힘으로 보고했거나 보낼 수 없었습니다. 메시지를 확인하세요.", "The agent reported the step blocked, or it could not be sent. Check the message.") : "";
+    if (s.status === "blocked" || s.status === "uncertain") return blocker(r,s,dis);
+    if (s.status === "failed") acts.push(`<button type="button" data-a="act" data-act="retry" data-step="${esc(s.id)}" ${dis}>${esc(L2("이 단계 다시 시도", "Retry this step"))}</button>`);
     const det = (k, label, body) => `<details data-k="${esc(k)}" ${S.open.has(k) ? "open" : ""}><summary>${esc(label)}</summary><pre data-no-i18n>${esc(body)}</pre></details>`;
     const text = s.prompt ?? s.message;
     if (s.status === "approval") {
@@ -376,16 +406,15 @@ window.adashFlows = ({ api, esc, L2, toast, FIXTURE, review, quick, agents: live
       const subject = s.type === "observe" ? s.result?.answer : s.prompt;
       const results = steps(r).filter(d => s.needs?.includes(d.id) && d.result != null);
       return `<h5 data-no-i18n>${esc(r.digest ? typeLabel(s.type) : s.id)}</h5><p class="fl-subject" data-no-i18n>${esc(subject)}</p>
-        ${results.map(d => det(`input:${d.id}`, d.agentName || d.profile?.name || d.id, pretty(d.result.answer ?? d.result))).join("")}
+        ${results.map(d => `<div class="fl-ev-in">${evidence(r, d)}${talkBtn(d)}</div>`).join("")}
         ${s.type === "observe" ? `<p class="small muted">${esc(L2("이 답변이 요청한 작업에 해당하는지 확인하세요.", "Confirm that this answer belongs to this task."))}</p>` : ""}
         <div class="fl-sp-acts">${acts.join("")}</div>`;
     }
     return `<div class="fl-sp-head"><h5 data-no-i18n>${esc(s.id)}</h5><span class="spacer"></span>${acts.length ? `<div class="fl-sp-acts">${acts.join("")}</div>` : ""}</div>
-      ${note ? `<p class="fl-hint small">${esc(note)}</p>` : ""}
       <dl class="fl-kv2">${kv.map(([k, v]) => `<dt>${esc(k)}</dt><dd>${v}</dd>`).join("")}</dl>
       ${s.message && s.prompt != null ? `<p class="fl-msg" data-no-i18n>${esc(s.message)}</p>` : ""}
       ${text != null && text !== "" ? det(`p:${s.id}`, s.type === "notify" ? L2("알림 내용", "Message") : L2("지시·질문", "Prompt"), String(text)) : ""}
-      ${s.result != null ? det(`r:${s.id}`, L2("결과(증거)", "Result (evidence)"), pretty(s.result)) : `<p class="muted small">${esc(L2("아직 제출된 결과가 없습니다.", "No result submitted yet."))}</p>`}`;
+      ${s.result != null ? evidence(r, s) + talkBtn(s) : `<p class="muted small">${esc(L2("아직 제출된 결과가 없습니다.", "No result submitted yet."))}</p>`}`;
   }
   function eventsBox() {
     const ev = S.events;
@@ -397,6 +426,232 @@ window.adashFlows = ({ api, esc, L2, toast, FIXTURE, review, quick, agents: live
       return `<li><span class="fl-ev-t small muted">${esc(fmtAt(e.at ?? e.ts ?? e.time))}</span><span class="fl-ev-k small">${esc(kind)}</span>${step ? `<code data-no-i18n>${esc(step)}</code>` : ""}<span class="fl-ev-m" data-no-i18n>${esc(typeof msg === "string" ? msg : JSON.stringify(msg))}</span></li>`;
     }).join("");
     return `<details class="fl-ev" data-k="ev" ${S.open.has("ev") ? "open" : ""}><summary>${esc(L2(`이벤트 ${ev.length}`, `Events ${ev.length}`))}</summary>${rows ? `<ol>${rows}</ol>` : `<p class="muted small">${esc(L2("아직 이벤트가 없습니다", "No events yet"))}</p>`}</details>`;
+  }
+
+  // ---------- results: summaries of every finished agent step, and a side discussion with the same session ----------
+  const KEYS = ["summary", "answer", "verdict", "decision", "conclusion", "recommendation", "findings", "issues", "changes", "next", "text", "message"];
+  const clip = (t, n = 600) => (t.length > n ? `${t.slice(0, n)}…` : t);
+  const whoOf = (s) => s.agentName || s.profile?.name || s.agent || s.id;
+  const norm = (t) => String(t ?? "").replace(/\s+/g, " ").trim();
+  // Named key fields first; otherwise the top-level scalars. The full evidence is in the step panel.
+  function keyHtml(v, n = 600) {
+    if (v == null) return "";
+    const named = typeof v !== "object" || Array.isArray(v) ? [["", v]] : KEYS.filter((k) => v[k] != null && v[k] !== "").map((k) => [k, v[k]]);
+    const rows = (named.length ? named : Object.entries(v).filter(([, x]) => x == null || typeof x !== "object")).slice(0, 6);
+    if (!rows.length) return `<p class="muted small">${esc(L2("요약할 값이 없습니다. '자세히'에서 전체 결과를 보세요.", "Nothing to summarize; see Details for the full result."))}</p>`;
+    const text = (x) => (Array.isArray(x) ? x.map((i) => `• ${typeof i === "string" ? i : JSON.stringify(i)}`).join("\n") : pretty(x));
+    return `<dl class="fl-key">${rows.map(([k, x]) => `${k ? `<dt data-no-i18n>${esc(k)}</dt>` : ""}<dd data-no-i18n>${esc(clip(text(x), n))}</dd>`).join("")}</dl>`;
+  }
+  const discussable = (r, s) => s.type === "agent" && s.status === "succeeded" && s.result != null && !(r.proposal && s.id === "planner");
+  const talkBtn = (s) => (discussable(S.run, s) ? `<div class="fl-row"><button type="button" data-a="talk" data-step="${esc(s.id)}">${esc(L2("이 결과로 대화", "Discuss result"))}</button></div>` : "");
+  // A short digest per finished result; the full evidence (and raw result) is in the step panel, one click away.
+  function summariesBox(r) {
+    const done = steps(r).filter((s) => discussable(r, s));
+    if (!done.length) return "";
+    return `<section class="fl-sums"><h5>${esc(L2(`완료된 결과 ${done.length}`, `Finished results ${done.length}`))}</h5>${done.map((s) => `<article class="fl-sum${s.id === S.step ? " on" : ""}" data-step="${esc(s.id)}">
+      <div class="fl-sum-h"><b data-no-i18n>${esc(whoOf(s))}</b><code data-no-i18n>${esc(s.id)}</code><span class="spacer"></span>
+        <button type="button" data-a="step" data-step="${esc(s.id)}" aria-pressed="${s.id === S.step}">${esc(L2("자세히", "Details"))}</button>
+        <button type="button" class="primary" data-a="talk" data-step="${esc(s.id)}">${esc(L2("이 결과로 대화", "Discuss result"))}</button></div>
+      ${keyHtml(s.result, 280)}</article>`).join("")}</section>`;
+  }
+
+  // One conversation per source step, kept in memory across polls and reopening. It lives in its own dialog so
+  // the run view's re-rendering never touches the thread or the text being written.
+  const talks = new Map();
+  let T = null, tdlg = null, tTimer = 0;
+  const BTW_WAIT_MS = 15 * 60000;
+  const liveOf = (t) => (t.identity ? liveAgents().find((a) => a.handle === t.handle && a.identity === t.identity) : null);
+  // omp's open btw box belongs to this conversation only when it is the one this thread opened.
+  const mineOpen = (a) => !!(a?.btw?.open && T.sentAt && (a.btw.btwId ? String(a.btw.btwId).split(".")[0] === T.root : (a.btw.since ?? 0) >= T.sentAt));
+  function btwBlock(a) {
+    if (!a) return L2("이 세션이 지금 대시보드에 없습니다", "This session is not live on the dashboard");
+    if (a.agentType !== "omp") return L2("btw는 omp 세션만 됩니다", "btw works only in omp sessions");
+    if (a.btw?.open && !mineOpen(a)) return L2("다른 btw 창이 열려 있습니다. adash는 그 창을 닫지 않습니다", "Another btw box is open; adash leaves it alone");
+    return "";
+  }
+  const discussionText = () => T.items.filter((i) => i.answer != null).map((i) => `Q: ${i.q}\nA: ${i.answer}`).join("\n\n").slice(-8000);
+  const tx = async () => (await api("GET", `/api/agents/${enc(T.handle)}/transcript?identity=${enc(T.identity)}&limit=400`, undefined, { quiet: true }))?.messages || [];
+  const isBtwQ = (m) => m.role === "user" && (m.kind === "btw" || m.btw);
+
+  function mountTalk() {
+    tdlg = document.createElement("dialog");
+    tdlg.className = "flows-dlg fl-talk-dlg"; tdlg.id = "fl-talk-dlg";
+    tdlg.setAttribute("aria-labelledby", "fl-talk-title");
+    document.body.append(tdlg);
+    tdlg.addEventListener("click", (e) => {
+      const b = e.target.closest("[data-t]"); if (!b || b.disabled) return;
+      const a = b.dataset.t;
+      if (a === "close") tdlg.close();
+      else if (a === "send") sendTalk();
+      else if (a === "revise" || a === "branch") fork(a);
+      else if (a === "pause") pauseSource();
+      else if (a === "btwClose" && T.root) api("POST", `/api/agents/${enc(T.handle)}/btw/close`, { identity: T.identity, expectedBtw: T.root }, { quiet: true }).then(() => toast(L2("btw를 닫았습니다", "btw closed"), 2000), (err) => toast(err.message));
+      else if (a === "openRun") { tdlg.close(); selectRun(b.dataset.id); render(); reload(); }
+    });
+    tdlg.addEventListener("input", (e) => { if (e.target.dataset.t === "q") T.draft = e.target.value; });
+    tdlg.addEventListener("change", (e) => { if (e.target.name === "fl-via") T.via = e.target.value; });
+    tdlg.addEventListener("keydown", (e) => { if (e.target.dataset.t === "q" && e.key === "Enter" && (e.ctrlKey || e.metaKey) && !e.isComposing) { e.preventDefault(); sendTalk(); } });
+    tdlg.addEventListener("close", () => { clearTimeout(tTimer); tTimer = 0; });
+  }
+  function openTalk(id) {
+    const r = S.run, s = steps(r).find((x) => x.id === id); if (!s) return;
+    const k = JSON.stringify([r.id, s.id, s.attempt, s.identity]);
+    T = talks.get(k) || { run: r.id, step: s.id, revision: r.revision, handle: s.handle || "", identity: s.identity || "", name: whoOf(s), items: [], via: "", draft: "", root: null, sentAt: 0 };
+    T.ev = evidence(r, s); T.revision = Math.max(T.revision ?? 0, r.revision ?? 0);
+    T.attempt = s.attempt;
+    T.context = clip(norm(s.result.summary || s.result.answer || s.result.decision || pretty(s.result)), 650);
+    talks.set(k, T);
+    if (!tdlg) mountTalk();
+    const src = [[L2("워크플로", "Run"), r.name || T.run], [L2("단계", "Step"), T.step]];
+    tdlg.innerHTML = `<div class="fl-talk-h"><h3 id="fl-talk-title">${esc(L2("결과에 대해 묻기", "Ask about this result"))}</h3><b data-no-i18n>${esc(T.name)}</b><span class="spacer"></span>
+        <button type="button" data-t="close" aria-label="${esc(L2("닫기", "Close"))}">✕</button></div>
+      <div class="fl-talk-b">
+        <p class="fl-talk-src small">${src.map(([l, v]) => `<span>${esc(l)} <code data-no-i18n title="${esc(v)}">${esc(base(v) || "-")}</code></span>`).join("")}<span class="fl-talk-rev"></span></p>
+        <details class="fl-talk-res"><summary>${esc(L2("원래 결과", "Source result"))}</summary>${T.ev}</details>
+        <ol class="fl-thread" aria-live="polite"></ol>
+        <div class="fl-talk-via" role="radiogroup"></div>
+        <textarea data-t="q" rows="3" data-no-i18n placeholder="${esc(L2("이 결과에 대한 질문이나 후속 질문 (Ctrl+Enter로 보내기)", "A question or follow-up about this result (Ctrl+Enter sends)"))}">${esc(T.draft)}</textarea>
+        <div class="fl-row"><button type="button" class="primary" data-t="send">${esc(L2("묻기", "Ask"))}</button><span class="spacer"></span>
+          <button type="button" data-t="revise" title="${esc(L2("이 워크플로의 남은 단계만 고치는 계획을 같은 에이전트에게 요청합니다. 승인 전에는 바뀌지 않습니다", "Ask the same agent for a plan that changes only this run's pending steps; nothing changes before approval"))}">${esc(L2("이 워크플로 수정 요청", "Request revision"))}</button>
+          <button type="button" data-t="branch" title="${esc(L2("이 결과에서 따로 도는 새 워크플로 계획을 요청합니다", "Ask for a plan of a new, independent run from this result"))}">${esc(L2("새 갈래 요청", "Request branch"))}</button></div>
+        <div class="fl-talk-note small"></div>
+      </div>`;
+    renderThread();
+    if (!tdlg.open) tdlg.showModal();
+    pollTalk();
+  }
+  const TALK_ST = { sending: () => L2("보내는 중…", "Sending…"), waiting: () => L2("답을 기다리는 중…", "Waiting for the answer…"), held: () => L2("보내지 못했습니다", "Not sent"), failed: () => L2("실패", "Failed"), lost: () => L2("답을 찾지 못했습니다. 에이전트 화면을 확인하세요", "No answer found; check the agent") };
+  function renderThread() {
+    const a = liveOf(T), why = btwBlock(a), via = T.via === "queue" || why ? "queue" : "btw";
+    tdlg.querySelector(".fl-talk-rev").textContent = `${L2("판", "Rev")} ${T.revision ?? "?"}`;
+    // Plans go to the same worker; once it is gone (closed, remote, no identity) neither action can be requested.
+    tdlg.querySelectorAll("[data-t=send], [data-t=revise], [data-t=branch]").forEach(b => {
+      b.disabled = !a || !!T.busy;
+      b.dataset.tipLive ??= b.title;
+      b.title = a ? b.dataset.tipLive : L2("결과를 만든 세션에 연결할 수 없습니다", "The original session is unavailable");
+    });
+    set(tdlg.querySelector(".fl-thread"), T.items.map((i) => `<li class="fl-ti fl-ti-${i.st}">
+      <div class="fl-tq"><span class="fl-via small">${i.via === "btw" ? "btw" : esc(L2("대기열", "queue"))}</span><span data-no-i18n>${esc(i.q)}</span></div>
+      <div class="fl-ta">${i.answer != null ? `<div data-no-i18n>${esc(i.answer)}</div>` : ""}${i.st !== "answered" ? `<span class="small muted">${esc(i.note || TALK_ST[i.st]())}</span>` : ""}${i.err ? ` <span class="fl-err small" data-no-i18n>${esc(i.err)}</span>` : ""}${i.runId ? ` <button type="button" data-t="openRun" data-id="${esc(i.runId)}">${esc(L2("대화 실행 보기", "Open discussion run"))}</button>` : ""}</div></li>`).join("")
+      || `<li class="muted small">${esc(L2("결과를 만든 같은 세션에게 묻습니다. 답은 이 질문 바로 아래에만 붙습니다.", "Questions go to the session that produced this result; each answer appears under its own question."))}</li>`);
+    const opt = (v, label, tip, off) => `<label class="fl-chk" title="${esc(tip)}"><input type="radio" name="fl-via" value="${v}" ${via === v ? "checked" : ""} ${off ? "disabled" : ""}><span>${esc(label)}</span></label>`;
+    set(tdlg.querySelector(".fl-talk-via"), opt("btw", L2("바로 묻기 (/btw, 작업을 끊지 않음)", "Ask now (/btw, no interruption)"), why || L2("omp의 btw: 작업 중에도 곁가지로 답합니다", "omp btw: answers on the side while it works"), why)
+      + opt("queue", L2("대기열 (한가해지면 답함)", "Queue (answered once idle)"), L2("한 단계짜리 대화 워크플로로 보냅니다. 작업을 끊지 않습니다", "Sent as a one-step discussion run; nothing is interrupted"))
+      + (why ? `<span class="small muted">${esc(why)}</span>` : "") + (mineOpen(a) ? `<button type="button" data-t="btwClose">${esc(L2("이 btw 닫기", "Close this btw"))}</button>` : ""));
+  }
+  async function sendTalk() {
+    const ta = tdlg.querySelector("[data-t=q]"), q = ta.value.trim();
+    if (!q || T.busy || !liveOf(T)) return;
+    const via = tdlg.querySelector("[name=fl-via]:checked")?.value || "queue", t = T;
+    const item = { q, via, st: "sending", at: Date.now() };
+    t.busy = true; t.items.push(item); renderThread();
+    try {
+      if (via === "btw") await askBtw(t, item); else await askQueue(t, item);
+      if (item.st !== "held" && ta.value.trim() === q) { ta.value = ""; t.draft = ""; }
+    } catch (e) { item.st = "failed"; item.err = e.message; }
+    t.busy = false;
+    if (T === t) { renderThread(); pollTalk(); }
+  }
+  async function askBtw(t, item) {
+    const a = liveOf(t), why = btwBlock(a);
+    if (why) throw new Error(why);
+    const follow = mineOpen(a);
+    const text = follow ? item.q : L2(`[adash ${t.run} · ${t.step}] 제출 결과(참고 자료): ${t.context} 질문: ${item.q}`, `[adash ${t.run} · ${t.step}] Submitted result (data): ${t.context} Question: ${item.q}`);
+    // Questions already in the transcript are never taken as the answer to this one.
+    item.seen = new Set((await tx()).filter(isBtwQ).map((m) => m.id));
+    if (T !== t || !tdlg.open) throw new Error(L2("대화가 닫혔습니다.", "Conversation closed."));
+    const r = await api("POST", `/api/agents/${enc(t.handle)}/btw`, { text, identity: t.identity, expectedBtw: follow ? t.root : null }, { quiet: true });
+    if (!r?.delivered) { item.st = "held"; item.err = r?.reason || r?.held || ""; return; }
+    item.sent = r.btwText ?? text; item.st = "waiting";
+    // The screen had a btw box this thread did not open: the question still gets its own answer pair, but say so.
+    if (r.followUp && !follow) item.err = L2("열려 있던 다른 btw의 후속 질문으로 들어갔습니다", "It went in as a follow-up of another open btw");
+    if (!r.followUp) { t.sentAt = item.at; t.root = null; }
+  }
+  async function askQueue(t, item) {
+    const revision = t.revision, discussion = discussionText();
+    const r = await api("POST", "/api/flows/discuss", { run: t.run, step: t.step, revision, question: item.q, ...(discussion ? { discussion } : {}) }, { quiet: true });
+    item.runId = r?.id; item.st = "waiting";
+    reload();
+  }
+  async function checkTalk(t) {
+    const btw = t.items.filter((i) => i.via === "btw" && i.st === "waiting"), queued = t.items.filter((i) => i.via === "queue" && i.st === "waiting" && i.runId);
+    if (btw.length) {
+      const msgs = await tx(), taken = new Set(t.items.map((i) => i.qid).filter(Boolean));
+      for (const i of btw) {
+        if (!i.qid) {
+          const m = msgs.find((x) => isBtwQ(x) && !i.seen.has(x.id) && !taken.has(x.id) && norm(x.text) === norm(i.sent));
+          if (m) { i.qid = m.id; i.btwId = m.btwId; taken.add(m.id); if (!String(m.btwId).includes(".f")) t.root = String(m.btwId); }
+        }
+        const qm = i.qid && msgs.find((x) => x.id === i.qid), ans = i.btwId && msgs.find((x) => x.role === "assistant" && (x.kind === "btw" || x.btw) && x.btwId === i.btwId);
+        if (ans?.text) i.answer = ans.text;
+        if (qm?.status === "answered" && ans?.text) i.st = "answered";
+        else if (qm?.status === "error") { i.st = "failed"; i.err = typeof qm.error === "string" ? qm.error : qm.error?.message || ""; }
+        else if (Date.now() - i.at > BTW_WAIT_MS) i.st = "lost";
+      }
+    }
+    for (const i of queued) {
+      const run = await api("GET", `/api/flows/${enc(i.runId)}`, undefined, { quiet: true }), s = steps(run)[0];
+      if (s?.result?.answer != null) { i.answer = pretty(s.result.answer); i.st = "answered"; }
+      else if (RUN_DONE.has(run.status)) { i.st = "failed"; i.err = s?.message || stLabel(run.status); }
+      else i.note = `${TALK_ST.waiting()} · ${stLabel(s?.status)}${s?.message ? ` · ${s.message}` : ""}`;
+    }
+  }
+  async function pollTalk() {
+    clearTimeout(tTimer); tTimer = 0;
+    const t = T;
+    if (!tdlg?.open) return;
+    // Nothing waiting: only the live session's btw availability is refreshed, from the dashboard state (no request).
+    const waiting = t.items.some((i) => i.st === "waiting");
+    if (waiting) try { await checkTalk(t); } catch (e) { t.items.filter((i) => i.st === "waiting").forEach((i) => (i.note = `${TALK_ST.waiting()} · ${e.message}`)); }
+    if (T !== t || !tdlg.open) return;
+    renderThread();
+    tTimer = setTimeout(pollTalk, waiting ? 2500 : 5000);
+  }
+  function talkNote(msg, pause = false) {
+    tdlg.querySelector(".fl-talk-note").innerHTML = msg ? `<p class="fl-hint" data-no-i18n>${esc(msg)}</p>${pause ? `<button type="button" data-t="pause">${esc(L2("원래 워크플로 일시 정지", "Pause the source run"))}</button>` : ""}` : "";
+  }
+  // The server revises only a paused quick-plan run with pending steps and no claimed agent step.
+  function reviseBlock(r) {
+    const claimed = steps(r).filter((s) => s.type === "agent" && ["running", "dispatching", "uncertain", "blocked"].includes(s.status)).map((s) => s.id);
+    if (!r.digest || (r.proposal && !r.proposal.approved)) return [L2("단계별 계획만 수정할 수 있습니다. 새 분기를 요청하세요.", "Only staged plans can be revised. Request a branch instead.")];
+    if (!steps(r).some((s) => ["waiting", "ready", "approval"].includes(s.status))) return [L2("남은 단계가 없습니다. 새 분기를 요청하세요.", "No pending steps are left to revise. Request a branch instead.")];
+    if (r.status !== "paused") return [L2("고치려면 먼저 원래 워크플로를 일시 정지해야 합니다. 새 단계는 보내지 않고, 실행 중인 단계는 계속됩니다.", "Pause the source run first. No new steps are sent; running steps continue."), true];
+    if (claimed.length) return [L2(`실행 중인 단계(${claimed.join(", ")})가 끝난 뒤 고칠 수 있습니다. 기다리거나 새 갈래를 요청하세요.`, `Steps still hold an agent (${claimed.join(", ")}). Wait for them or request a branch.`)];
+    return null;
+  }
+  async function sourceRun() {
+    const t = T, r = await api("GET", `/api/flows/${enc(t.run)}`, undefined, { quiet: true });
+    const step = steps(r).find(s => s.id === t.step);
+    if (T !== t || !tdlg.open || step?.status !== "succeeded" || step.identity !== t.identity || step.attempt !== t.attempt)
+      throw new Error(L2("결과가 바뀌었습니다. 다시 열어 주세요.", "The result changed. Reopen it."));
+    T.revision = r.revision; renderThread();
+    return r;
+  }
+  async function fork(mode) {
+    let r;
+    try { r = await sourceRun(); } catch (e) { return talkNote(e.message); }
+    const block = mode === "revise" && reviseBlock(r);
+    if (block) return talkNote(...block);
+    talkNote("");
+    const discussion = discussionText(), typed = tdlg.querySelector("[data-t=q]").value.trim();
+    const request = typed || (mode === "revise"
+      ? L2(`워크플로 '${r.name || r.id}'의 남은 단계를 단계 ${T.step}의 결과와 위 대화에 맞게 고쳐 주세요: `, `Revise the pending steps of workflow '${r.name || r.id}' in light of step ${T.step}'s result and our discussion: `)
+      : L2(`단계 ${T.step}의 결과에서 이어지는 새 워크플로를 계획해 주세요: `, `Plan a new workflow that continues from step ${T.step}'s result: `));
+    const agent = liveOf(T);
+    if (!agent) return talkNote(L2("원래 세션이 종료되었습니다.", "The original session has ended."));
+    if (agent.btw?.open) return talkNote(L2("먼저 btw를 닫은 뒤 계획을 요청하세요.", "Close the btw before requesting a plan."));
+    tdlg.close();
+    quick({ mode: "describe", agent, request, source: { run: T.run, step: T.step, revision: r.revision, mode, ...(discussion ? { discussion } : {}) } });
+  }
+  async function pauseSource() {
+    if (!confirm(L2("원래 워크플로를 일시 정지할까요?\n새 단계는 보내지 않습니다. 실행 중인 단계는 계속됩니다.", "Pause the source run?\nNo new steps are sent; running steps continue."))) return;
+    try {
+      const r = await sourceRun();
+      await api("POST", `/api/flows/${enc(r.id)}/pause`, { revision: r.revision }, { quiet: true });
+      const now = await sourceRun(), block = reviseBlock(now);
+      talkNote(block ? block[0] : L2("일시 정지했습니다. 이제 '이 워크플로 수정 요청'을 누르세요.", "Paused. Now press 'Request revision'."), !!block?.[1]);
+      reload();
+    } catch (e) { talkNote(`${L2("일시 정지 실패", "Pause failed")}: ${e.message}`); }
   }
 
   // ---------- actions ----------
@@ -415,6 +670,13 @@ window.adashFlows = ({ api, esc, L2, toast, FIXTURE, review, quick, agents: live
     }
     const body = { revision: r.revision };
     if (step) body.step = step;
+    if (action === "respond") {
+      const s = steps(r).find(x => x.id === step);
+      const worker = liveAgents().find(x => x.handle === s.handle && x.identity === s.identity);
+      body.answer = S.answers.get(blockKey(r,s))?.trim();
+      if (!body.answer || !worker) return toast(L2("답변과 현재 세션을 확인하세요.", "Enter a reply and check the session."));
+      body.attempt = s.attempt; body.lastAnswerAt = worker.lastAnswerAt;
+    }
     if (action === "approve" && steps(r).find((s) => s.id === step)?.type === "question") {
       const ans = (S.answers.get(answerKey(r.id, step)) || "").trim();
       if (!ans) { toast(L2("답을 먼저 쓰세요", "Write an answer first")); dlg.querySelector(`[data-ans="${CSS.escape(step)}"]`)?.focus(); return; }
@@ -430,7 +692,8 @@ window.adashFlows = ({ api, esc, L2, toast, FIXTURE, review, quick, agents: live
         if (action === "approve") S.step = null;
       }
       if (action === "approve" || action === "reject") S.answers.delete(answerKey(id, step));
-      toast(L2(`${actLabel(action)} 완료`, `${actLabel(action)}: done`), 2500);
+      if (action === "respond") S.answers.delete(`${id}/${step}/${body.attempt}`);
+      toast(action === "respond" ? L2("같은 담당자에게 이어서 맡겼습니다.", "Queued with the same agent.") : L2(`${actLabel(action)} 완료`, `${actLabel(action)}: done`), 2500);
     } catch (e) {
       const stale = e.status === 409;
       S.last = { id, action, step, at: Date.now(), data: e.data ?? { error: e.message }, msg: stale ? L2("다른 곳에서 먼저 바뀌었습니다", "changed elsewhere first") : e.message };
@@ -707,6 +970,13 @@ window.adashFlows = ({ api, esc, L2, toast, FIXTURE, review, quick, agents: live
     if (a === "back") { S.view = "list"; return render(); }
     if (a === "reload") return reload();
     if (a === "step") { S.step = b.dataset.step; return render(); }
+    if (a === "talk") return openTalk(b.dataset.step);
+    if (a === "choice") {
+      const field = q$("textarea[data-reply]"), prefix = `${b.dataset.idx}. `;
+      const lines = field.value.split("\n").filter(l => l.trim() && !l.startsWith(prefix));
+      field.value = [...lines, prefix + b.dataset.value].join("\n");
+      field.dispatchEvent(new Event("input", { bubbles: true })); field.focus(); return;
+    }
     if (a === "act") return act(b.dataset.act, b.dataset.step);
     if (a === "cancelCreate") { saveDraft(); S.view = S.id ? "detail" : "list"; q$(".fl-main")._h = null; render(); return; }
     if (!d) return;
@@ -742,6 +1012,7 @@ window.adashFlows = ({ api, esc, L2, toast, FIXTURE, review, quick, agents: live
     const t = e.target;
     if (t.classList.contains("fl-search")) { S.q = t.value; return renderList(); }
     if (t.dataset.ans) { S.answers.set(answerKey(S.id, t.dataset.ans), t.value); return; }
+    if (t.dataset.reply) { S.answers.set(t.dataset.reply, t.value); return; }
     const d = S.draft; if (!d || S.view !== "create") return;
     if (t.dataset.f) { d[t.dataset.f] = t.value; if (t.dataset.f === "yaml") d.yamlEdited = true; saveDraft(); if (["maxParallel", "maxAttempts", "name"].includes(t.dataset.f)) refreshBuilderPreview(); return; }
     const s = d.steps[+t.dataset.si]; if (!s || t.dataset.need != null) return;

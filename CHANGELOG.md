@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Pick a new agent per task without a saved profile, split duplicate parallel assignments and insert checks between stages. Discuss completed results and request a branch or a revised plan before continuing.
+- Compare direct work with staged plans using `flow context`, `flow optimize` and `flow alternatives`. These commands do not start work.
+
 - Plan tasks from the board or chat. Ask a local agent to draft a workflow, or pick assignees and arrange tasks yourself. Edit and preview both before starting. Agents can submit a draft with `adash flow propose`.
 
 - A board shortcut opens a workflow waiting for an answer or approval. Questions show their full text above the reply controls; drafts are kept separate for each run. Reviews show each reviewer’s findings and earlier rounds together.

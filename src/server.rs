@@ -435,7 +435,7 @@ fn op_retry(sh: &Shared, a: &crate::collect::Agent) -> Result<Value, (u16, Strin
 
 /// A btw question: a follow-up when omp's btw box is open ("f" opens the follow-up input,
 /// verified), else "/btw <text>". Screen-checked before every key.
-fn op_btw(a: &crate::collect::Agent, text: &str) -> Result<Value, (u16, String)> {
+fn op_btw(a: &crate::collect::Agent, text: &str, expected: Option<&Value>) -> Result<Value, (u16, String)> {
     if a.agent_type != "omp" {
         return Err((501, "btw is an omp feature".into()));
     }
@@ -449,6 +449,11 @@ fn op_btw(a: &crate::collect::Agent, text: &str) -> Result<Value, (u16, String)>
     let _g = lk.plock();
     let screen = term::screen(&h).map_err(|e| (502, e))?;
     let state = crate::btw::screen_state(&screen);
+    if let Some(id) = expected {
+        if state.is_some() != id.is_string() || state.is_some() && btw_view(a, state)["btwId"] != *id {
+            return Err((409, "the open side conversation changed; refresh before asking".into()));
+        }
+    }
     let raw = |t: &str| term::send_text(&h, t).map(|_| ()).map_err(|e| (502, e));
     match state {
         Some(follow_input) => {
@@ -479,7 +484,7 @@ fn op_btw(a: &crate::collect::Agent, text: &str) -> Result<Value, (u16, String)>
 
 /// Close omp's btw box with Esc, only when the screen shows it open (Esc would otherwise
 /// interrupt the agent's turn).
-fn op_btw_close(a: &crate::collect::Agent) -> Result<Value, (u16, String)> {
+fn op_btw_close(a: &crate::collect::Agent, expected: Option<&Value>) -> Result<Value, (u16, String)> {
     if a.agent_type != "omp" {
         return Err((501, "btw is an omp feature".into()));
     }
@@ -487,6 +492,11 @@ fn op_btw_close(a: &crate::collect::Agent) -> Result<Value, (u16, String)> {
     let lk = term::send_lock(&h);
     let _g = lk.plock();
     let screen = term::screen(&h).map_err(|e| (502, e))?;
+    if let Some(id) = expected {
+        if !id.is_string() || btw_view(a, Some(false))["btwId"] != *id {
+            return Err((409, "the side conversation changed".into()));
+        }
+    }
     if crate::btw::screen_state(&screen).is_none() {
         BTW_OPEN.plock().insert(h, json!({"open": false}));
         return Ok(json!({"ok": true, "wasOpen": false}));
@@ -667,8 +677,13 @@ pub fn op_send_files(snap: &Snapshot, key: &str, text: &str, images: &[String], 
         return held("asking");
     }
     // a selection box of the harness is open: keys would answer it instead (even a forced send)
-    if let Some(v) = a.handle.as_deref().and_then(|h| term::screen(h).ok()).and_then(|l| crate::auth::approval(&a.agent_type, &l)) {
-        return held_why("dialog", v["question"].as_str().unwrap_or(""));
+    if let Some(lines) = a.handle.as_deref().and_then(|h| term::screen(h).ok()) {
+        if a.agent_type == "omp" && text.starts_with("[adash job ") && crate::btw::screen_state(&lines).is_some() {
+            return held("btw_open");
+        }
+        if let Some(v) = crate::auth::approval(&a.agent_type, &lines) {
+            return held_why("dialog", v["question"].as_str().unwrap_or(""));
+        }
     }
     if a.state == "trust" {
         // the harness waits for "trust this folder?": keep the message and deliver it after
@@ -3341,7 +3356,9 @@ fn handle(sh: &Shared, mut req: Request) {
         let ts_origin = sh.ts_host.as_ref().map(|h| format!("https://{h}"));
         let origin_ok = hdr("Origin")
             .is_none_or(|o| o == format!("http://127.0.0.1:{port}") || o == format!("http://localhost:{port}") || ts_origin.as_deref() == Some(o.as_str()));
-        if matches!(segs.as_slice(), ["api", "flows", _, "approve" | "reject"] | ["api", "flows", "start" | "suggest"]) && hdr("Origin").is_none() {
+        if matches!(segs.as_slice(), ["api", "flows", _, "approve" | "reject" | "respond"] | ["api", "flows", "start" | "suggest" | "discuss"])
+            && hdr("Origin").is_none()
+        {
             reply_json(req, 403, &json!({"error": "open the dashboard to approve or reject a workflow step"}));
             return;
         }
@@ -3687,11 +3704,15 @@ fn handle(sh: &Shared, mut req: Request) {
                 Err(e) => reply_json(req, 404, &json!({"error": e})),
             }
         }
-        (Method::Get, ["api", "agents", name, "file"]) => {
-            let ident = query.split('&').filter_map(|kv| kv.split_once('=')).find(|(k, _)| *k == "identity").map(|(_, v)| percent_decode(v));
-            let a = agent_for(sh, name, ident.as_deref()).ok();
-            let raw = query.split('&').filter_map(|kv| kv.split_once('=')).find(|(k, _)| *k == "path").map(|(_, v)| percent_decode(v)).unwrap_or_default();
-            match a.ok_or((404, format!("unknown agent {name}"))).and_then(|a| with_ctx(sh, &a, |ctx| serve_file(ctx, &raw))) {
+        (Method::Get, ["api", "agents", name, "file"] | ["api", "flows", name, "artifact"]) => {
+            let q = |key: &str| query.split('&').filter_map(|kv| kv.split_once('=')).find(|(k, _)| *k == key).map(|(_, v)| percent_decode(v));
+            let raw = q("path").unwrap_or_default();
+            let file = if segs[1] == "flows" {
+                crate::workflow::artifact_path(name, &q("step").unwrap_or_default(), &raw).map_err(|e| (404, e)).and_then(|path| file_response(path, true))
+            } else {
+                agent_for(sh, name, q("identity").as_deref()).and_then(|a| with_ctx(sh, &a, |ctx| serve_file(ctx, &raw)))
+            };
+            match file {
                 Ok((ct, path, md)) => {
                     // validators: the same path is often rewritten in place (figure regenerated)
                     let mtime = md.modified().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).unwrap_or_default();
@@ -3898,7 +3919,13 @@ fn api(sh: &Shared, method: &Method, segs: &[&str], body: &str, query: &str) -> 
                 return Err((413, "workflow request exceeds 1 MiB".into()));
             }
             let state = match (method, segs) {
-                (Method::Post, ["api", "jobs", ..] | ["api", "flows"] | ["api", "flows", "start" | "suggest" | "preview"]) => snap(),
+                (
+                    Method::Post,
+                    ["api", "jobs", ..]
+                    | ["api", "flows"]
+                    | ["api", "flows", _, "respond" | "retry"]
+                    | ["api", "flows", "start" | "suggest" | "discuss" | "preview" | "context" | "optimize" | "alternatives"],
+                ) => snap(),
                 _ => Snapshot::default(),
             };
             crate::workflow::api(method, &segs[1..], &j, &state).map(|v| (200, v)).map_err(|e| {
@@ -4423,13 +4450,18 @@ fn api(sh: &Shared, method: &Method, segs: &[&str], body: &str, query: &str) -> 
             let path = a.session_path.clone().ok_or((404, "no session file mapped to this agent yet".to_string()))?;
             Ok((200, crate::usage_hourly::view(&a.agent_type, &path, hours)))
         }
-        (Method::Post, ["api", "agents", name, "btw"]) => {
+        (Method::Post, ["api", "agents", name, "btw"] | ["api", "agents", name, "btw", "close"]) => {
             let a = find(&sh.snap.plock().agents, name).cloned().ok_or((404, format!("unknown agent {name}")))?;
-            op_btw(&a, j["text"].as_str().unwrap_or("")).map(|v| (200, v))
-        }
-        (Method::Post, ["api", "agents", name, "btw", "close"]) => {
-            let a = find(&sh.snap.plock().agents, name).cloned().ok_or((404, format!("unknown agent {name}")))?;
-            op_btw_close(&a).map(|v| (200, v))
+            if let Some(identity) = j.get("identity") {
+                if a.hidden || !a.mapping_exact || identity != &a.identity || a.handle.as_deref() != Some(*name) {
+                    return Err((409, "the result's session has changed".into()));
+                }
+                if segs.len() == 4 && (a.draft.is_some() || a.queued.is_some() || a.auth.is_some() || a.ask.is_some()) {
+                    return Err((409, "agent has pending input; try again after it clears".into()));
+                }
+            }
+            if segs.len() == 5 { op_btw_close(&a, j.get("expectedBtw")) } else { op_btw(&a, j["text"].as_str().unwrap_or(""), j.get("expectedBtw")) }
+                .map(|v| (200, v))
         }
         (Method::Post, ["api", "agents", name, "retry"]) => {
             let a = find(&sh.snap.plock().agents, name).cloned().ok_or((404, format!("unknown agent {name}")))?;
@@ -5213,7 +5245,10 @@ pub fn op_stat(ctx: &Ctx, paths: &[Value], bases: &[String]) -> Result<Value, (u
 }
 
 fn serve_file(ctx: &Ctx, raw: &str) -> Result<(&'static str, std::path::PathBuf, std::fs::Metadata), (u16, String)> {
-    let canon = ctx.resolve(raw)?.path;
+    file_response(ctx.resolve(raw)?.path, false)
+}
+
+fn file_response(canon: std::path::PathBuf, evidence: bool) -> Result<(&'static str, std::path::PathBuf, std::fs::Metadata), (u16, String)> {
     let md = std::fs::metadata(&canon).map_err(|e| (404, e.to_string()))?;
     if !md.is_file() {
         return Err((400, "not a file".into()));
@@ -5223,6 +5258,7 @@ fn serve_file(ctx: &Ctx, raw: &str) -> Result<(&'static str, std::path::PathBuf,
         "png" | "jpg" | "jpeg" | "gif" | "webp" | "svg" | "pdf" | "md" | "markdown" | "txt" => {
             mime_for(&format!("x.{ext}")).unwrap_or("application/octet-stream")
         }
+        "json" | "csv" | "tsv" if evidence => "text/plain; charset=utf-8",
         _ => return Err((415, "unsupported file type".into())),
     };
     if md.len() > FILE_CAP {

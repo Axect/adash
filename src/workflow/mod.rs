@@ -2,7 +2,9 @@
 //! share the same validation, identity gates, run revisions and recovery rules.
 pub mod cli;
 mod compile;
+mod continuation;
 mod engine;
+mod optimize;
 mod planning;
 mod proposal;
 mod review;
@@ -68,6 +70,32 @@ fn text<'a>(v: &'a Value, k: &str) -> &'a str {
 }
 fn steps(v: &Value) -> &[Value] {
     v["steps"].as_array().map(Vec::as_slice).unwrap_or_default()
+}
+
+pub(crate) fn artifact_path(id: &str, step: &str, path: &str) -> Res<std::path::PathBuf> {
+    submitted_path(&db()?.get(id)?, step, path)
+}
+
+// Resolve only paths explicitly reported as evidence, never arbitrary strings from the answer.
+fn submitted_path(run: &Value, step: &str, path: &str) -> Res<std::path::PathBuf> {
+    fn listed(v: &Value, p: &str) -> bool {
+        match v {
+            Value::String(s) => s == p,
+            Value::Array(a) => a.iter().any(|v| listed(v, p)),
+            Value::Object(o) => o.values().any(|v| listed(v, p)),
+            _ => false,
+        }
+    }
+    let result = &steps(run).iter().find(|s| s["id"] == step && s["status"] == "succeeded").ok_or("no completed result")?["result"];
+    if path.is_empty() || !["files", "artifacts", "figure", "pdf", "protocol"].iter().any(|key| listed(&result[*key], path)) {
+        return Err("not a submitted file".into());
+    }
+    let root = review::workspace(text(run, "cwd"))?;
+    let canonical = review::path_in(&root, path)?;
+    if canonical.strip_prefix(&root).map_err(|_| "outside workspace")?.components().any(|part| part.as_os_str().to_string_lossy().starts_with('.')) {
+        return Err("hidden files cannot be opened here".into());
+    }
+    Ok(canonical)
 }
 
 pub fn owns(handle: Option<&str>) -> bool {
@@ -212,7 +240,9 @@ pub fn api(method: &Method, route: &[&str], j: &Value, snap: &Snapshot) -> Res<V
         }
         (Method::Get, ["flows"]) => Ok(Value::Array(db()?.list()?)),
         (Method::Post, ["flows", "plan"]) => plan(j),
+        (Method::Post, ["flows", op @ ("context" | "optimize" | "alternatives")]) => optimize::advise(op, j, snap),
         (Method::Post, ["flows", "suggest"]) => planning::suggest(j, snap),
+        (Method::Post, ["flows", "discuss"]) => planning::discuss(j, snap),
         (Method::Post, ["flows", "propose"]) => planning::propose(j, snap),
         (Method::Post, ["flows", "preview"]) => planning::prepare(j, snap, false),
         (Method::Post, ["flows", "start"]) => planning::prepare(j, snap, true),
@@ -220,6 +250,7 @@ pub fn api(method: &Method, route: &[&str], j: &Value, snap: &Snapshot) -> Res<V
         (Method::Post, ["flows", "review"]) => create(review::prepare(j)?, snap),
         (Method::Get, ["flows", id]) => db()?.get(id),
         (Method::Get, ["flows", id, "events"]) => Ok(Value::Array(db()?.events(id)?)),
+        (Method::Post, ["flows", id, act @ ("respond" | "retry")]) => apply(id, act, |r| engine::recover_step(r, act, j, snap)),
         (Method::Post, ["flows", id, act]) => apply(id, act, |r| engine::control(r, act, j)),
         (Method::Post, ["jobs", attempt, act]) => {
             let (id, _) = attempt.split_once('-').ok_or("expected an attempt id")?;

@@ -1,0 +1,22 @@
+.fl-evidence { min-width: 0; margin: 12px 0; padding: 14px; border: 1px solid var(--border); border-radius: 9px; background: var(--card); color: var(--fg); font-size: max(14px, var(--fs-m)); line-height: 1.65; overflow-wrap: anywhere; }
+.fl-evidence header { color: var(--muted); font-weight: 600; }
+.fl-evidence .ev-section { display: grid; grid-template-columns: minmax(84px, 16%) minmax(0, 1fr); gap: 12px; margin: 12px 0; }
+.fl-evidence .ev-section:first-of-type { padding: 12px; background: var(--bg-sub); border-radius: 6px; border-left: 3px solid var(--accent); font-weight: 600; }
+.fl-evidence .ev-text { white-space: pre-wrap; }
+.fl-evidence ul { margin: 0; padding-left: 1.25em; }
+.fl-evidence dl { display: grid; grid-template-columns: minmax(84px, 22%) minmax(0, 1fr); gap: 8px; margin: 8px 0; }
+.fl-evidence dd { margin: 0; }
+.fl-evidence dt { color: var(--muted); }
+.fl-evidence .ev-files { display: flex; flex-wrap: wrap; align-items: baseline; gap: 6px 12px; padding: 6px 0; }
+.fl-evidence a, .fl-evidence summary { color: var(--ui-link); cursor: pointer; }
+.fl-evidence .ev-figure { display: block; text-align: center; }
+.fl-evidence img { max-width: 100%; max-height: 42vh; object-fit: contain; border-radius: 6px; }
+.fl-evidence details { padding: 6px 0; margin: 0; }
+.fl-evidence .ev-raw summary { color: var(--muted); }
+.fl-evidence .ev-table { overflow-x: auto; }
+.fl-evidence table { border-collapse: collapse; font-variant-numeric: tabular-nums; width: 100%; }
+.fl-evidence td, .fl-evidence th { padding: 4px 8px; border-bottom: 1px solid var(--border); text-align: left; }
+@media (max-width: 640px) {
+  .fl-evidence { padding: 10px; }
+  .fl-evidence .ev-section { grid-template-columns: minmax(0, 1fr); gap: 4px; }
+}

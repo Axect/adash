@@ -8,6 +8,67 @@ fn graph(yaml: &str) -> Res<Value> {
 }
 
 #[test]
+fn only_an_idle_original_session_can_resume_a_block_once() {
+    let a = crate::collect::Agent {
+        mapping_exact: true,
+        identity: "original".into(),
+        handle: Some("t1".into()),
+        prompt: "[adash job w-0-1-1] Read the brief".into(),
+        state: "working".into(),
+        last_answer_at: Some(42),
+        ..Default::default()
+    };
+    let mut snap = Snapshot { agents: vec![a], ..Default::default() };
+    let mut run = json!({"status":"blocked","revision":4,"steps":[{"id":"write","type":"agent","confirmed":true,"attempt":"w-0-1-1","attemptNo":1,"identity":"original","handle":"t1","status":"blocked","message":"Choose the format."}]});
+    let body = json!({"revision":4,"attempt":"w-0-1-1","step":"write","answer":"PDF","lastAnswerAt":42});
+    assert!(engine::recover_step(&mut run, "respond", &body, &snap).is_err());
+    assert!(engine::recover_step(&mut run, "retry", &body, &snap).is_err());
+    snap.agents[0].state = "done".into();
+    snap.agents[0].identity = "rebound".into();
+    assert!(engine::recover_step(&mut run, "respond", &body, &snap).is_err());
+    snap.agents[0].identity = "original".into();
+    let mut stale = body.clone();
+    stale["lastAnswerAt"] = json!(41);
+    assert!(engine::recover_step(&mut run, "respond", &stale, &snap).is_err());
+    engine::recover_step(&mut run, "respond", &body, &snap).unwrap();
+    assert_eq!(run["steps"][0]["response"]["answer"], "PDF");
+    assert_eq!(run["steps"][0]["status"], "waiting");
+    assert!(engine::recover_step(&mut run, "respond", &body, &snap).is_err());
+    assert!(engine::job(&mut run, "w-0-1-1", "submit", &json!({"handle":"t1","result":{"answer":"late"}}), &snap).is_err());
+}
+
+#[test]
+fn artifacts_must_be_named_in_a_completed_result() {
+    let dir = crate::util::home().join("ai_tmp").join(format!("adash-evidence-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("metrics.csv");
+    std::fs::write(&path, "value\\n1").unwrap();
+    let mut run =
+        json!({"cwd":dir,"steps":[{"id":"s","status":"succeeded","result":{"files":{"metrics":"metrics.csv","outside":"../other.csv"},"answer":"raw.csv"}}]});
+    assert_eq!(submitted_path(&run, "s", "metrics.csv").unwrap(), path.canonicalize().unwrap());
+    assert!(submitted_path(&run, "s", "raw.csv").is_err());
+    assert!(submitted_path(&run, "s", "../other.csv").is_err());
+    assert!(submitted_path(&run, "other", "metrics.csv").is_err());
+    run["steps"][0]["status"] = json!("running");
+    assert!(submitted_path(&run, "s", "metrics.csv").is_err());
+    std::fs::remove_file(path).unwrap();
+    std::fs::remove_dir(dir).unwrap();
+}
+
+#[test]
+fn result_branch_and_verification_keep_the_original_inputs() {
+    let source = json!({"id":"prior","result":{"answer":"evidence"}});
+    let run = json!({"digest":"draft","sourceInputs":[source],"steps":[
+        {"id":"check","verify":true,"type":"agent","needs":[],"result":{"answer":"confirmed"}},
+        {"id":"accept","type":"approval","needs":["check"],"result":{"at":17}}
+    ]});
+    let inputs = engine::job_inputs(&run, &json!({"needs":["accept"]}));
+    assert!(inputs.contains(&source));
+    assert!(inputs.iter().any(|s| s["result"]["answer"] == "confirmed"));
+    assert_eq!(engine::job_inputs(&run, &run["steps"][0]), vec![source]);
+}
+
+#[test]
 fn human_gate_keeps_the_approved_work_in_the_handoff() {
     let mut run = json!({"steps":[
         {"id":"draft","type":"agent","result":{"text":"draft A"}},

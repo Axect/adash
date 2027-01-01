@@ -90,6 +90,10 @@ const USAGE: &str = "adash — agent dashboard (tmux backend)
   adash reviewer list | resolve [--project P] [--group G] | add ID --harness H --model M [--effort E]
   adash reviewer group create ID --members A,B | group default ID [--project P]
   adash flow review FILE [--group G] [--reviewers A,B] [--note TEXT] [--mode accept|discuss|free|propose]
+  adash flow context [--cwd DIR] [--project P] [--group G]   local workers and review constraints
+  adash flow optimize|alternatives FILE [--cwd DIR] (or --body JSON)   compare a staged plan with direct work; no dispatch
+    Agent rows may omit the target and specify role, model, resources:{read:[],write:[]}; type review selects reviewers.
+    Optional policy: {maxParallel:4,allowNewSessions:true,preferExistingSessions:true,strategy:balanced|speed|cost|quality}
   adash flow propose FILE [--cwd DIR] (or --body JSON)   submit for human editing and approval, never start
     JSON: {\"name\":\"Draft\",\"stages\":[[{\"type\":\"agent\",\"agent\":\"HANDLE\",\"prompt\":\"Draft it\"}],[{\"type\":\"approval\",\"prompt\":\"Keep it?\"}]]}
   adash flow validate|plan|run FILE [--cwd DIR] [--input key=value]   plan or start a local adash/v1 workflow

@@ -187,6 +187,11 @@ impl Store {
             if let Some(o) = run.as_object_mut() {
                 o.remove("inputs");
                 o.remove("proposal");
+                // Continued runs carry another run's results and the user's question as data.
+                o.remove("sourceInputs");
+            }
+            if let Some(source) = run.get_mut("source").and_then(Value::as_object_mut) {
+                source.remove("discussion");
             }
             if let Some(review) = run.get_mut("review").and_then(Value::as_object_mut) {
                 review.retain(|k, _| matches!(k.as_str(), "round" | "file"));
@@ -229,39 +234,54 @@ impl Store {
         }
         let mut conn = self.lock();
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate).map_err(db_err)?;
-        let row: Option<(String, i64, i64, String)> = tx
-            .query_row("SELECT doc, revision, updated_at, status FROM runs WHERE id = ?1", [id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))
-            .optional()
-            .map_err(db_err)?;
-        let (text, revision, updated, old_status) = row.ok_or_else(|| format!("workflow run {id} not found"))?;
-        let before: Value = serde_json::from_str(&text).map_err(|e| format!("workflow run {id}: {e}"))?;
-        let mut doc = before.clone();
+        let row = load(&tx, id)?;
+        let mut doc = row.doc.clone();
         let out = f(&mut doc)?;
-        {
-            let obj = doc.as_object_mut().ok_or("run must stay an object")?;
-            for key in ["id", "createdAt", "revision", "updatedAt"] {
-                restore(obj, &before, key);
-            }
-        }
-        if doc == before {
-            return Ok(out);
-        }
-        let status = validate(&doc)?.to_string();
-        let now = now_ms().max(updated);
-        let revision = revision + 1;
-        let obj = doc.as_object_mut().ok_or("run must stay an object")?;
-        obj.insert("revision".into(), json!(revision));
-        obj.insert("updatedAt".into(), json!(now));
-        let steps = step_changes(Some(&before), &doc);
-        let text = serde_json::to_string(&doc).map_err(|e| e.to_string())?;
-        tx.execute(
-            "UPDATE runs SET updated_at = ?2, revision = ?3, status = ?4, active = ?5, unfinished = ?6, doc = ?7 WHERE id = ?1",
-            params![id, now, revision, status, is_active(&status), is_unfinished(&status), text],
-        )
-        .map_err(db_err)?;
-        insert_event(&tx, id, now, revision, event, Some(&old_status), &status, &steps)?;
+        save(&tx, id, event, &row, doc)?;
         tx.commit().map_err(db_err)?;
         Ok(out)
+    }
+
+    /// [`Store::update`] for two different runs in one transaction: either both documents
+    /// are written (each with its own revision and event) or neither is. An unchanged
+    /// document writes nothing for that run.
+    pub fn update_pair<T>(&self, first: (&str, &str), second: (&str, &str), f: impl FnOnce(&mut Value, &mut Value) -> Res<T>) -> Res<T> {
+        if first.0 == second.0 {
+            return Err("workflow pair update needs two different runs".into());
+        }
+        if first.1.trim().is_empty() || second.1.trim().is_empty() {
+            return Err("workflow event name is empty".into());
+        }
+        let mut conn = self.lock();
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate).map_err(db_err)?;
+        let (a, b) = (load(&tx, first.0)?, load(&tx, second.0)?);
+        let (mut da, mut db) = (a.doc.clone(), b.doc.clone());
+        let out = f(&mut da, &mut db)?;
+        save(&tx, first.0, first.1, &a, da)?;
+        save(&tx, second.0, second.1, &b, db)?;
+        tx.commit().map_err(db_err)?;
+        Ok(out)
+    }
+
+    /// Run `id` together with whether step `step` is unchanged since revision `since`:
+    /// `since` is a revision the run reached and no later event touched that step.
+    /// Both are read from one snapshot of the database.
+    pub fn get_since(&self, id: &str, step: &str, since: i64) -> Res<(Value, bool)> {
+        let mut conn = self.lock();
+        let tx = conn.transaction().map_err(db_err)?;
+        let row = load(&tx, id)?;
+        if since < 1 || since > row.revision {
+            return Ok((row.doc, false));
+        }
+        let mut st = tx.prepare_cached("SELECT steps FROM events WHERE run_id = ?1 AND revision > ?2").map_err(db_err)?;
+        let rows = st.query_map(params![id, since], |r| r.get::<_, String>(0)).map_err(db_err)?;
+        for text in rows {
+            let changes: Value = serde_json::from_str(&text.map_err(db_err)?).map_err(|e| format!("workflow run {id} event: {e}"))?;
+            if changes.as_array().into_iter().flatten().any(|c| c["id"] == step) {
+                return Ok((row.doc, false));
+            }
+        }
+        Ok((row.doc, true))
     }
 
     /// Event history of run `id`, oldest first (at most the newest [`EVENT_LIMIT`]):
@@ -317,6 +337,51 @@ fn migrate(conn: &mut Connection) -> Res<()> {
         tx.commit().map_err(db_err)?;
     }
     Ok(())
+}
+
+struct Row {
+    doc: Value,
+    revision: i64,
+    updated: i64,
+    status: String,
+}
+
+fn load(tx: &rusqlite::Transaction, id: &str) -> Res<Row> {
+    let row: Option<(String, i64, i64, String)> = tx
+        .query_row("SELECT doc, revision, updated_at, status FROM runs WHERE id = ?1", [id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))
+        .optional()
+        .map_err(db_err)?;
+    let (text, revision, updated, status) = row.ok_or_else(|| format!("workflow run {id} not found"))?;
+    let doc = serde_json::from_str(&text).map_err(|e| format!("workflow run {id}: {e}"))?;
+    Ok(Row { doc, revision, updated, status })
+}
+
+/// Write `doc` over the loaded `row` with the next revision and an event, unless it is unchanged.
+fn save(tx: &rusqlite::Transaction, id: &str, event: &str, row: &Row, mut doc: Value) -> Res<()> {
+    let before = &row.doc;
+    {
+        let obj = doc.as_object_mut().ok_or("run must stay an object")?;
+        for key in ["id", "createdAt", "revision", "updatedAt"] {
+            restore(obj, before, key);
+        }
+    }
+    if doc == *before {
+        return Ok(());
+    }
+    let status = validate(&doc)?.to_string();
+    let now = now_ms().max(row.updated);
+    let revision = row.revision + 1;
+    let obj = doc.as_object_mut().ok_or("run must stay an object")?;
+    obj.insert("revision".into(), json!(revision));
+    obj.insert("updatedAt".into(), json!(now));
+    let steps = step_changes(Some(before), &doc);
+    let text = serde_json::to_string(&doc).map_err(|e| e.to_string())?;
+    tx.execute(
+        "UPDATE runs SET updated_at = ?2, revision = ?3, status = ?4, active = ?5, unfinished = ?6, doc = ?7 WHERE id = ?1",
+        params![id, now, revision, status, is_active(&status), is_unfinished(&status), text],
+    )
+    .map_err(db_err)?;
+    insert_event(tx, id, now, revision, event, Some(&row.status), &status, &steps)
 }
 
 fn restore(obj: &mut Map<String, Value>, before: &Value, key: &str) {
@@ -642,6 +707,57 @@ mod tests {
         })
         .unwrap();
         assert_eq!(db.board().unwrap()["next"], Value::Null);
+    }
+
+    #[test]
+    fn pair_update_is_atomic_and_since_tracks_step_changes() {
+        let s = Store::memory().unwrap();
+        s.create(&run("a", "paused")).unwrap();
+        s.create(&run("b", "approval")).unwrap();
+        let err = s.update_pair(("a", "superseded"), ("b", "plan_approved"), |a, b| {
+            a["status"] = json!("cancelled");
+            b["status"] = json!("Bad");
+            Ok(())
+        });
+        assert!(err.is_err());
+        assert_eq!(s.get("a").unwrap()["revision"], 1);
+        s.update_pair(("a", "superseded"), ("b", "noop"), |a, _| {
+            a["status"] = json!("cancelled");
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!((s.get("a").unwrap()["revision"].as_i64(), s.get("b").unwrap()["revision"].as_i64()), (Some(2), Some(1)));
+        assert_eq!(s.events("a").unwrap().last().unwrap()["event"], "superseded");
+        assert!(s.update_pair(("a", "x"), ("a", "y"), |_, _| Ok(())).is_err());
+        s.update("b", "note", |v| {
+            v["note"] = json!(1);
+            Ok(())
+        })
+        .unwrap();
+        assert!(s.get_since("b", "draft", 1).unwrap().1);
+        s.update("b", "draft", |v| {
+            step_mut(v, "draft")["status"] = json!("succeeded");
+            Ok(())
+        })
+        .unwrap();
+        assert!(!s.get_since("b", "draft", 2).unwrap().1);
+        assert!(s.get_since("b", "draft", 3).unwrap().1);
+        assert!(s.get_since("b", "review", 1).unwrap().1);
+        assert!(!s.get_since("b", "review", 4).unwrap().1);
+        assert!(!s.get_since("b", "review", 0).unwrap().1);
+    }
+
+    #[test]
+    fn list_hides_continuation_payloads() {
+        let s = Store::memory().unwrap();
+        let mut r = run("c", "running");
+        r["source"] = json!({"run":"a","step":"draft","revision":2,"mode":"branch","discussion":"private question"});
+        r["sourceInputs"] = json!([{"id":"draft","status":"succeeded","result":{"answer":"private"}}]);
+        s.create(&r).unwrap();
+        let listed = &s.list().unwrap()[0];
+        assert!(listed.get("sourceInputs").is_none());
+        assert_eq!(listed["source"], json!({"run":"a","step":"draft","revision":2,"mode":"branch"}));
+        assert!(!serde_json::to_string(listed).unwrap().contains("private"));
     }
 
     #[test]

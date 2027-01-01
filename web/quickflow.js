@@ -12,6 +12,7 @@ window.adashQuickFlow = ({ api, esc, L2, toast, FIXTURE, agents: liveAgents, ope
   const S = {
     dlg: null, view: "home", shown: "", cwd: "", name: "", stages: [], ask: { agent: "", request: "" }, proposal: null, pending: null, notes: [],
     profiles: null, profErr: "", profLoading: false, preview: null, previewPlan: "", accepted: false, busy: "", err: "", stale: false, tried: false, focus: "", saveT: 0, quiet: false,
+    catalog: null, deny: [], catalogLoading: false,
   };
 
   const step = (kind, prompt = "") => ({ kind, to: "", prompt });
@@ -48,15 +49,17 @@ window.adashQuickFlow = ({ api, esc, L2, toast, FIXTURE, agents: liveAgents, ope
   }
   const saveSoon = () => { clearTimeout(S.saveT); S.saveT = setTimeout(saveDraft, 300); };
   const cleanStages = (list) => (Array.isArray(list) ? list : [])
-    .map((x) => ({ steps: (Array.isArray(x?.steps) ? x.steps : []).filter((s) => KINDS.includes(s?.kind)).map((s) => ({ kind: s.kind, to: s.kind === "agent" ? String(s.to || "") : "", prompt: String(s.prompt || "") })) }))
+    .map((x) => ({ steps: (Array.isArray(x?.steps) ? x.steps : []).filter((s) => KINDS.includes(s?.kind)).map((s) => ({
+      kind: s.kind, to: s.kind === "agent" ? String(s.to || "") : "", prompt: String(s.prompt || ""), verify: s.verify === true, launch: s.launch,
+    })) }))
     .filter((x) => x.steps.length);
   function loadDraft() {
     let d = null;
     try { d = JSON.parse(localStorage.getItem(KEY) || "null"); } catch { /* unreadable draft: start fresh */ }
     if (d?.v !== 1) return;
     S.cwd = String(d.cwd || ""); S.name = String(d.name || ""); S.stages = cleanStages(d.stages);
-    S.ask = { agent: String(d.ask?.agent || ""), request: String(d.ask?.request || "") };
-    S.proposal = d.proposal?.id ? { id: String(d.proposal.id), revision: d.proposal.revision, request: String(d.proposal.request || ""), planner: String(d.proposal.planner || "") } : null;
+    S.ask = { agent: String(d.ask?.agent || ""), request: String(d.ask?.request || ""), source: d.ask?.source };
+    S.proposal = d.proposal?.id ? { id: String(d.proposal.id), revision: d.proposal.revision, request: String(d.proposal.request || ""), planner: String(d.proposal.planner || ""), source: d.proposal.source } : null;
     if (["describe", "direct"].includes(d.view)) S.view = d.view;
   }
   const editorUsed = () => !!S.name.trim() || S.stages.some((st) => st.steps.some((s) => s.prompt.trim() || s.to));
@@ -78,7 +81,8 @@ window.adashQuickFlow = ({ api, esc, L2, toast, FIXTURE, agents: liveAgents, ope
       stages: S.stages.map((st) => st.steps.map((s) => {
         const prompt = s.prompt.trim();
         if (s.kind !== "agent") return { type: s.kind, prompt };
-        return s.to.startsWith("p:") ? { type: "agent", profile: s.to.slice(2), prompt } : { type: "agent", agent: s.to.slice(2), prompt };
+        const target = s.to === "new" ? { launch: s.launch } : s.to.startsWith("p:") ? { profile: s.to.slice(2) } : { agent: s.to.slice(2) };
+        return { type: "agent", ...target, prompt, ...(s.verify ? { verify: true } : {}) };
       })),
     };
   }
@@ -87,7 +91,7 @@ window.adashQuickFlow = ({ api, esc, L2, toast, FIXTURE, agents: liveAgents, ope
     const stages = (Array.isArray(plan?.stages) ? plan.stages : []).map((st) => ({
       steps: (Array.isArray(st) ? st : []).flatMap((r) => {
         if (r?.type === "approval" || r?.type === "question") return [{ kind: r.type, to: "", prompt: String(r.prompt ?? "") }];
-        if (r?.type === "agent") return [{ kind: "agent", to: r.profile ? `p:${r.profile}` : r.agent ? `a:${r.agent}` : "", prompt: String(r.prompt ?? "") }];
+        if (r?.type === "agent") return [{ kind: "agent", to: r.launch ? "new" : r.profile ? `p:${r.profile}` : r.agent ? `a:${r.agent}` : "", launch: r.launch && { ...r.launch }, verify: !!r.verify, prompt: String(r.prompt ?? "") }];
         notes.push(L2(`알 수 없는 종류의 할 일(${r?.type ?? "?"})은 뺐습니다.`, `Left out a task of unknown kind (${r?.type ?? "?"}).`));
         return [];
       }),
@@ -110,11 +114,16 @@ window.adashQuickFlow = ({ api, esc, L2, toast, FIXTURE, agents: liveAgents, ope
         if (s.kind === "agent") {
           const id = s.to.slice(2);
           if (!s.to) out.push(`${where}: ${L2("누구에게 맡길지 고르세요.", "choose who does it.")}`);
-          else if (s.to.startsWith("a:")) {
+          else if (s.to === "new") {
+            if (!s.launch?.harness || !s.launch.model) out.push(`${where}: ${L2("새 에이전트의 모델을 고르세요.", "Choose a model for the new session.")}`);
+          } else if (s.to.startsWith("a:")) {
             if (cwd && !here.has(id)) out.push(`${where}: ${L2("이 폴더에서 실행 중인 에이전트가 아닙니다. 다른 받는 사람을 고르세요.", "that agent is not running in this folder. Choose another recipient.")}`);
             if (seen.has(id)) out.push(`${where}: ${L2("같은 에이전트에게 동시에 두 가지를 맡길 수 없습니다. 다음 단계로 옮기거나 다른 받는 사람을 고르세요.", "one agent cannot take two tasks at once. Move one to a later stage or choose someone else.")}`);
             seen.add(id);
           } else if (S.profiles && !S.profiles.some((p) => p.id === id)) out.push(`${where}: ${L2("없는 프로필입니다. 다른 받는 사람을 고르세요.", "that profile no longer exists. Choose another recipient.")}`);
+          const worker = s.to === "new" ? s.launch : s.to.startsWith("a:") ? agents().find(a => a.handle === id) : S.profiles?.find(p => p.id === id);
+          if (s.verify && worker && S.deny.some(d => d.trim() && [worker.name, worker.id, worker.model].some(v => v?.toLowerCase().includes(d.trim().toLowerCase()))))
+            out.push(`${where}: ${L2("검토 제외 정책에 해당합니다. 다른 검증자를 고르세요.", "Excluded by review policy. Choose another verifier.")}`);
         }
         if (!s.prompt.trim()) out.push(`${where}: ${s.kind === "agent" ? L2("무엇을 할지 쓰세요.", "write what to do.") : L2("나에게 보여 줄 내용을 쓰세요.", "write what you will be shown.")}`);
       });
@@ -168,6 +177,12 @@ window.adashQuickFlow = ({ api, esc, L2, toast, FIXTURE, agents: liveAgents, ope
       <p class="qf-note">${esc(L2("어느 쪽이든 시작 전에 받는 사람과 지시 전체를 보여 주고, 확인해야만 시작합니다.", "Either way, every recipient and full instruction is shown before anything starts, and it starts only after you confirm."))}</p>`, ""];
   }
 
+  function sourceNote(source) {
+    if (!source) return "";
+    const caption = source.mode === "revise" ? L2("남은 단계 수정 · 승인하면 일시 정지된 원본 대신 새 계획을 실행합니다.", "Revise remaining tasks. Approval replaces the paused run's remaining work.")
+      : L2("새 분기 · 원본은 그대로 두고 선택한 결과에서 시작합니다.", "New branch. Continue from this result without changing the original.");
+    return `<p class="qf-safe">${esc(caption)} <code>${esc(source.run)} · ${esc(source.step)}</code></p>`;
+  }
   function describeHtml() {
     const list = agents(), a = list.find((x) => x.handle === S.ask.agent), req = S.ask.request.trim();
     if (!list.length) return [`<div class="qf-empty"><p>${esc(L2("이 기기에서 실행 중인 에이전트가 없습니다. 먼저 에이전트를 시작하거나, 직접 지정으로 새 세션을 맡기세요.", "No agent is running on this machine. Start one first, or use Assign directly to hand tasks to new sessions."))}</p>
@@ -182,7 +197,8 @@ window.adashQuickFlow = ({ api, esc, L2, toast, FIXTURE, agents: liveAgents, ope
     return [`<div class="qf-sec">
         <p class="qf-lead">${esc(L2("하고 싶은 일을 평소 말로 적으세요. 고른 에이전트가 단계와 받는 사람을 나눈 계획을 써서 돌려줍니다.", "Describe what you want in plain words. The agent you pick sends back a plan split into stages and recipients."))}</p>
         <label class="qf-fld"><span>${esc(L2("계획을 쓸 에이전트", "Agent that writes the plan"))}</span>
-          <select data-k="askAgent"><option value="">${esc(L2("에이전트를 고르세요", "Choose an agent"))}</option>${gone}${opts}</select></label>
+          <select data-k="askAgent" ${S.ask.source ? "disabled" : ""}><option value="">${esc(L2("에이전트를 고르세요", "Choose an agent"))}</option>${gone}${opts}</select></label>
+        ${sourceNote(S.ask.source)}
         ${info}
         <label class="qf-fld"><span>${esc(L2("하고 싶은 일", "What you want done"))}</span>
           <textarea data-k="askRequest" rows="4" data-no-i18n placeholder="${esc(L2("예: 3장 초안을 둘이 나눠 검토하고, 의견을 하나로 합친 뒤 내가 승인하면 반영해 줘", "e.g. Have two agents review chapter 3, merge their notes, and apply them once I approve"))}">${esc(S.ask.request)}</textarea></label>
@@ -201,6 +217,7 @@ window.adashQuickFlow = ({ api, esc, L2, toast, FIXTURE, agents: liveAgents, ope
     const profs = S.profiles ? S.profiles.map((p) => opt(`p:${p.id}`, profLabel(p), to)).join("") || `<option disabled>${esc(L2("프로필이 없습니다", "No profiles"))}</option>`
       : `<option disabled>${esc(S.profErr ? L2("프로필을 불러오지 못했습니다", "Could not load profiles") : L2("불러오는 중…", "Loading…"))}</option>`;
     let o = `<option value="">${esc(L2("누구에게 맡길까요?", "Who does this?"))}</option>`
+      + opt("new", L2("＋ 새 에이전트 · 모델 직접 선택", "+ New agent · choose model"), to)
       + `<optgroup label="${esc(anyFolder ? L2("실행 중인 에이전트 (고르면 그 폴더로 정해짐)", "Running agents (sets the folder)") : L2("이 폴더의 에이전트", "Agents in this folder"))}">${live}</optgroup>`
       + `<optgroup label="${esc(L2("새 세션 시작 (프로필)", "Start a new session (profile)"))}">${profs}</optgroup>`;
     if (to && !o.includes(`value="${esc(to)}"`)) {
@@ -216,16 +233,53 @@ window.adashQuickFlow = ({ api, esc, L2, toast, FIXTURE, agents: liveAgents, ope
     return `<details class="qf-prof"><summary>${esc(L2("이 폴더에서 새 세션을 시작합니다", "Starts a new session in this folder"))} · ${esc([p.harness, p.model, p.effort, p.role].filter(Boolean).join(" · "))}</summary>
       <pre data-no-i18n>${esc(p.instructions || L2("(프로필 지침 없음)", "(no profile instructions)"))}</pre></details>`;
   }
+  const harness = id => S.catalog?.find(h => h.id === id);
+  const levels = (h, model) => h?.effortsByModel?.[model] || [];
+  function newWorker(a) {
+    if (!S.catalog?.length) return { harness: "", model: "", ...(a ? { copy: a.handle } : {}) };
+    const h = a ? harness(a.agentType) : S.catalog[0];
+    const raw = a ? a.model || "" : h?.defaultModel || "";
+    const model = h?.models?.find(m => raw === m || levels(h, m).some(e => `${m}${h.id === "antigravity" ? "-" : ":"}${e}` === raw));
+    const effort = model && raw !== model ? raw.slice(model.length + 1) : !a && model && levels(h, model).includes(h.defaultEffort) ? h.defaultEffort : "";
+    return { harness: h?.id || "", model: model || "", ...(effort ? { effort } : {}) };
+  }
+  function launchHtml(s, si, ti) {
+    const choice = s.launch || {}, h = harness(choice.harness);
+    if (!S.catalog?.length) return `<p class="qf-hint">${esc(S.catalogLoading ? L2("모델 불러오는 중…", "Loading models…") : L2("사용 가능한 하네스가 없습니다.", "No available harness."))} <button type="button" class="qf-link" data-a="catalog">${esc(L2("다시 조회", "Refresh"))}</button></p>`;
+    const field = (k, label, list, selected, empty) => `<label class="qf-fld"><span>${esc(label)}</span><select data-k="${k}" ${at(si, ti)}>
+      ${opt("", empty, selected)}${selected && !list.includes(selected) ? opt(selected, `${selected} (?)`, selected) : ""}${list.map(x => opt(x, x, selected)).join("")}</select></label>`;
+    return `<div class="qf-launch">
+      ${field("harness", L2("하네스", "Harness"), S.catalog.map(x => x.id), choice.harness, L2("선택", "Select"))}
+      ${field("model", L2("모델", "Model"), h?.models || [], choice.model, L2("모델 선택", "Choose model"))}
+      ${field("effort", "Effort", levels(h, choice.model), choice.effort, L2("기본", "Default"))}
+    </div><span class="qf-hint">${esc(L2("실행할 때 독립 세션을 엽니다. 기존 대화는 복사하지 않습니다.", "Starts a separate session at execution. Chat history is not copied."))}</span>`;
+  }
+  function duplicates(st) {
+    const seen = new Set();
+    return st.steps.filter(s => {
+      if (!s.to.startsWith("a:")) return false;
+      if (seen.has(s.to)) return true;
+      seen.add(s.to);
+      return false;
+    });
+  }
   function stepHtml(s, si, ti, multi) {
-    const kind = s.kind === "agent" ? L2("맡길 일", "Task") : L2("나에게", "For me");
+    const kind = s.verify ? L2("AI 검증", "Verify") : s.kind === "agent" ? L2("맡길 일", "Task") : L2("나에게", "For me");
     const pick = s.kind === "agent"
       ? `<select ${at(si, ti)} data-k="to" aria-label="${esc(L2("받는 사람", "Recipient"))}">${recipientOptions(s.to)}</select>`
       : `<select ${at(si, ti)} data-k="kind" aria-label="${esc(L2("종류", "Kind"))}">${opt("question", L2("질문: 내 답을 받고 계속", "Question: continue with my answer"), s.kind)}${opt("approval", L2("승인: 내가 계속할지 정함", "Approval: I decide whether to go on"), s.kind)}</select>`;
     const ph = s.kind === "agent" ? L2("무엇을 할지 적으세요", "What should be done?") : s.kind === "question" ? L2("나에게 물을 내용", "What to ask me") : L2("승인하기 전에 볼 내용", "What I check before approving");
     return `<li class="qf-step qf-${s.kind}">
       <div class="qf-step-h"><span class="qf-num">${esc(num(si, ti, multi))}</span><span class="qf-kind">${esc(kind)}</span>${pick}
+        ${s.kind === "agent" && s.to !== "new" ? `<button type="button" class="qf-fresh" data-a="fresh" ${at(si, ti)}>${esc(L2("+ 새 에이전트", "+ New agent"))}</button>` : ""}
         <button type="button" class="qf-icon" data-a="rmStep" ${at(si, ti)} aria-label="${esc(L2("이 할 일 빼기", "Remove this task"))}" title="${esc(L2("빼기", "Remove"))}">✕</button></div>
+      ${s.to === "new" ? launchHtml(s, si, ti) : ""}
       <textarea ${at(si, ti)} data-k="prompt" rows="2" data-no-i18n aria-label="${esc(ph)}" placeholder="${esc(ph)}">${esc(s.prompt)}</textarea>${profileNote(s)}</li>`;
+  }
+  function insertBar(si) {
+    const add = (kind, label) => `<button type="button" data-a="insert" data-kind="${kind}" data-si="${si}" ${S.stages.length + (kind === "verify" ? 2 : 1) > MAX_STAGES || total() + (kind === "verify" ? 2 : 1) > MAX_STEPS ? "disabled" : ""}>${esc(label)}</button>`;
+    return `<div class="qf-insert"><span>${esc(L2("여기에 추가", "Insert here"))}</span>
+      ${add("agent", L2("작업", "Task"))}${add("approval", L2("내 확인", "My approval"))}${add("question", L2("질문", "Question"))}${add("verify", L2("AI 검증 + 내 확인", "Verify + approve"))}</div>`;
   }
   function stageHtml(st, si) {
     const multi = st.steps.length > 1, last = si === S.stages.length - 1, full = total() >= MAX_STEPS;
@@ -235,25 +289,25 @@ window.adashQuickFlow = ({ api, esc, L2, toast, FIXTURE, agents: liveAgents, ope
         <button type="button" class="qf-icon" data-a="mvStage" data-si="${si}" data-d="-1" ${si ? "" : "disabled"} aria-label="${esc(L2("단계를 앞으로", "Move stage earlier"))}" title="${esc(L2("앞으로", "Earlier"))}">↑</button>
         <button type="button" class="qf-icon" data-a="mvStage" data-si="${si}" data-d="1" ${last ? "disabled" : ""} aria-label="${esc(L2("단계를 뒤로", "Move stage later"))}" title="${esc(L2("뒤로", "Later"))}">↓</button>
         ${multi ? `<button type="button" class="qf-link" data-a="rmStage" data-si="${si}">${esc(L2("단계 삭제", "Remove stage"))}</button>` : ""}</div>
+      ${duplicates(st).length ? `<div class="qf-banner qf-warn"><span>${esc(L2("한 세션에 동시 작업이 겹칩니다.", "Concurrent tasks share a session."))}</span><button type="button" data-a="split" data-si="${si}">${esc(L2("중복을 새 세션으로 분리", "Split duplicates into fresh sessions"))}</button></div>` : ""}
       <ul class="qf-steps">${st.steps.map((s, ti) => stepHtml(s, si, ti, multi)).join("")}</ul>
-      <button type="button" class="qf-add" data-a="addPar" data-si="${si}" ${full ? "disabled" : ""}>+ ${esc(L2("동시에 할 일", "In parallel"))}</button></li>`;
+      <button type="button" class="qf-add" data-a="addPar" data-si="${si}" ${full ? "disabled" : ""}>+ ${esc(L2("동시에 할 일", "In parallel"))}</button>
+      ${insertBar(si+1)}</li>`;
   }
   const cwdHint = () => (!S.cwd.trim() ? L2("비어 있으면 받는 사람으로 고른 에이전트의 폴더로 채웁니다. 새 세션은 이 폴더에서 시작합니다.", "Left empty, it takes the folder of the first agent you pick. New sessions start in this folder.")
     : !cwdOk(S.cwd) ? L2("/로 시작하는 절대 경로나 ~/로 시작하는 경로를 쓰세요.", "Use an absolute path starting with / or a path starting with ~/.")
       : L2("이 폴더의 에이전트만 받는 사람으로 고를 수 있고, 새 세션도 여기서 시작합니다.", "Only agents in this folder can be picked; new sessions start here too."));
   function editorHtml() {
-    const p = S.proposal, full = total() >= MAX_STEPS || S.stages.length >= MAX_STAGES, probs = S.tried ? problems() : [];
+    const p = S.proposal, probs = S.tried ? problems() : [];
     const dirs = [...new Set(agents().map((a) => a.worktreePath).filter(Boolean))];
     const banner = p ? `<div class="qf-banner"><span>${esc(p.planner ? L2(`${p.planner}이(가) 제안한 계획을 고치는 중입니다.`, `Editing the plan proposed by ${p.planner}.`) : L2("제안된 계획을 고치는 중입니다.", "Editing a proposed plan."))}${p.request ? ` <span class="muted" data-no-i18n>“${esc(p.request)}”</span>` : ""}</span>
         <button type="button" class="qf-link" data-a="detach">${esc(L2("제안과 연결 끊고 새 워크플로로", "Unlink and make a new workflow"))}</button></div>` : "";
     const stale = S.stale ? `<div class="qf-banner qf-warn" role="alert"><span>${esc(L2("이 계획은 그 사이 다른 곳에서 바뀌었습니다. 최신 계획을 불러오거나, 연결을 끊고 새 워크플로로 만드세요.", "This plan changed elsewhere in the meantime. Load the latest plan, or unlink it and make a new workflow."))}</span>
         <button type="button" data-a="reload" ${S.busy ? "disabled" : ""}>${esc(L2("최신 계획 불러오기", "Load the latest plan"))}</button></div>` : "";
     const notes = S.notes.length ? `<ul class="qf-notes">${S.notes.map((n) => `<li>${esc(n)}</li>`).join("")}</ul>` : "";
-    return [`<div class="qf-sec">${banner}${stale}${notes}
+    return [`<div class="qf-sec">${sourceNote(p?.source)}${banner}${stale}${notes}
         <ol class="qf-stages">${S.stages.map(stageHtml).join("")}</ol>
         <div class="qf-addrow">
-          <button type="button" class="qf-add" data-a="addStage" ${full ? "disabled" : ""}>+ ${esc(L2("다음 단계", "Next stage"))}</button>
-          <button type="button" class="qf-add" data-a="addAsk" ${full ? "disabled" : ""}>+ ${esc(L2("나에게 묻기", "Ask me"))}</button>
           <details class="qf-more"><summary>${esc(L2("예시로 바꾸기", "Replace with an example"))}</summary>${examplesHtml()}</details>
         </div>
         <div class="qf-grid">
@@ -307,6 +361,7 @@ window.adashQuickFlow = ({ api, esc, L2, toast, FIXTURE, agents: liveAgents, ope
         <div class="qf-pv-head" tabindex="-1"><h4 data-no-i18n>${esc(p.name || "")}</h4><p class="muted small"><span data-no-i18n>${esc(p.cwd || S.cwd)}</span> · ${esc(sum)}</p></div>
         ${p.local ? `<p class="qf-note">${esc(L2("데모 미리보기입니다. 서버 검사 없이 만들었고, 시작할 수 없습니다.", "Demo preview built without a server check; it cannot start."))}</p>` : ""}
         ${S.proposal ? `<p class="qf-note">${esc(S.proposal.planner ? L2(`${S.proposal.planner}이(가) 제안한 계획입니다. 시작하면 이 제안을 승인한 것으로 기록됩니다.`, `Proposed by ${S.proposal.planner}. Starting records this proposal as approved.`) : L2("제안된 계획입니다. 시작하면 승인한 것으로 기록됩니다.", "A proposed plan. Starting records it as approved."))}</p>` : ""}
+        ${sourceNote(S.proposal?.source)}
         <ol class="qf-stages qf-pv">${stages}</ol>
         <label class="qf-accept"><input type="checkbox" data-k="accept" ${S.accepted ? "checked" : ""} ${p.local ? "disabled" : ""}><span>${esc(L2("받는 사람과 지시 내용을 모두 확인했습니다. 이대로 시작합니다.", "I checked every recipient and instruction. Start exactly this."))}</span></label>
         ${errHtml()}
@@ -367,14 +422,33 @@ window.adashQuickFlow = ({ api, esc, L2, toast, FIXTURE, agents: liveAgents, ope
   async function loadProfiles() {
     if (S.profiles || S.profLoading) return;
     S.profLoading = true;
-    try { const r = await api("GET", "/api/profiles", undefined, { quiet: true }); S.profiles = Array.isArray(r?.profiles) ? r.profiles : []; S.profErr = ""; }
+    try { const r = await api("GET", "/api/profiles", undefined, { quiet: true }); S.profiles = Array.isArray(r?.profiles) ? r.profiles : []; S.deny = r.reviewDeny || []; S.profErr = ""; }
     catch (e) { S.profErr = e.message || "error"; }
     S.profLoading = false;
     if (!S.dlg.open || S.view !== "direct" || S.busy) return;
     if (S.dlg.contains(document.activeElement) && document.activeElement.matches("input, textarea")) S.dlg.querySelectorAll('select[data-k="to"]').forEach((s) => (s.innerHTML = recipientOptions(s.value)));
     else render();
   }
-  const reqBody = (plan, extra) => ({ cwd: S.cwd.trim(), plan, ...(S.proposal ? { proposalId: S.proposal.id, revision: S.proposal.revision } : {}), ...extra });
+  async function loadCatalog() {
+    if (S.catalogLoading) return;
+    S.catalogLoading = true;
+    try {
+      const r = await api("GET", FIXTURE ? "/api/launch/catalog" : "/api/launch/catalog?fresh=1", undefined, { quiet: true });
+      S.catalog = r.agents.filter(h => h.installed !== false);
+      if (S.catalog.length) for (const stage of S.stages) for (const row of stage.steps) {
+        if (row.to !== "new" || row.launch?.harness) continue;
+        const template = row.launch?.copy && agents().find(a => a.handle === row.launch.copy);
+        if (!row.launch?.copy || template) row.launch = newWorker(template);
+      }
+    } catch (e) { S.err = e.message; }
+    S.catalogLoading = false;
+    if (S.dlg.open && S.view === "direct" && !S.busy && S.stages.some(st => st.steps.some(s => s.to === "new"))) {
+      const current = document.activeElement;
+      if (current?.dataset.k === "prompt") S.focus = promptSel(current.dataset.si, current.dataset.ti);
+      render();
+    }
+  }
+  const reqBody = (plan, extra) => ({ cwd: S.cwd.trim(), plan, ...(S.proposal ? { proposalId: S.proposal.id, revision: S.proposal.revision, source: S.proposal.source } : {}), ...extra });
   const staleErr = e => e.status === 409 && S.proposal && /stale workflow proposal/i.test(e.message || "");
   function localPreview(plan) {
     const ag = new Map(agents().map((a) => [a.handle, a])), pf = new Map((S.profiles || []).map((p) => [p.id, p])), steps = [];
@@ -383,7 +457,7 @@ window.adashQuickFlow = ({ api, esc, L2, toast, FIXTURE, agents: liveAgents, ope
       const ids = st.map(() => `step${++n}`);
       st.forEach((r, i) => {
         const a = r.agent && ag.get(r.agent);
-        steps.push({ id: ids[i], type: r.type, needs: prev, prompt: r.prompt, ...(r.agent ? { agent: r.agent, identity: a?.identity, agentName: a?.name, model: a?.model } : {}), ...(r.profile ? { profile: pf.get(r.profile) || { id: r.profile } } : {}) });
+        steps.push({ id: ids[i], type: r.type, needs: prev, prompt: r.prompt, ...(r.agent ? { agent: r.agent, identity: a?.identity, agentName: a?.name, model: a?.model } : {}), ...(r.launch ? { profile: r.launch } : r.profile ? { profile: pf.get(r.profile) || { id: r.profile } } : {}) });
       });
       prev = ids;
     }
@@ -427,7 +501,8 @@ window.adashQuickFlow = ({ api, esc, L2, toast, FIXTURE, agents: liveAgents, ope
     if (FIXTURE || S.busy || !a || !request) return;
     S.busy = "suggest"; S.err = ""; render();
     try {
-      const run = await api("POST", "/api/flows/suggest", { agent: a.handle, identity: String(a.identity ?? ""), request }, { quiet: true });
+      const run = await api("POST", "/api/flows/suggest", { agent: a.handle, identity: String(a.identity ?? ""), request, source: S.ask.source }, { quiet: true });
+      delete S.ask.source;
       S.busy = ""; S.ask.request = ""; S.err = ""; S.view = "home"; saveDraft(); closeQuiet();
       toast(L2(`${a.name || a.handle}에게 계획을 요청했습니다. 실행은 하지 않습니다.`, `Asked ${a.name || a.handle} for a plan. Nothing runs.`));
       if (run?.id) openRun(run.id, request);
@@ -442,7 +517,7 @@ window.adashQuickFlow = ({ api, esc, L2, toast, FIXTURE, agents: liveAgents, ope
     const plan = planOf(run);
     if (!plan) { S.pending = { run, why: "waiting" }; S.view = "wait"; return; }
     const planner = runSteps(run).find((s) => s.id === "planner");
-    const meta = { id: String(run.id), revision: run.revision, request: String(run.proposal?.request || ""), planner: String(planner?.agentName || planner?.agent || "") };
+    const meta = { id: String(run.id), revision: run.revision, request: String(run.proposal?.request || ""), planner: String(planner?.agentName || planner?.agent || ""), source: run.source };
     S.pending = null; S.view = "direct";
     if (S.proposal?.id === meta.id && S.proposal.revision === meta.revision && editorUsed()) { S.stale = false; return; }
     const replacing = S.proposal?.id === meta.id
@@ -474,16 +549,33 @@ window.adashQuickFlow = ({ api, esc, L2, toast, FIXTURE, agents: liveAgents, ope
       case "go":
         S.view = b.dataset.view; S.err = "";
         S.focus = S.view === "describe" ? (S.ask.agent ? '[data-k="askRequest"]' : '[data-k="askAgent"]') : S.view === "direct" && S.stages.length ? promptSel(0, 0) : "";
+        if (S.view === "direct") loadCatalog();
         saveSoon(); render(); loadProfiles(); return;
       case "example": {
         if (editorUsed() && !confirm(L2("지금 초안을 이 예시로 바꿀까요?", "Replace the current draft with this example?"))) return;
         const keep = S.cwd;
         clearEditor(); S.cwd = keep;
         S.stages = EXAMPLES[+b.dataset.i].stages().map((steps) => ({ steps }));
-        S.view = "direct"; loadProfiles(); changed(promptSel(0, 0)); return;
+        S.view = "direct"; loadProfiles(); loadCatalog(); changed(promptSel(0, 0)); return;
       }
-      case "addStage": S.stages.push({ steps: [step("agent")] }); changed(promptSel(S.stages.length - 1, 0)); return;
-      case "addAsk": S.stages.push({ steps: [step("question")] }); changed(promptSel(S.stages.length - 1, 0)); return;
+      case "insert": {
+        const k = b.dataset.kind, verify = k === "verify";
+        const check = () => ({ steps: [step("approval", L2("앞 단계 결과를 확인했습니다. 계속 진행할까요?", "Continue after reviewing the preceding results?"))] });
+        const added = verify ? [{ steps: [{ ...step("agent", L2("앞 단계의 근거와 결론을 검증하고, 문제점과 수정할 부분을 정리해 주세요.", "Check the evidence and conclusions from the previous stage. Report issues and corrections.")), verify: true }] }, check()]
+          : [k === "approval" ? check() : { steps: [step(k)] }];
+        S.stages.splice(si, 0, ...added);
+        changed(promptSel(si, 0)); return;
+      }
+      case "catalog": loadCatalog(); return;
+      case "fresh": case "split": {
+        const rows = b.dataset.a === "split" ? duplicates(S.stages[si]) : [S.stages[si].steps[ti]];
+        for (const row of rows) {
+          const a = agents().find(x => row.to === `a:${x.handle}`);
+          row.launch = newWorker(a);
+          row.to = "new";
+        }
+        changed(`[data-k="harness"][data-si="${si}"]`); return;
+      }
       case "addPar": S.stages[si].steps.push(step("agent")); changed(promptSel(si, S.stages[si].steps.length - 1)); return;
       case "rmStep": {
         const s = S.stages[si].steps[ti];
@@ -531,10 +623,18 @@ window.adashQuickFlow = ({ api, esc, L2, toast, FIXTURE, agents: liveAgents, ope
     if (!k) return;
     const si = +t.dataset.si, ti = +t.dataset.ti;
     if (k === "to") {
-      S.stages[si].steps[ti].to = t.value;
+      const row = S.stages[si].steps[ti];
+      if (t.value === "new") row.launch = newWorker(agents().find(a => row.to === `a:${a.handle}`));
+      row.to = t.value;
       const a = t.value.startsWith("a:") && agents().find((x) => x.handle === t.value.slice(2));
       if (a && !S.cwd.trim() && a.worktreePath) S.cwd = a.worktreePath;
       changed(promptSel(si, ti));
+    } else if (["harness","model","effort"].includes(k)) {
+      const launch = S.stages[si].steps[ti].launch;
+      launch[k] = t.value;
+      if (k === "harness") launch.model = harness(t.value)?.defaultModel || "";
+      if (k !== "effort" || !t.value) delete launch.effort;
+      changed(`[data-k="${k === "harness" ? "model" : k}"][data-si="${si}"][data-ti="${ti}"]`);
     } else if (k === "kind") { S.stages[si].steps[ti].kind = t.value; changed(promptSel(si, ti)); }
     else if (k === "cwd") {
       // Update in place: a full render here would drop the focus the user is moving to the next field.
@@ -575,7 +675,7 @@ window.adashQuickFlow = ({ api, esc, L2, toast, FIXTURE, agents: liveAgents, ope
   }
 
   return {
-    open({ mode, agent, request, proposal } = {}) {
+    open({ mode, agent, request, proposal, source } = {}) {
       if (!S.dlg) mount();
       if (S.dlg.open && S.busy) return;
       S.profiles = null;
@@ -586,7 +686,7 @@ window.adashQuickFlow = ({ api, esc, L2, toast, FIXTURE, agents: liveAgents, ope
         if (agent?.handle) S.ask.agent = agent.handle;
         if (typeof request === "string" && S.ask.request.trim() && request !== S.ask.request &&
             !confirm(L2("저장된 계획 요청을 대화 입력창 내용으로 바꿀까요?", "Replace the saved request with this chat draft?"))) return;
-        if (typeof request === "string") S.ask.request = request;
+        if (typeof request === "string") { S.ask.request = request; S.ask.source = source; }
         S.focus = S.ask.agent ? '[data-k="askRequest"]' : '[data-k="askAgent"]';
       } else if (mode === "direct") {
         S.view = "direct";
@@ -600,6 +700,7 @@ window.adashQuickFlow = ({ api, esc, L2, toast, FIXTURE, agents: liveAgents, ope
       } else S.view = "home";
       saveDraft();
       if (!S.dlg.open) S.dlg.showModal();
+      if (S.view === "direct") loadCatalog();
       render();
       loadProfiles();
     },

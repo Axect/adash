@@ -4,6 +4,7 @@
 //! exact sessions, profiles and prompts that a start will dispatch.
 use super::{compile, text};
 use crate::{collect::Agent, collect::Snapshot, profiles::Settings, util::Res};
+use serde::Deserialize;
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::{collections::BTreeMap, path::Path};
@@ -14,9 +15,20 @@ const MAX_NAME: usize = 120;
 const MAX_PROMPT: usize = 4000;
 const MAX_TEXT_BYTES: usize = 192 * 1024;
 
+// Per-task, unsaved launch choices. Never accept a profile's identity, custom
+// instructions, executable flags or trust settings from the launch object.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Launch<'a> {
+    harness: &'a str,
+    model: &'a str,
+    effort: Option<&'a str>,
+}
+
 enum Target<'a> {
     Agent(&'a str),
     Profile(&'a str),
+    Launch(Launch<'a>),
     Manual,
 }
 
@@ -24,6 +36,7 @@ struct Row<'a> {
     kind: &'a str,
     target: Target<'a>,
     prompt: &'a str,
+    verify: bool,
 }
 
 struct Plan<'a> {
@@ -69,7 +82,7 @@ fn parse(plan: &Value) -> Res<Plan<'_>> {
             let obj = row.as_object().ok_or_else(|| at(s, t, "a task must be an object"))?;
             let kind = row["type"].as_str().ok_or_else(|| at(s, t, "choose a task type: agent, approval or question"))?;
             let allowed: &[&str] = match kind {
-                "agent" => &["type", "agent", "profile", "prompt"],
+                "agent" => &["type", "agent", "profile", "launch", "verify", "prompt"],
                 "approval" | "question" => &["type", "prompt"],
                 _ => return Err(at(s, t, format!("unknown task type \"{kind}\"; use agent, approval or question"))),
             };
@@ -87,7 +100,23 @@ fn parse(plan: &Value) -> Res<Plan<'_>> {
                 return Err(at(s, t, "the text may not contain \"$inputs.\"; reword it"));
             }
             bytes += prompt.len();
+            let verify = row.get("verify").map(|v| v.as_bool().ok_or_else(|| at(s, t, "verify must be a boolean"))).transpose()?.unwrap_or(false);
             let target = match kind {
+                "agent" if row.get("launch").is_some() => {
+                    if row.get("agent").is_some() || row.get("profile").is_some() {
+                        return Err(at(s, t, "a fresh session cannot also have another recipient"));
+                    }
+                    let launch = Launch::deserialize(&row["launch"]).map_err(|e| at(s, t, e))?;
+                    let valid = |v: &str| !v.is_empty() && v.len() <= 256 && !v.starts_with('-') && !v.chars().any(|c| c.is_control() || c.is_whitespace());
+                    if !crate::profiles::HARNESSES.contains(&launch.harness)
+                        || !valid(launch.model)
+                        || launch.model.contains(':')
+                        || launch.effort.is_some_and(|e| !valid(e) || !compile::key(e))
+                    {
+                        return Err(at(s, t, "choose a valid harness, model and effort"));
+                    }
+                    Target::Launch(launch)
+                }
                 "agent" => {
                     let field = |k: &str| -> Res<Option<&str>> {
                         match row.get(k) {
@@ -109,7 +138,7 @@ fn parse(plan: &Value) -> Res<Plan<'_>> {
                 }
                 _ => Target::Manual,
             };
-            parsed.push(Row { kind, target, prompt });
+            parsed.push(Row { kind, target, prompt, verify });
         }
         out.push(parsed);
     }
@@ -124,7 +153,7 @@ pub(super) fn validate(plan: &Value) -> Res<()> {
     parse(plan).map(drop)
 }
 
-fn same_folder(path: &str, cwd: &Path) -> bool {
+pub(super) fn same_folder(path: &str, cwd: &Path) -> bool {
     let p = Path::new(path);
     !path.is_empty() && (p == cwd || p.canonicalize().is_ok_and(|c| c == cwd))
 }
@@ -158,22 +187,47 @@ pub(super) fn compile_plan(plan: &Value, cwd: &Path, snap: &Snapshot, settings: 
     let width = parsed.stages.iter().map(Vec::len).max().unwrap_or(1);
     let mut nodes = Vec::new();
     let mut bound: BTreeMap<String, &Agent> = BTreeMap::new();
+    let mut local = std::borrow::Cow::Borrowed(settings);
+    let mut checks = std::collections::BTreeSet::new();
     let mut previous: Vec<String> = Vec::new();
     for (si, stage) in parsed.stages.iter().enumerate() {
         let mut ids = Vec::with_capacity(stage.len());
         for (ti, row) in stage.iter().enumerate() {
             let id = format!("q{}_{}", si + 1, ti + 1);
             let mut node = json!({"id":id,"type":row.kind,"needs":previous,"prompt":row.prompt});
-            match row.target {
+            if row.verify {
+                checks.insert(id.clone());
+                node["prompt"] =
+                    json!(format!("Verify the preceding results independently. Do not edit files. Report findings with supporting evidence. {}", row.prompt));
+            }
+            match &row.target {
                 Target::Agent(h) => {
                     bound.insert(id.clone(), live(snap, cwd, h).map_err(|e| at(si + 1, ti + 1, e))?);
                     node["agent"] = json!(h);
                 }
                 Target::Profile(p) => {
-                    if !settings.profiles.iter().any(|x| x.id == p) {
+                    if !settings.profiles.iter().any(|x| x.id == *p) {
                         return Err(at(si + 1, ti + 1, format!("profile {p} is not saved; choose another profile")));
                     }
                     node["profile"] = json!(p);
+                }
+                Target::Launch(launch) => {
+                    let mut profile = crate::profiles::Profile {
+                        id: format!("fresh-{id}"),
+                        name: format!("{}-{}-{}", launch.harness, si + 1, ti + 1),
+                        harness: launch.harness.into(),
+                        model: launch.model.into(),
+                        effort: launch.effort.map(str::to_owned),
+                        role: if row.verify { "reviewer" } else { "worker" }.into(),
+                        timeout_secs: 3600,
+                        ..Default::default()
+                    };
+                    while local.profiles.iter().any(|p| p.id == profile.id) {
+                        profile.id.push('_');
+                    }
+                    crate::profiles::check_profile(&profile)?;
+                    node["profile"] = json!(profile.id);
+                    local.to_mut().profiles.push(profile);
                 }
                 Target::Manual => (),
             }
@@ -183,7 +237,7 @@ pub(super) fn compile_plan(plan: &Value, cwd: &Path, snap: &Snapshot, settings: 
         previous = ids;
     }
     let source = json!({"apiVersion":"adash/v1","name":parsed.name,"policy":{"max_parallel":width},"steps":nodes});
-    let mut run = compile::compile(&source.to_string(), &Value::Null, settings)?;
+    let mut run = compile::compile(&source.to_string(), &Value::Null, &local)?;
     for s in run["steps"].as_array_mut().ok_or("compiled plan has no steps")? {
         if let Some(a) = bound.get(text(s, "id")) {
             s["agent"] = json!(a.handle);
@@ -191,6 +245,19 @@ pub(super) fn compile_plan(plan: &Value, cwd: &Path, snap: &Snapshot, settings: 
             s["identity"] = json!(a.identity);
             s["agentName"] = json!(a.name);
             s["model"] = json!(a.model);
+        }
+        if checks.contains(text(s, "id")) {
+            let (id, name, model) = if s["profile"].is_object() {
+                let p = &s["profile"];
+                (text(p, "id"), text(p, "name"), text(p, "model"))
+            } else {
+                (text(s, "handle"), text(s, "agentName"), text(s, "model"))
+            };
+            let deny = &crate::config::get().review.deny;
+            if model.is_empty() && !deny.is_empty() || crate::profiles::review_exclusion(id, name, model, deny).is_some() {
+                return Err(format!("{name}: reviewer excluded or model unknown; choose another verifier"));
+            }
+            s["verify"] = json!(true);
         }
     }
     run["cwd"] = json!(cwd);
@@ -384,6 +451,28 @@ mod tests {
         assert!(run(&unknown, &s).unwrap_err().contains("not saved"));
         let by_name = json!({"name":"x","stages":[[{"type":"agent","agent":"rev","prompt":"go"}]]});
         assert!(run(&by_name, &s).unwrap_err().contains("not running"));
+    }
+
+    #[test]
+    fn fresh_sessions_are_independent_and_digest_bound() {
+        let task = json!({"type":"agent","launch":{"harness":"antigravity","model":"gemini-4-neon","effort":"medium"},"prompt":"Inspect"});
+        let mut plan = json!({"name":"parallel","stages":[[{"type":"agent","agent":"t1","prompt":"First"},task,task],[{"type":"approval","prompt":"Continue?"}],[{"type":"agent","agent":"t1","prompt":"Combine"}]]});
+        let snap = snap(vec![agent("Writer", "t1", CWD)]);
+        let r = run(&plan, &snap).unwrap();
+        let st = steps(&r);
+        assert_ne!(st[1]["profile"]["id"], st[2]["profile"]["id"]);
+        assert_eq!(st[1]["profile"]["effort"], "medium");
+        assert_eq!(st[3]["needs"], json!(["q1_1", "q1_2", "q1_3"]));
+        assert_eq!(st[4]["needs"], json!(["q2_1"]));
+        plan["stages"][0][1]["launch"]["effort"] = json!("high");
+        assert_ne!(r["digest"], run(&plan, &snap).unwrap()["digest"]);
+        for key in ["agent", "profile"] {
+            let mut bad = plan.clone();
+            bad["stages"][0][1][key] = json!("t1");
+            assert!(validate(&bad).is_err());
+        }
+        plan["stages"][0][1]["launch"]["autoTrust"] = json!(true);
+        assert!(validate(&plan).is_err());
     }
 
     #[test]

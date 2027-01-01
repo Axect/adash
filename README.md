@@ -144,6 +144,12 @@ Select **Plan tasks** on the board, or write a message in a local agent's chat a
 
 Requesting a plan sends the request and a roster to the selected agent. It does not schedule any of the suggested tasks. Open the dashboard's pending item to edit the plan. Both paths show you the actual recipients, prompts and folder before you start. Existing sessions must be in that folder. A profile starts a new session. For YAML or more complex dependencies, use the advanced editor.
 
+**New agent** in a task lets you pick a harness, model and effort without saving a profile. **Split duplicates into fresh sessions** keeps the first task on its existing agent and gives the rest independent sessions, not copies of the conversation. These sessions open only after approval. Insert a task, question, approval or verification followed by approval between stages. The next agent receives both the work and the check.
+
+Completed tasks show a summary while later steps are still running. Ask the original session about a result, or request a new plan from that conversation. A branch leaves the previous workflow alone. To replace remaining work, pause a staged run first and wait for any active jobs to finish. Review and approve the new plan separately. A question alone never authorizes a change.
+
+At a checkpoint, read the reported decision, scope, checks and supporting files above the buttons. These are the agent's claims, not a verdict inferred from a successful job. For confirmed blocks, answer in the workflow once the original worker is idle. **Reply and continue** sends the decision back to that session, not a blind retry.
+
 An agent that already has a plan can submit it directly for editing with `adash flow propose FILE [--cwd DIR]` or `--body JSON`. Use handles from `adash term list` or a saved `profile` ID instead of `agent`. The file is JSON, not executable workflow source:
 
 ```json
@@ -162,6 +168,10 @@ adash flow ls
 adash flow explain RUN_ID
 adash flow events RUN_ID
 ```
+
+An agent row can also use `"launch":{"harness":"omp","model":"provider/model","effort":"medium"}` instead of `agent` or `profile`. Set `"verify":true` for read-only verification subject to reviewer exclusions.
+
+For advice without dispatch, use `adash flow context --cwd DIR` to see verified sessions and available profiles. `adash flow optimize FILE` and `adash flow alternatives FILE` accept the staged JSON format with optional `role` and `model` constraints instead of a fixed target. Mark independent work by grouping tasks in one stage. Declare `resources` with explicit `read` and `write` file lists (`"write":[]` for read-only work). Unknown writes, conflicts and shared sessions force serialization. A `review` row requests the project or default reviewer roster, or a separate eligible reviewer if no group is configured. This is a task assignment, not a frozen-file verdict. Optional top-level `policy` keys are `maxParallel` (1 to 32), `allowNewSessions`, `preferExistingSessions` and `strategy` (`balanced`, `speed`, `cost`, `quality`). The recommendation is `direct`, `workflow` or `blocked`. Only the returned `plan` is a proposal; review it before submitting it.
 
 **Workflows** also has a visual editor and accepts YAML. Start with a directory under your home folder. A workflow only runs while `adash serve` is running, on that host. `adash flow plan FILE` checks a definition without starting any agents; `adash flow run FILE` starts it. Both take `--cwd DIR` and repeated `--input key=value`. Example:
 
