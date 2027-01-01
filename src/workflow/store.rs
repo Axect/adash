@@ -147,10 +147,37 @@ impl Store {
         serde_json::from_str(&text).map_err(|e| format!("workflow run {id}: {e}"))
     }
 
-    /// The newest [`LIST_LIMIT`] runs, newest first.
+    /// Only small indexed metadata goes into /api/state, not prompts or job results.
+    pub fn board(&self) -> Res<Value> {
+        let conn = self.lock();
+        let version: i64 = conn.query_row("SELECT COALESCE(MAX(seq), 0) FROM events", [], |r| r.get(0)).map_err(db_err)?;
+        let mut st = conn.prepare_cached("SELECT id, status FROM runs WHERE active = 1 ORDER BY created_at, id").map_err(db_err)?;
+        let mut rows = st.query([]).map_err(db_err)?;
+        let (mut approvals, mut blocked) = (0, 0);
+        let mut next = None;
+        while let Some(row) = rows.next().map_err(db_err)? {
+            let status: String = row.get(1).map_err(db_err)?;
+            match status.as_str() {
+                "approval" => approvals += 1,
+                "blocked" => blocked += 1,
+                _ => continue,
+            }
+            if next.is_none() || (status == "approval" && approvals == 1) {
+                next = Some(row.get::<_, String>(0).map_err(db_err)?);
+            }
+        }
+        Ok(json!({"version": version, "approvals": approvals, "blocked": blocked, "next": next}))
+    }
+
+    /// Keep active work reachable even after a burst of newer completed runs.
     pub fn list(&self) -> Res<Vec<Value>> {
         let conn = self.lock();
-        let mut st = conn.prepare_cached("SELECT id, doc FROM runs ORDER BY created_at DESC, id DESC LIMIT ?1").map_err(db_err)?;
+        let mut st = conn
+            .prepare_cached(
+                "SELECT id, doc FROM runs WHERE active = 1 OR id IN
+            (SELECT id FROM runs ORDER BY created_at DESC, id DESC LIMIT ?1) ORDER BY created_at DESC, id DESC",
+            )
+            .map_err(db_err)?;
         let rows = st.query_map([LIST_LIMIT as i64], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))).map_err(db_err)?;
         let mut out = Vec::new();
         for row in rows {
@@ -583,6 +610,37 @@ mod tests {
         assert_eq!(a.get("r1").unwrap()["revision"], 1);
         assert!(b.get("r1").is_err());
         assert_eq!(a.unfinished().unwrap(), vec!["r1"]);
+    }
+
+    #[test]
+    fn board_tracks_pending_runs_even_outside_recent_history() {
+        let db = Store::memory().unwrap();
+        db.create(&run("blocked", "blocked")).unwrap();
+        db.create(&run("gate", "approval")).unwrap();
+        for n in 0..LIST_LIMIT {
+            let mut r = run(&format!("closed-{n}"), "succeeded");
+            r["createdAt"] = json!(now_ms() + 1000);
+            db.create(&r).unwrap();
+        }
+        let board = db.board().unwrap();
+        assert_eq!(board["next"], "gate");
+        assert_eq!(board["blocked"], 1);
+        assert_eq!(board["approvals"], 1);
+        assert!(db.list().unwrap().iter().any(|r| r["id"] == "gate"));
+        db.update("gate", "approve", |r| {
+            r["status"] = json!("succeeded");
+            Ok(())
+        })
+        .unwrap();
+        let after = db.board().unwrap();
+        assert_eq!(after["next"], "blocked");
+        assert_eq!(after["version"].as_i64().unwrap(), board["version"].as_i64().unwrap() + 1);
+        db.update("blocked", "pause", |r| {
+            r["status"] = json!("paused");
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(db.board().unwrap()["next"], Value::Null);
     }
 
     #[test]

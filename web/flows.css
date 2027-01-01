@@ -1,4 +1,10 @@
 /* Workflows dialog (web/flows.js): run list, dependency timeline, step evidence and the creator. */
+#flow-attention {
+  width: 100%; height: auto; min-height: 34px; padding: 6px var(--pad); border: 0; border-radius: 0;
+  border-bottom: 1px solid var(--border); text-align: left; color: var(--signal-ask-text);
+  background: var(--ask-bg); font-size: var(--fs-s); font-weight: 600; white-space: normal;
+}
+#flow-attention:hover, #flow-attention:focus-visible { text-decoration: underline; }
 dialog.flows-dlg { width: min(1180px, 96vw); max-width: none; min-width: 0; height: min(880px, 92vh); padding: 0; overflow: hidden; }
 dialog.flows-dlg[open] { display: flex; flex-direction: column; }
 .flows-dlg h4 { margin: 0; font-size: var(--fs-l); font-weight: 600; overflow-wrap: anywhere; }
@@ -50,7 +56,15 @@ dialog.flows-dlg[open] { display: flex; flex-direction: column; }
 .fl-hint { margin: 6px 0; padding: 6px 10px; border-left: 3px solid var(--turn); background: var(--turn-bg); color: var(--turn-text); border-radius: 0 6px 6px 0; }
 .fl-review { display: flex; flex-direction: column; gap: 4px; margin: 6px 0; padding: 8px 10px; border: 1px solid var(--border); border-radius: 6px; background: var(--bg-sub); }
 .fl-review code { overflow-wrap: anywhere; }
-.fl-kv { display: flex; flex-wrap: wrap; gap: 2px 14px; }
+.fl-review-title { display: flex; flex-wrap: wrap; gap: 5px 12px; align-items: baseline; padding-block: 4px; overflow-wrap: anywhere; }
+.fl-votes { list-style: none; margin: 0; padding: 0; }
+.fl-votes > li { padding: 9px 0; border-top: 1px solid var(--border); overflow-wrap: anywhere; }
+.fl-voter { display: grid; align-items: center; grid-template-columns: minmax(0, 1fr) minmax(0, 2fr) auto; gap: 8px; }
+.fl-voter b { font-weight: 600; }
+.fl-votes ol { margin: 6px 0 0; padding-left: 22px; white-space: pre-wrap; line-height: 1.55; }
+.fl-review details { padding-block: 5px; border-top: 1px solid var(--border); }
+.fl-review summary { color: var(--ui-link); overflow-wrap: anywhere; }
+.fl-review details .fl-votes { padding: 0 10px; background: var(--card); margin-top: 6px; border-radius: 5px; }
 .fl-prog { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin: 8px 0; }
 .fl-cnt { height: 16px; }
 .fl-last { margin: 6px 0; padding: 6px 10px; border: 1px solid var(--border); border-radius: 6px; font-size: var(--fs-s); }
@@ -84,6 +98,12 @@ button.fl-card:hover { border-color: var(--muted); }
 .fl-c-msg { color: var(--muted); display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; overflow-wrap: anywhere; }
 /* step panel */
 .fl-step { margin-top: 10px; padding: 10px 12px; border: 1px solid var(--border); border-radius: 8px; }
+.fl-gate { background: var(--ask-bg); border-left: 3px solid var(--ask); margin-bottom: 12px; }
+.fl-gate h5 { color: var(--signal-ask-text); margin: 0; overflow-wrap: anywhere; }
+.fl-subject { margin: 6px 0 12px; line-height: 1.5; font-size: var(--fs-l); white-space: pre-wrap; overflow-wrap: anywhere; }
+.fl-gate .fl-ans { width: auto; min-width: 0; flex: 1 1 320px; }
+.fl-pending button { height: auto; min-height: 26px; overflow-wrap: anywhere; white-space: normal; }
+.fl-pending button[aria-pressed=true] { border-color: var(--ask); color: var(--signal-ask-text); }
 .fl-sp-head { display: flex; flex-wrap: wrap; align-items: flex-start; gap: 8px; }
 .fl-sp-head h5 { margin: 0; color: var(--fg); font-size: var(--fs-m); overflow-wrap: anywhere; }
 .fl-sp-acts { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 6px; }
@@ -128,8 +148,22 @@ button.fl-card:hover { border-color: var(--muted); }
 .fl-c-foot { position: sticky; bottom: -16px; display: flex; align-items: center; gap: 6px; margin: 12px -16px -16px; padding: 10px 16px; border-top: 1px solid var(--border); background: var(--card); }
 /* narrow screens: one column, list or detail */
 @media (max-width: 760px) {
+  #flow-attention { min-height: 42px; }
+  .fl-voter { grid-template-columns: minmax(0, 1fr) auto; gap: 4px; }
+  .fl-voter .muted { grid-column: 1 / -1; grid-row: 2; }
+  .fl-gate .fl-ans { flex-basis: 100%; }
+  .fl-gate .fl-sp-acts button { min-height: 42px; flex: 1; }
+  .fl-acts, .fl-dh h4, .fl-meta span { min-width: 0; max-width: 100%; }
   dialog.flows-dlg { width: 100vw; height: 100dvh; max-height: none; margin: 0; border-radius: 0; border: none; }
-  .fl-head { padding: 8px 10px; flex-wrap: wrap; }
+  .fl-head { padding: 8px 10px; display: grid; grid-template-columns: 1fr 1fr auto; gap: 6px; }
+  .fl-head h3 { grid-area: 1 / 1; }
+  .fl-head .fl-sub { grid-area: 1 / 2; text-align: right; }
+  .fl-head .spacer { display: none; }
+  .fl-head [data-a=close] { grid-area: 1 / 3; }
+  .fl-head [data-a=review] { grid-area: 2 / 1; }
+  .fl-head [data-a=new] { grid-area: 2 / 2 / 3 / 4; }
+  .fl-detail .fl-head :is([data-a=new], [data-a=review]) { display: none; }
+  .fl-detail .fl-head { grid-template-columns: auto 1fr auto; }
   .fl-body { grid-template-columns: minmax(0, 1fr); }
   .fl-side { border-right: none; }
   .flows-dlg.fl-detail .fl-side { display: none; }

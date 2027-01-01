@@ -168,6 +168,9 @@ static SHARED: std::sync::OnceLock<Arc<Shared>> = std::sync::OnceLock::new();
 
 pub struct Shared {
     pub snap: Mutex<Snapshot>,
+    // list-panes already probes the backend on every snapshot. Never spawn another
+    // tmux process for each HTTP reader or language of the event stream.
+    backend_up: std::sync::atomic::AtomicBool,
     pub coll: Mutex<Collector>,
     /// single writer for thread files and meta.yaml
     pub write: Mutex<()>,
@@ -1796,10 +1799,13 @@ fn tick(sh: &Shared, notifier: &mut Notifier) {
     let meta = Meta::load();
     let snap = {
         let mut c = sh.coll.plock();
-        match c.collect(&meta) {
+        let result = c.collect(&meta);
+        sh.backend_up.store(result.is_ok(), std::sync::atomic::Ordering::Relaxed);
+        match result {
             Ok(s) => s,
             Err(e) => {
                 eprintln!("adash: collect failed: {e}");
+                nudge_pages();
                 return;
             }
         }
@@ -2556,6 +2562,7 @@ fn op_draft(sh: &Shared, a: &crate::collect::Agent, action: &str) -> Result<Valu
 fn refresh(sh: &Shared) {
     let meta = Meta::load();
     let r = sh.coll.plock().collect(&meta);
+    sh.backend_up.store(r.is_ok(), std::sync::atomic::Ordering::Relaxed);
     if let Ok(mut s) = r {
         // drafts and screen prompts (auth, trust) are part of every snapshot, also one taken
         // between ticks
@@ -2608,6 +2615,7 @@ pub fn serve(port: u16) -> Res<()> {
     };
     let sh: Arc<Shared> = Arc::new(Shared {
         snap: Mutex::new(first.clone()),
+        backend_up: std::sync::atomic::AtomicBool::new(first.at > 0),
         coll: Mutex::new(coll),
         write: Mutex::new(()),
         transcripts: Mutex::new(TranscriptCache::default()),
@@ -4215,7 +4223,9 @@ fn api(sh: &Shared, method: &Method, segs: &[&str], body: &str, query: &str) -> 
         (Method::Get, ["api", "state"]) => {
             let meta = Meta::load();
             let ts = threads::load_all();
-            let mut v = state::build(&snap(), &meta, &ts, &crate::tasks::view(&meta, crate::tasks::List::Behind));
+            let snap = snap();
+            let mut v = state::build(&snap, &meta, &ts, &crate::tasks::view(&meta, crate::tasks::List::Behind));
+            v["workflows"] = crate::workflow::board();
             v["restoreHeld"] = json!(crate::restore::held());
             v["restartPending"] = json!(crate::outdated::WHEN_IDLE.plock().iter().cloned().collect::<Vec<_>>());
             v["sleep"] = crate::sleep::view();
@@ -4223,7 +4233,6 @@ fn api(sh: &Shared, method: &Method, segs: &[&str], body: &str, query: &str) -> 
             let cutoff = now_ms() - 7 * 86_400_000;
             {
                 let now = now_ms();
-                let snap = snap();
                 v["hiddenProjects"] = json!(meta
                     .projects
                     .iter()
@@ -4232,7 +4241,7 @@ fn api(sh: &Shared, method: &Method, segs: &[&str], body: &str, query: &str) -> 
                     .collect::<Vec<_>>());
             }
             v["magiRuns"] = json!(crate::magi::RunState::load_all().iter().filter(|r| r.created_at > cutoff).take(30).map(|r| r.view(&ts)).collect::<Vec<_>>());
-            v["backend"] = json!({"kind": "tmux", "available": term::status()});
+            v["backend"] = json!({"kind": "tmux", "available": sh.backend_up.load(std::sync::atomic::Ordering::Relaxed)});
             v["network"] = crate::network::view();
             // changes when a theme file is saved: the UI reloads its stylesheet (live preview)
             v["themeVersion"] = json!(crate::theme::themes(false).0);
@@ -4248,7 +4257,6 @@ fn api(sh: &Shared, method: &Method, segs: &[&str], body: &str, query: &str) -> 
             }
             // per-session usage (incremental reads; account limits cached)
             {
-                let snap = snap();
                 if let Some(agents) = v["agents"].as_array_mut() {
                     for j in agents.iter_mut() {
                         if let Some(a) = snap.agents.iter().find(|a| j["identity"].as_str() == Some(a.identity.as_str())) {

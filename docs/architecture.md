@@ -46,6 +46,8 @@ Each loop round runs under `catch_unwind`; locks recover from poisoning; every e
 
 `/api/state` carries the threads that are open or moved within a day. `GET /api/threads?limit=&before=` lists all of them, newest first.
 
+`backend.available` reports whether the last agent collection could list tmux panes. The board does not spawn tmux per request. `workflows` is null until a workflow store is active. Its `version` is the latest committed workflow event sequence. `approvals` and `blocked` count active runs, not steps. `next` points to the oldest run awaiting input, then the oldest blocked run. The list includes active runs even when they fall outside the newest 100. Only the detail route returns complete review history and answers.
+
 A dashboard message carries a `clientId`. The server records it (`sent.json`, two days) before typing and answers a repeat with the first result, so the browser can safely resend a message whose answer it never got; a send cut off by a crash is reported as unconfirmed, never typed again. `checkOnly: true` asks for the result without sending.
 
 ## Conversation view

@@ -271,7 +271,9 @@
       const selected = (body.members || group.members || []).map(id => body.overrides?.find(p => p.id === id) || demoProfiles.profiles.find(p => p.id === id)).filter(Boolean);
       return structuredClone({ group, profiles: selected });
     }
-    if (method === "GET" && path === "/api/flows") return [];
+    if (method === "GET" && path === "/api/flows") return [structuredClone(fixtureData.reviewExample)];
+    if (method === "GET" && path === "/api/flows/example-review") return structuredClone(fixtureData.reviewExample);
+    if (method === "GET" && path === "/api/flows/example-review/events") return [];
     if (path.startsWith("/api/flows")) {
       const msg = L2("데모에서는 워크플로를 실행할 수 없습니다", "Workflows cannot be run in the demo");
       toast(msg); throw new Error(msg);
@@ -716,6 +718,7 @@
           fixtureData = await fxJson("fixture.json");
           fixtureTx = await fxJson("fixture_transcripts.json");
           fixtureLaunch = await fxJson("fixture_launch.json");
+          fixtureData.reviewExample = await fxJson("fixture_review.json");
           // ?tmux=down: the adash tmux server does not answer (banner).
           if (new URLSearchParams(location.search).get("tmux") === "down") fixtureData.backend = { kind: "tmux", available: false };
           // ?tasks=error: Morgen rate-limited (error card over the last list received).
@@ -785,6 +788,23 @@
     themeVersionSeen(s?.themeVersion);
     state = scopeState(s);
     setRemote(s?.remote);
+    const signal = s?.workflows;
+    const pending = $("#flow-attention");
+    pending.hidden = !signal?.next || !!savedAt || DEMO.mask || !!DEMO.projects;
+    if (!pending.hidden) {
+      const counts = [
+        signal.approvals && L2(`승인·답변 대기 ${signal.approvals}건`, `${signal.approvals} awaiting input`),
+        signal.blocked && L2(`진행 보류 ${signal.blocked}건`, `${signal.blocked} blocked`),
+      ].filter(Boolean);
+      pending.textContent = `${L2("워크플로", "Workflows")} · ${counts.join(" · ")}  →`;
+      pending.dataset.run = signal.next;
+    }
+    if (!savedAt && signal && signal.version !== ops.version) {
+      ops.version = signal.version;
+      ops.flowsAt = 0;
+      workflows.changed();
+      if (ops.view && ops.view !== "activity") opsLoadFlows(true).then(opsRerender);
+    }
     // the server's restart-when-idle list is authoritative: a restarted or cancelled agent drops its ↻ at once
     if (Array.isArray(state?.restartPending)) { odPending.clear(); state.restartPending.forEach((n) => odPending.add(n)); }
     $("#status").textContent = `갱신 ${new Date(FIXTURE ? s.generatedAt : savedAt || Date.now()).toLocaleTimeString("ko-KR")}`;
@@ -3345,7 +3365,7 @@
   }
   $("#legend-pop").innerHTML = legendHtml();
   document.addEventListener("keydown", (e) => {
-    if (e.key !== "?" || e.ctrlKey || e.metaKey || e.altKey || isEditable(e.target) || ov.open) return;
+    if (e.key !== "?" || e.ctrlKey || e.metaKey || e.altKey || isEditable(e.target) || ov.open || e.target.closest?.("dialog[open]")) return;
     e.preventDefault();
     $("[data-pop=legend-pop]").click();
   });
@@ -6255,11 +6275,15 @@ html = `<dl class="kv"><dt>제목</dt><dd>${esc(a.title || "-")}</dd>
   });
 
   document.addEventListener("keydown", (e) => {
-    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k") { e.preventDefault(); if (opsOpen()) $("#ops-dlg").close(); return $("#palette").hidden ? openPalette() : closePalette(); }
     // IME composition (Korean etc.): never treat keys as shortcuts.
     if (e.isComposing || e.keyCode === 229 || e.key === "Process") return;
+    // Leave Enter, arrows and Escape to the foreground dialog. In particular,
+    // expanding review history must not open the first chat behind the dialog.
+    const modal = e.target.closest?.("dialog[open]");
+    if (modal && modal.id !== "ops-dlg") return;
+    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k") { e.preventDefault(); if (opsOpen()) $("#ops-dlg").close(); return $("#palette").hidden ? openPalette() : closePalette(); }
     if (!$("#palette").hidden) return palKey(e);
-    if ($("#dlg").open || $("#launch-dlg").open || opsOpen() || !state) return;
+    if (modal || !state || (e.key === "Enter" && e.target.closest?.("button, a, summary, [role=button]"))) return;
     if (e.key === "Escape" && !$("#font-panel").hidden) { e.preventDefault(); $("#font-panel").hidden = true; return; }
     if (e.altKey && ov.open && ["=", "+", "-", "0"].includes(e.key)) { e.preventDefault(); return e.key === "0" ? (fontCfg.chat = FONT_DEFAULTS.chat, applyFont()) : bumpChat(e.key === "-" ? -1 : 1); }
     if (e.key === "Escape" && !$("#viewer").hidden) { e.preventDefault(); return closeViewer(); }
@@ -6981,6 +7005,7 @@ html = `<dl class="kv"><dt>제목</dt><dd>${esc(a.title || "-")}</dd>
     project: () => (ov.open && agentBy(ov.name)?.project) || "",
   });
   opsHooks.openRun = id => workflows.open(id);
+  $("#flow-attention").addEventListener("click", e => workflows.open(e.currentTarget.dataset.run));
   for (const [id, open] of [["profile-settings", reviewers.settings], ["native-review", reviewers.review], ["workflows", () => workflows.open()]]) {
     $(`#${id}`).addEventListener("click", () => { $("#more-pop").hidden = true; open(); });
   }

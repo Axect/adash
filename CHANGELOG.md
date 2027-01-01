@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- A board shortcut opens a workflow waiting for an answer or approval. Questions show their full text above the reply controls; drafts are kept separate for each run. Reviews show each reviewer’s findings and earlier rounds together.
+- Dashboard requests reuse the latest tmux check and a single agent snapshot. Open workflow views refresh when a run changes rather than downloading the list and details every three seconds.
+
 - Reviewer settings and review requests show the default group separately from `review.deny`. The workflow builder offers live agents, keeps dependencies when moving steps and warns before removing prerequisites.
 - Claude Code reviews can resume after a long folder trust prompt, and model aliases match their resolved family. Codex jobs return an explicit result in the conversation without calling the local API. Long single-line Codex prompts use bracketed paste.
 

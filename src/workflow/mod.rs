@@ -36,6 +36,26 @@ static DB: LazyLock<Res<(Store, std::fs::File)>> = LazyLock::new(|| {
 static ENABLED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 static OWNER: Mutex<()> = Mutex::new(());
 static BUSY: LazyLock<Mutex<HashSet<String>>> = LazyLock::new(Default::default);
+static BOARD: Mutex<Value> = Mutex::new(Value::Null);
+
+pub(crate) fn board() -> Value {
+    BOARD.plock().clone()
+}
+
+fn publish(store: &Store) {
+    match store.board() {
+        Ok(next) => {
+            let mut cached = BOARD.plock();
+            if next != *cached && next["version"].as_i64() >= cached["version"].as_i64() {
+                *cached = next;
+                drop(cached);
+                crate::server::nudge_pages();
+            }
+        }
+        Err(e) => eprintln!("adash: workflow status: {e}"),
+    }
+}
+
 fn db() -> Res<&'static Store> {
     let (db, _) = DB.as_ref().map_err(Clone::clone)?;
     ENABLED.store(true, std::sync::atomic::Ordering::Release);
@@ -62,6 +82,7 @@ fn refresh_handles(store: &Store) -> Res<()> {
         }
     }
     *BUSY.plock() = handles;
+    publish(store);
     Ok(())
 }
 
@@ -147,6 +168,7 @@ fn create(mut run: Value, snap: &Snapshot) -> Res<Value> {
     }
     let store = db()?;
     store.create(&run)?;
+    publish(store);
     store.get(&id)
 }
 

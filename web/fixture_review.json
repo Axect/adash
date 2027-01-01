@@ -1,0 +1,29 @@
+{
+  "id": "example-review",
+  "name": "Review: methods.md",
+  "status": "succeeded",
+  "outcome": "accepted",
+  "revision": 11,
+  "createdAt": 1793151060000,
+  "updatedAt": 1793152320000,
+  "cwd": "~/work/paper-draft",
+  "review": {
+    "file": "methods.md",
+    "mode": "accept",
+    "round": 2,
+    "group": {"name": "Manuscript", "maxRounds": 3, "policy": "unanimous"},
+    "history": [
+      {
+        "round": 1,
+        "steps": [
+          {"id":"r1_1","type":"agent","status":"succeeded","profile":{"name":"Methods","harness":"omp"},"result":{"verdict":"changes_requested","findings":["State which observations were excluded before fitting."]}},
+          {"id":"r1_2","type":"agent","status":"succeeded","profile":{"name":"Editor","harness":"claude"},"result":{"verdict":"accepted","findings":[]}}
+        ]
+      }
+    ]
+  },
+  "steps": [
+    {"id":"r2_1","type":"agent","needs":[],"status":"succeeded","attemptNo":1,"profile":{"name":"Methods","harness":"omp"},"result":{"verdict":"accepted","findings":[]}},
+    {"id":"r2_2","type":"agent","needs":[],"status":"succeeded","attemptNo":1,"profile":{"name":"Editor","harness":"claude"},"result":{"verdict":"accepted","findings":[]}}
+  ]
+}

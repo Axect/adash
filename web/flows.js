@@ -5,7 +5,8 @@
 // All data goes through `api` (the fixture demo answers it), so this module never reads live state on its own.
 window.adashFlows = ({ api, esc, L2, toast, FIXTURE, review, agents: liveAgents }) => {
   const enc = encodeURIComponent;
-  const POLL_MS = 3000;
+  // The board stream reports committed changes. This is only a fallback after a missed update.
+  const POLL_MS = 30000;
   const STATUS = {
     waiting: ["대기", "Waiting"], ready: ["준비됨", "Ready"], dispatching: ["보내는 중", "Dispatching"], running: ["실행 중", "Running"],
     blocked: ["막힘", "Blocked"], uncertain: ["확인 필요", "Uncertain"], succeeded: ["성공", "Succeeded"], failed: ["실패", "Failed"],
@@ -19,6 +20,10 @@ window.adashFlows = ({ api, esc, L2, toast, FIXTURE, review, agents: liveAgents 
     join: ["합류", "Join"], observe: ["관찰", "Observe"], condition: ["조건", "Condition"], snapshot: ["스냅숏", "Snapshot"], validate: ["검증", "Validate"], iteration: ["반복 끝", "Iteration end"],
   };
   const MODES = { accept: ["수락 검토", "Accept review"], discuss: ["토론", "Discussion"], free: ["자유 검토", "Free review"], propose: ["제안", "Proposals"] };
+  const POLICIES = {
+    unanimous: ["전원 수락", "Unanimous"], majority: ["과반수", "Majority"], quorum: ["정족수", "Quorum"],
+    collect: ["의견 수집", "Collect only"], human: ["사용자 판정", "Human decision"],
+  };
   const JOIN_MODES = ["all", "all_settled", "any_success", "first_success"];
   const BUILDER_FIELDS = { agent: ["agent", "profile", "prompt", "timeout"], approval: ["prompt"], question: ["prompt"], wait: ["seconds"], notify: ["message"], join: ["mode"] };
   const BUILDER_TYPES = Object.keys(BUILDER_FIELDS);
@@ -65,9 +70,18 @@ window.adashFlows = ({ api, esc, L2, toast, FIXTURE, review, agents: liveAgents 
 
   const S = {
     runs: [], listErr: "", filter: "all", q: "", id: null, run: null, runErr: "", events: null, step: null,
-    view: "list", busy: 0, loading: null, again: false, timer: 0, open: new Set(["ev"]), last: null, answers: {}, profiles: null, draft: null, out: "",
+    view: "list", busy: 0, loading: null, again: false, timer: 0, open: new Set(), last: null, answers: new Map(), profiles: null, draft: null, out: "",
   };
   let dlg = null;
+  const answerKey = (run, step) => `${run}/${step}`;
+  const priority = r => ["approval", "blocked", "changes_requested", "failed", "paused"].indexOf(r.status);
+  const rank = r => priority(r) < 0 ? 5 : priority(r);
+  function selectRun(id) {
+    if (S.view === "create") saveDraft();
+    S.id = id; S.run = null; S.events = null; S.step = null; S.runErr = ""; S.view = "detail";
+    S.open.clear();
+    q$(".fl-main").scrollTop = 0;
+  }
 
   // Write innerHTML only when it changed, so polling never swaps nodes under the pointer or a focused field.
   function set(el, html) {
@@ -109,7 +123,7 @@ window.adashFlows = ({ api, esc, L2, toast, FIXTURE, review, agents: liveAgents 
   async function loadList() {
     try {
       const r = await api("GET", "/api/flows", undefined, { quiet: true });
-      S.runs = (Array.isArray(r) ? r : r?.runs || []).slice().sort((a, b) => (toMs(b.updatedAt) || 0) - (toMs(a.updatedAt) || 0));
+      S.runs = r.sort((a, b) => rank(a) - rank(b) || b.updatedAt - a.updatedAt);
       S.listErr = "";
     } catch (e) { S.listErr = e.message; }
   }
@@ -144,7 +158,7 @@ window.adashFlows = ({ api, esc, L2, toast, FIXTURE, review, agents: liveAgents 
   function schedule() { clearTimeout(S.timer); if (dlg?.open) S.timer = setTimeout(tick, POLL_MS); }
   async function tick() {
     if (!dlg.open) return;
-    if (!S.busy && !document.hidden) await reload();
+    if (!S.busy && !document.hidden && S.view !== "create") await reload();
     schedule();
   }
 
@@ -153,7 +167,7 @@ window.adashFlows = ({ api, esc, L2, toast, FIXTURE, review, agents: liveAgents 
     dlg.classList.toggle("fl-detail", S.view !== "list");
     dlg.classList.toggle("fl-busy", S.busy > 0);
     const active = S.runs.filter((r) => !RUN_DONE.has(r.status)).length, need = S.runs.filter((r) => needy(r) > 0).length;
-    set(q$(".fl-sub"), esc(L2(`${S.runs.length}개 · 진행 ${active} · 확인 ${need}`, `${S.runs.length} · ${active} active · ${need} need you`)));
+    set(q$(".fl-sub"), esc(L2(`진행 ${active} · 확인 ${need}`, `${active} active · ${need} pending`)));
     renderFilters(); renderList();
     if (S.view !== "create") renderRun();
   }
@@ -190,7 +204,13 @@ window.adashFlows = ({ api, esc, L2, toast, FIXTURE, review, agents: liveAgents 
     const r = S.run;
     if (!r) { set(main, `<div class="fl-blank">${S.runErr ? `<p class="fl-err">${esc(L2("불러오기 실패", "Load failed"))}: ${esc(S.runErr)}</p><button type="button" data-a="reload">${esc(L2("다시 불러오기", "Reload"))}</button>` : `<p class="muted">${esc(L2("불러오는 중…", "Loading…"))}</p>`}</div>`); return; }
     const list = steps(r);
-    if (!list.some((s) => s.id === S.step)) S.step = (list.find((s) => NEEDS_ME.has(s.status)) || list.find((s) => ["running", "dispatching"].includes(s.status)) || {}).id || null;
+    const pending = RUN_DONE.has(r.status) ? [] : list.filter(s => s.status === "approval");
+    if (!list.some(s => s.id === S.step)) {
+      S.step = (pending[0] || list.find(s => RETRYABLE.has(s.status)) || list.find(s => ["running", "dispatching"].includes(s.status)) || list.at(-1))?.id || null;
+    }
+    const selected = list.find(s => s.id === S.step);
+    const gate = pending.includes(selected);
+    const panel = `<div class="fl-step${gate ? " fl-gate" : ""}" data-revision="${r.revision}">${stepPanel(r, selected)}</div>`;
     const counts = {};
     for (const s of list) counts[s.status] = (counts[s.status] || 0) + 1;
     const p = progress(r);
@@ -199,6 +219,9 @@ window.adashFlows = ({ api, esc, L2, toast, FIXTURE, review, agents: liveAgents 
         <h4 data-no-i18n>${esc(r.name || r.id)}</h4>${badge(r.status)}${r.outcome ? `<span class="fl-out-tag">${esc(pair(OUTCOME, r.outcome))}</span>` : ""}
         <span class="spacer"></span><div class="fl-acts">${runActions(r)}</div>
       </div>
+      ${pending.length && (!gate || pending.length > 1) ? `<div class="fl-row fl-pending"><span class="small">${esc(L2("답변 대기", "Waiting for input"))}</span>${pending.map(s => `<button type="button" data-a="step" data-step="${esc(s.id)}" aria-pressed="${s.id === S.step}">${esc(s.id)}</button>`).join("")}</div>` : ""}
+      ${r.review ? reviewBox(r) : ""}
+      ${gate ? panel : ""}
       <div class="fl-meta small muted">
         <span>ID <code>${esc(r.id)}</code></span>${r.cwd ? `<span>${esc(L2("폴더", "Folder"))} <code>${esc(r.cwd)}</code></span>` : ""}
         <span>${esc(L2("판", "Rev"))} ${esc(r.revision ?? "?")}</span>
@@ -206,7 +229,6 @@ window.adashFlows = ({ api, esc, L2, toast, FIXTURE, review, agents: liveAgents 
         ${r.updatedAt ? `<span>${esc(L2("갱신", "Updated"))} ${esc(fmtAt(r.updatedAt))}</span>` : ""}
         ${S.runErr ? `<span class="fl-err">${esc(L2("새로 고침 실패", "Refresh failed"))}: ${esc(S.runErr)}</span>` : ""}
       </div>
-      ${r.review ? reviewBox(r) : ""}
       ${hint(r)}
       <div class="fl-prog"><span class="fl-bar wide" aria-hidden="true"><i style="width:${p.pct}%"></i></span>
         <span class="small">${esc(L2(`${p.done}/${p.all} 완료`, `${p.done}/${p.all} done`))}</span>
@@ -215,7 +237,7 @@ window.adashFlows = ({ api, esc, L2, toast, FIXTURE, review, agents: liveAgents 
       ${lastBox()}
       <h5>${esc(L2("단계와 의존성", "Steps and dependencies"))}</h5>
       ${timeline(list, true)}
-      <div class="fl-step">${stepPanel(r, list.find((s) => s.id === S.step))}</div>
+      ${gate ? "" : panel}
       ${eventsBox()}`;
     set(main, html);
   }
@@ -223,7 +245,7 @@ window.adashFlows = ({ api, esc, L2, toast, FIXTURE, review, agents: liveAgents 
     const msg = r.status === "paused" ? L2("일시 정지됨: 다시 시작하면 준비된 단계부터 이어 갑니다.", "Paused: resume continues from the ready steps.")
       : r.status === "blocked" ? L2("막힘: 막힌 단계를 확인하고, 원인을 해결한 뒤 그 단계를 다시 시도하세요.", "Blocked: check the blocked step, fix the cause, then retry that step.")
       : r.status === "changes_requested" ? L2("검토자가 수정을 요청했습니다. 파일을 고친 뒤 '다음 검토 차례'로 다시 검토를 받으세요.", "Reviewers asked for changes. Edit the file, then start the next review round.")
-      : r.status === "approval" ? L2("승인을 기다리는 단계가 있습니다.", "A step is waiting for your approval.") : "";
+      : "";
     return (msg ? `<p class="fl-hint small">${esc(msg)}</p>` : "") + (r.message ? `<p class="fl-hint small" data-no-i18n>${esc(r.message)}</p>` : "");
   }
   // Another review round: after changes were requested or a finished review, while rounds remain.
@@ -235,6 +257,7 @@ window.adashFlows = ({ api, esc, L2, toast, FIXTURE, review, agents: liveAgents 
   function runActions(r) {
     const b = (a, label, tip, cls = "") => `<button type="button" class="${cls}" data-a="act" data-act="${a}" title="${esc(tip)}" ${S.busy ? "disabled" : ""}>${esc(label)}</button>`;
     const out = [];
+    if (FIXTURE) return "";
     if (canNext(r)) out.push(b("next", L2("다음 검토 차례", "Next review round"), L2("수정한 파일로 같은 검토 그룹에 다음 차례 검토를 요청합니다", "Ask the same review group for another round on the edited file"), "primary"));
     if (!RUN_DONE.has(r.status) && !["paused", "changes_requested"].includes(r.status)) out.push(b("pause", L2("일시 정지", "Pause"), L2("새 단계를 보내지 않습니다. 이미 실행 중인 단계는 계속됩니다", "No new steps are sent; running steps continue")));
     if (r.status === "paused") out.push(b("resume", L2("다시 시작", "Resume"), L2("준비된 단계부터 이어 갑니다", "Continue from the ready steps"), "primary"));
@@ -242,26 +265,40 @@ window.adashFlows = ({ api, esc, L2, toast, FIXTURE, review, agents: liveAgents 
     out.push(`<button type="button" data-a="reload" title="${esc(L2("지금 새로 고침", "Refresh now"))}" ${S.busy ? "disabled" : ""}>↻</button>`);
     return out.join("");
   }
+  function votes(list) {
+    return `<ul class="fl-votes">${list.filter(s => s.type === "agent").map(s => {
+      const v = s.result?.verdict, findings = s.result?.findings;
+      const label = v === "accepted" ? L2("수락", "Accepted") : v === "changes_requested" ? L2("수정 필요", "Changes requested") : stLabel(s.status);
+      const note = Array.isArray(findings) ? findings : s.result ? [s.result.answer ?? pretty(s.result)] : s.message ? [s.message] : [];
+      const model = [s.profile?.harness, s.profile?.model, s.profile?.effort].filter(Boolean).join(" · ");
+      return `<li><div class="fl-voter"><b data-no-i18n>${esc(s.profile?.name || s.agent || s.id)}</b>
+        <span class="muted small" data-no-i18n>${esc(model)}</span>
+        <span class="fl-st fl-${v === "changes_requested" ? "warn" : tone(s.status)}">${esc(label)}</span></div>
+        ${note.length ? `<ol data-no-i18n>${note.map(f => `<li>${esc(pretty(f))}</li>`).join("")}</ol>` : ""}</li>`;
+    }).join("")}</ul>`;
+  }
   function reviewBox(r) {
-    const v = r.review, g = v.group || {}, art = v.artifact || {};
-    const members = Array.isArray(g.members) ? g.members : [];
-    return `<div class="fl-review">
-      <div><span class="muted small">${esc(L2("검토 파일", "File"))}</span> <code data-no-i18n>${esc(v.file || "")}</code></div>
-      <div class="fl-kv small">
-        <span>${esc(L2("방식", "Mode"))}: ${esc(pair(MODES, v.mode))}</span>
-        <span>${esc(L2("차례", "Round"))}: ${esc(v.round ?? 1)}${g.maxRounds || g.max_rounds ? ` / ${esc(g.maxRounds || g.max_rounds)}` : ""}</span>
-        ${g.name || g.id ? `<span>${esc(L2("그룹", "Group"))}: <b data-no-i18n>${esc(g.name || g.id)}</b></span>` : ""}
-        ${g.policy ? `<span>${esc(L2("판정", "Policy"))}: ${esc(g.policy)}${g.policy === "quorum" && g.quorum ? ` ${esc(g.quorum)}` : ""}</span>` : ""}
-        ${members.length ? `<span>${esc(L2("구성원", "Members"))}: <span data-no-i18n>${esc(members.join(", "))}</span></span>` : ""}
-        ${r.outcome ? `<span>${esc(L2("결과", "Outcome"))}: <b>${esc(pair(OUTCOME, r.outcome))}</b></span>` : ""}
-      </div>
-      ${art.path || art.sha256 ? `<div class="small muted">${esc(L2("검토한 사본", "Reviewed copy"))} <code data-no-i18n>${esc(art.path || "")}</code>${art.sha256 ? ` · sha256 <code title="${esc(art.sha256)}">${esc(String(art.sha256).slice(0, 12))}…</code>` : ""}</div>` : ""}
-    </div>`;
+    const v = r.review, g = v.group, art = v.artifact || {};
+    const previous = [...(v.history || [])].reverse();
+    const round = n => L2(`${n}차 검토`, `Round ${n}`);
+    const history = previous.map(h => `<details data-k="round:${h.round}" ${S.open.has(`round:${h.round}`) ? "open" : ""}>
+      <summary>${esc(round(h.round))}${h.artifact?.sha256 ? ` · <code>${esc(h.artifact.sha256.slice(0, 12))}</code>` : ""}</summary>
+      ${votes(h.steps)}</details>`).join("");
+    return `<section class="fl-review">
+      <div class="fl-review-title"><b>${esc(L2(`검토 ${v.round}/${g.maxRounds}차`, `Round ${v.round} of ${g.maxRounds}`))}</b>
+        <span data-no-i18n>${esc(g.name || g.id)}</span>
+        <span class="small muted">${esc(pair(MODES, v.mode))} · ${esc(pair(POLICIES, g.policy))}${g.policy === "quorum" ? ` ${esc(g.quorum)}` : ""}</span></div>
+      ${votes(steps(r))}
+      ${history}
+      <details data-k="snapshot" ${S.open.has("snapshot") ? "open" : ""}>
+        <summary>${esc(L2("검토본", "Snapshot"))} · <code data-no-i18n>${esc(base(v.file))}</code></summary>
+        <pre data-no-i18n>${esc([v.file, art.path, art.sha256].filter(Boolean).join("\\n"))}</pre>
+      </details></section>`;
   }
   function lastBox() {
     const l = S.last; if (!l || l.id !== S.id) return "";
-    return `<details class="fl-last ${l.ok ? "ok" : "bad"}" data-k="last" ${S.open.has("last") ? "open" : ""}>
-      <summary><b>${esc(actLabel(l.action))}</b>${l.step ? ` · <code data-no-i18n>${esc(l.step)}</code>` : ""} · ${esc(l.ok ? L2("완료", "done") : L2("실패", "failed"))} · ${esc(fmtAt(l.at))}${l.msg ? ` · <span data-no-i18n>${esc(l.msg)}</span>` : ""}</summary>
+    return `<details class="fl-last bad" data-k="last" ${S.open.has("last") ? "open" : ""}>
+      <summary><b>${esc(actLabel(l.action))}</b>${l.step ? ` · <code data-no-i18n>${esc(l.step)}</code>` : ""} · ${esc(L2("실패", "failed"))} · ${esc(fmtAt(l.at))}${l.msg ? ` · <span data-no-i18n>${esc(l.msg)}</span>` : ""}</summary>
       <pre data-no-i18n>${esc(pretty(l.data ?? {}))}</pre></details>`;
   }
   const actLabel = (a) => ({ pause: L2("일시 정지", "Pause"), resume: L2("다시 시작", "Resume"), cancel: L2("취소", "Cancel"), retry: L2("다시 시도", "Retry"), approve: L2("승인", "Approve"), reject: L2("거절", "Reject"), next: L2("다음 차례", "Next round") }[a] || a);
@@ -277,7 +314,7 @@ window.adashFlows = ({ api, esc, L2, toast, FIXTURE, review, agents: liveAgents 
     const needs = s.needs || [];
     const who = s.profile?.name || s.agent || "";
     const inner = `<span class="fl-c-top"><span class="fl-dot" aria-hidden="true"></span><b data-no-i18n>${esc(s.id)}</b><span class="fl-type small">${esc(typeLabel(s.type))}</span></span>
-      ${live ? `<span class="fl-c-st small">${esc(stLabel(s.status))}${s.attempt ? ` · ${esc(L2(`${s.attempt}회차`, `try ${s.attempt}`))}` : ""}</span>` : ""}
+      ${live ? `<span class="fl-c-st small">${esc(stLabel(s.status))}${s.attemptNo ? ` · ${esc(L2(`시도 ${s.attemptNo}`, `try ${s.attemptNo}`))}` : ""}</span>` : ""}
       ${who ? `<span class="fl-c-ag small" data-no-i18n>${esc(who)}</span>` : ""}
       ${needs.length ? `<span class="fl-c-needs small" title="${esc(L2("먼저 끝나야 하는 단계", "Runs after"))}">← <span data-no-i18n>${esc(needs.join(", "))}</span></span>` : ""}
       ${live && s.message ? `<span class="fl-c-msg small" data-no-i18n>${esc(String(s.message).slice(0, 140))}</span>` : ""}`;
@@ -300,19 +337,24 @@ window.adashFlows = ({ api, esc, L2, toast, FIXTURE, review, agents: liveAgents 
       s.seconds != null ? [L2("대기", "Wait"), esc(L2(`${s.seconds}초`, `${s.seconds} s`))] : null,
       s.mode ? [L2("합류 방식", "Join mode"), esc(s.mode)] : null,
     ].filter(Boolean);
-    const dis = S.busy || r.status === "paused" ? "disabled" : "";
+    const dis = S.busy || r.status === "paused" || (RUN_DONE.has(r.status) && r.status !== "failed") ? "disabled" : "";
     const acts = [];
     if (s.status === "approval") {
-      if (s.type === "question") acts.push(`<label class="fl-ans"><span class="small muted">${esc(L2("답", "Answer"))}</span><textarea data-ans="${esc(s.id)}" rows="3">${esc(S.answers[s.id] || "")}</textarea></label>`);
+      if (s.type === "question") acts.push(`<label class="fl-ans"><span class="small muted">${esc(L2("답", "Answer"))}</span><textarea data-ans="${esc(s.id)}" rows="3">${esc(S.answers.get(answerKey(r.id, s.id)) || "")}</textarea></label>`);
       acts.push(`<button type="button" class="primary" data-a="act" data-act="approve" data-step="${esc(s.id)}" ${dis}>${esc(s.type === "question" ? L2("답 보내기", "Send answer") : L2("승인", "Approve"))}</button>`);
       acts.push(`<button type="button" class="danger" data-a="act" data-act="reject" data-step="${esc(s.id)}" ${dis}>${esc(L2("거절", "Reject"))}</button>`);
     }
     if (RETRYABLE.has(s.status)) acts.push(`<button type="button" data-a="act" data-act="retry" data-step="${esc(s.id)}" ${dis}>${esc(L2("이 단계 다시 시도", "Retry this step"))}</button>`);
-    const note = s.status === "uncertain" ? L2("보낸 작업이 실제로 시작됐는지 확인하지 못했습니다. 에이전트 화면을 먼저 확인하세요. 다시 시도하면 같은 작업이 두 번 실행될 수 있습니다.", "Delivery could not be confirmed. Check the agent first: a retry may run the same work twice.")
-      : s.status === "blocked" ? L2("에이전트가 작업을 막힘으로 보고했거나 보낼 수 없었습니다. 메시지를 확인하세요.", "The agent reported the step blocked, or it could not be sent. Check the message.")
-      : s.status === "approval" && s.type !== "question" ? L2("승인하면 다음 단계가 이어지고, 거절하면 워크플로가 멈춥니다.", "Approve to continue; reject stops the workflow.") : "";
+    const note = s.status === "uncertain" ? L2("결과를 확인하지 못했습니다. 중복 실행을 피하려면 에이전트 화면을 먼저 확인하세요.", "Result unconfirmed. Check the agent before retrying to avoid duplicate work.")
+      : s.status === "blocked" ? L2("에이전트가 작업을 막힘으로 보고했거나 보낼 수 없었습니다. 메시지를 확인하세요.", "The agent reported the step blocked, or it could not be sent. Check the message.") : "";
     const det = (k, label, body) => `<details data-k="${esc(k)}" ${S.open.has(k) ? "open" : ""}><summary>${esc(label)}</summary><pre data-no-i18n>${esc(body)}</pre></details>`;
     const text = s.prompt ?? s.message;
+    if (s.status === "approval") {
+      const subject = s.type === "observe" ? s.result?.answer : s.prompt;
+      return `<h5 data-no-i18n>${esc(s.id)}</h5><p class="fl-subject" data-no-i18n>${esc(subject)}</p>
+        ${s.type === "observe" ? `<p class="small muted">${esc(L2("이 답변이 요청한 작업에 해당하는지 확인하세요.", "Confirm that this answer belongs to this task."))}</p>` : ""}
+        <div class="fl-sp-acts">${acts.join("")}</div>`;
+    }
     return `<div class="fl-sp-head"><h5 data-no-i18n>${esc(s.id)}</h5><span class="spacer"></span>${acts.length ? `<div class="fl-sp-acts">${acts.join("")}</div>` : ""}</div>
       ${note ? `<p class="fl-hint small">${esc(note)}</p>` : ""}
       <dl class="fl-kv2">${kv.map(([k, v]) => `<dt>${esc(k)}</dt><dd>${v}</dd>`).join("")}</dl>
@@ -342,10 +384,14 @@ window.adashFlows = ({ api, esc, L2, toast, FIXTURE, review, agents: liveAgents 
     const r = S.run; if (!r || S.busy) return;
     if (["retry", "approve", "reject"].includes(action) && !step) return;
     if (CONFIRM[action] && !confirm(CONFIRM[action](step))) return;
+    if (step && q$(".fl-step")?.dataset.revision !== String(r.revision)) {
+      toast(L2("실행 상태가 바뀌었습니다. 새 내용을 확인하세요.", "Run changed. Check the latest details first."), 4000);
+      return reload();
+    }
     const body = { revision: r.revision };
     if (step) body.step = step;
     if (action === "approve" && steps(r).find((s) => s.id === step)?.type === "question") {
-      const ans = (S.answers[step] || "").trim();
+      const ans = (S.answers.get(answerKey(r.id, step)) || "").trim();
       if (!ans) { toast(L2("답을 먼저 쓰세요", "Write an answer first")); dlg.querySelector(`[data-ans="${CSS.escape(step)}"]`)?.focus(); return; }
       body.answer = ans;
     }
@@ -353,13 +399,16 @@ window.adashFlows = ({ api, esc, L2, toast, FIXTURE, review, agents: liveAgents 
     const id = r.id;
     try {
       const res = await api("POST", `/api/flows/${enc(id)}/${action}`, body, { quiet: true });
-      S.last = { id, action, step, ok: true, at: Date.now(), data: res, msg: res?.message || "" };
-      if (res && res.id === id && Array.isArray(res.steps)) S.run = res;
-      if (action === "approve") delete S.answers[step];
+      S.last = null;
+      if (S.id === id && res?.id === id && Array.isArray(res.steps)) {
+        S.run = res;
+        if (action === "approve") S.step = null;
+      }
+      if (action === "approve" || action === "reject") S.answers.delete(answerKey(id, step));
       toast(L2(`${actLabel(action)} 완료`, `${actLabel(action)}: done`), 2500);
     } catch (e) {
       const stale = e.status === 409;
-      S.last = { id, action, step, ok: false, at: Date.now(), data: e.data ?? { error: e.message }, msg: stale ? L2("다른 곳에서 먼저 바뀌었습니다", "changed elsewhere first") : e.message };
+      S.last = { id, action, step, at: Date.now(), data: e.data ?? { error: e.message }, msg: stale ? L2("다른 곳에서 먼저 바뀌었습니다", "changed elsewhere first") : e.message };
       S.open.add("last");
       toast(stale ? L2("워크플로가 다른 곳에서 바뀌었습니다. 새 상태를 불러왔으니 다시 확인하세요", "The workflow changed elsewhere. Reloaded; check it again") : `${actLabel(action)} ${L2("실패", "failed")}: ${e.message}`, 6000);
     } finally {
@@ -627,7 +676,7 @@ window.adashFlows = ({ api, esc, L2, toast, FIXTURE, review, agents: liveAgents 
     if (a === "review") { if (review) { dlg.close(); review(); } return; }
     if (a === "new") return openCreate();
     if (a === "filter") { S.filter = b.dataset.f; return render(); }
-    if (a === "pick") { if (S.view === "create") saveDraft(); if (S.id !== b.dataset.id) { S.id = b.dataset.id; S.run = S.runs.find((r) => r.id === S.id) || null; S.events = null; S.step = null; S.runErr = ""; } S.view = "detail"; render(); reload(); return; }
+    if (a === "pick") { selectRun(b.dataset.id); render(); reload(); return; }
     if (a === "back") { S.view = "list"; return render(); }
     if (a === "reload") return reload();
     if (a === "step") { S.step = b.dataset.step; return render(); }
@@ -665,7 +714,7 @@ window.adashFlows = ({ api, esc, L2, toast, FIXTURE, review, agents: liveAgents 
   function onInput(e) {
     const t = e.target;
     if (t.classList.contains("fl-search")) { S.q = t.value; return renderList(); }
-    if (t.dataset.ans) { S.answers[t.dataset.ans] = t.value; return; }
+    if (t.dataset.ans) { S.answers.set(answerKey(S.id, t.dataset.ans), t.value); return; }
     const d = S.draft; if (!d || S.view !== "create") return;
     if (t.dataset.f) { d[t.dataset.f] = t.value; if (t.dataset.f === "yaml") d.yamlEdited = true; saveDraft(); if (["maxParallel", "maxAttempts", "name"].includes(t.dataset.f)) refreshBuilderPreview(); return; }
     const s = d.steps[+t.dataset.si]; if (!s || t.dataset.need != null) return;
@@ -695,9 +744,12 @@ window.adashFlows = ({ api, esc, L2, toast, FIXTURE, review, agents: liveAgents 
   }
 
   return {
+    changed() {
+      if (dlg?.open && !S.busy && !document.hidden && S.view !== "create") reload();
+    },
     async open(id) {
       if (!dlg) mount();
-      if (id) { S.id = id; S.run = S.runs.find((r) => r.id === id) || null; S.events = null; S.step = null; S.view = "detail"; }
+      if (id) selectRun(id);
       else if (S.view === "detail" && !S.id) S.view = "list";
       if (S.view === "create") renderCreate();
       render();
