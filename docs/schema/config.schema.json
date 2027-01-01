@@ -331,6 +331,55 @@
         }
       },
       "type": "object"
+    },
+    "workflow": {
+      "additionalProperties": false,
+      "properties": {
+        "suggestion": {
+          "additionalProperties": false,
+          "description": "automatic workflow suggestions; each one waits for your approval",
+          "properties": {
+            "allowNewSessions": {
+              "description": "suggestions may propose new sessions, started only after approval (default true)",
+              "type": "boolean"
+            },
+            "learnFromHistory": {
+              "description": "learn from past suggestions and their outcomes; false = current state only (default true)",
+              "type": "boolean"
+            },
+            "maxParallel": {
+              "description": "agents one suggested workflow runs at once (default 4)",
+              "maximum": 32,
+              "minimum": 1,
+              "type": "integer"
+            },
+            "mode": {
+              "description": "how readily workflows are suggested (default adaptive; off = none)",
+              "enum": [
+                "off",
+                "conservative",
+                "adaptive",
+                "proactive"
+              ]
+            },
+            "preferExistingSessions": {
+              "description": "reuse open agents before proposing new ones (default true)",
+              "type": "boolean"
+            },
+            "strategy": {
+              "description": "what suggestions optimize (default balanced)",
+              "enum": [
+                "balanced",
+                "speed",
+                "cost",
+                "quality"
+              ]
+            }
+          },
+          "type": "object"
+        }
+      },
+      "type": "object"
     }
   },
   "title": "adash config.toml",

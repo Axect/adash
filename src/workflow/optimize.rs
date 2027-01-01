@@ -310,12 +310,27 @@ fn inline_profiles(req: &mut Request, settings: &mut Settings) -> Res<()> {
     Ok(())
 }
 
+fn configured(req: &mut Request, j: &Value, cfg: &crate::config::Suggestion) -> Res<()> {
+    let p = &mut req.policy;
+    if j["policy"].get("strategy").is_none() {
+        p.strategy = Strategy::deserialize(Value::String(cfg.strategy.clone())).map_err(|e| e.to_string())?;
+    }
+    if j["policy"].get("preferExistingSessions").is_none() {
+        p.prefer_existing_sessions = cfg.prefer_existing_sessions;
+    }
+    p.allow_new_sessions &= cfg.allow_new_sessions;
+    p.max_parallel = if j["policy"].get("maxParallel").is_none() { cfg.max_parallel } else { p.max_parallel.min(cfg.max_parallel) };
+    Ok(())
+}
+
 pub(super) fn advise(op: &str, j: &Value, snap: &Snapshot) -> Res<Value> {
     let mut req = Request::deserialize(j).map_err(|e| e.to_string())?;
     let root = review::workspace(&req.cwd)?;
     if !(1..=32).contains(&req.policy.max_parallel) {
         return Err("maxParallel must be 1..32".into());
     }
+    let preferences = crate::config::suggestion()?;
+    configured(&mut req, j, &preferences)?;
     if req.project.is_empty() {
         req.project = snap
             .worktrees
@@ -336,7 +351,8 @@ pub(super) fn advise(op: &str, j: &Value, snap: &Snapshot) -> Res<Value> {
     pool.active = reservations(&root)?;
     if op == "context" {
         return Ok(json!({"cwd":root,"project":req.project,"workers":pool.workers,"reviewGroup":pool.group,"reviewError":pool.group_error,
-            "reviewDeny":cfg.review.deny,"policy":req.policy,"reservations":pool.active.len(),"profilesRevision":settings.revision}));
+            "reviewDeny":cfg.review.deny,"policy":req.policy,"mode":preferences.mode,"learnFromHistory":preferences.learn_from_history,
+            "reservations":pool.active.len(),"profilesRevision":settings.revision}));
     }
     compare(&req, &root, &pool, op == "alternatives")
 }

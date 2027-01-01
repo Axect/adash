@@ -1,4 +1,25 @@
 use super::*;
+
+#[test]
+fn operator_policy_is_a_ceiling_and_fills_missing_options() {
+    let cfg = crate::config::Suggestion {
+        allow_new_sessions: false,
+        max_parallel: 7,
+        prefer_existing_sessions: false,
+        strategy: "cost".into(),
+        ..Default::default()
+    };
+    let mut r = Request::default();
+    configured(&mut r, &json!({}), &cfg).unwrap();
+    assert_eq!(r.policy.max_parallel, 7);
+    assert!(!r.policy.prefer_existing_sessions && !r.policy.allow_new_sessions);
+    assert_eq!(r.policy.strategy, Strategy::Cost);
+    let j = json!({"policy":{"allowNewSessions":true,"maxParallel":20}});
+    let mut r = Request::deserialize(&j).unwrap();
+    configured(&mut r, &j, &cfg).unwrap();
+    assert_eq!(r.policy.max_parallel, 7);
+    assert!(!r.policy.allow_new_sessions);
+}
 use crate::collect::Agent;
 
 fn agent(id: &str, root: &Path) -> Agent {

@@ -799,6 +799,7 @@
       pending.textContent = `${L2("워크플로", "Workflows")} · ${counts.join(" · ")}  →`;
       pending.dataset.run = signal.next;
     }
+    if (!savedAt && flowVisit) checkFlowVisit(signal);
     if (!savedAt && signal && signal.version !== ops.version) {
       ops.version = signal.version;
       ops.flowsAt = 0;
@@ -3980,7 +3981,53 @@
 
   // ---------- chat overlay ----------
   const loadedAt = Date.now();
+  let flowVisit = null;
+  function clearFlowVisit() {
+    flowVisit = null;
+    $("#flow-return").hidden = true;
+  }
+  function visitSession(a, run, step, restore) {
+    const current = agentBy(a.name);
+    if (!current || current.identity !== a.identity || current.handle !== a.handle) return restore();
+    openChat(a.name);
+    flowVisit = { name:a.name, handle:a.handle, identity:a.identity, id:run.id, step:step.id, status:step.status, attempt:step.attempt,
+      restore, lastHuman:a.lastHumanAt || 0, issue:!!(a.ask || a.decisions?.length || ["trust","auth","approval","asking"].includes(a.state)) };
+    const back = $("#flow-return");
+    back.textContent = `← ${L2("워크플로로 돌아가기", "Return to workflow")} · ${run.name || run.id} · ${step.id}`;
+    back.hidden = false;
+  }
+  function returnIfClear(v) {
+    if (flowVisit !== v || !ov.open || ov.name !== v.name || v.done) return;
+    const a = agentBy(v.name);
+    if (!a || a.identity !== v.identity || a.handle !== v.handle || a.ask || a.btw?.open || a.decisions?.length || ["trust","auth","approval","asking","error"].includes(a.state)) return;
+    v.done = true;
+    const job = answerJobs.get(v.name);
+    if (document.hidden || ov.held || ov.atts.length || $("#composer-text").value || $("#term-text").value || ov.view === "terminal" ||
+        document.querySelector("dialog[open], #viewer:not([hidden]), #palette:not([hidden])") || job?.state === "failed" || job?.verified === false ||
+        [...$$('#overlay input, #overlay textarea')].some(el => el.offsetWidth && el.value && !["radio","checkbox"].includes(el.type))) {
+      $("#flow-return").textContent = `✓ ${L2("처리됨 · 워크플로로 돌아가기", "Resolved · Return to workflow")}`;
+      return;
+    }
+    closeChat();
+  }
+  async function checkFlowVisit(signal) {
+    const v = flowVisit, a = agentBy(v.name);
+    if (v.done || !a || a.handle !== v.handle || a.identity !== v.identity) return;
+    if ((v.issue || v.sent) && (a.lastHumanAt || 0) > v.lastHuman && !a.ask && !a.decisions?.length && (a.state === "working" || a.state === "done")) return returnIfClear(v);
+    if (!signal || v.version === signal.version || v.checking || !["running","blocked","uncertain","dispatching"].includes(v.status)) return;
+    v.checking = true;
+    try {
+      const r = await api("GET", `/api/flows/${enc(v.id)}`, undefined, {quiet:true});
+      v.version = signal.version;
+      const s = r.steps?.find(s => s.id === v.step);
+      if (s && s.handle === v.handle && s.identity === v.identity &&
+          (s.status === "succeeded" || (["blocked","uncertain"].includes(v.status) && s.status === "running"))) returnIfClear(v);
+    } catch { /* leave the return button available */ }
+    finally { v.checking = false; }
+  }
+  $("#flow-return").addEventListener("click", () => closeChat());
   function openChat(name, tabName) {
+    if (flowVisit && name !== flowVisit.name) clearFlowVisit();
     if (name !== ov.name) {
       // Composer state is per agent: the text draft and attachments (chips, uploads, failures) stay with their agent.
       if (ov.name) composerTextBy.set(ov.name, $("#composer-text").value);
@@ -4001,9 +4048,12 @@
     if (name) pollTranscript(true);
   }
   function closeChat() {
+    const visit = flowVisit;
+    clearFlowVisit();
     saveChat(); ov.open = false; $("#overlay").hidden = true; sync?.watch(null);
     document.body.classList.remove("ov-open");
     render();
+    if (visit) visit.restore();
   }
 
   async function pollTranscript(initial = false) {
@@ -5163,7 +5213,13 @@ html = `<dl class="kv"><dt>제목</dt><dd>${esc(a.title || "-")}</dd>
           blocks.push([`g:${group[0].id}`, `<details class="tg" data-gid="${esc(group[0].id)}"${ov.openGroups.has(group[0].id) ? " open" : ""}><summary>도구 ${group.length}개 · ${esc(names)}</summary>${group.map(toolRow).join("")}</details>`]);
         }
       } else if (m.kind === "btw" || m.btw) { const open = !!agentBy(ov.name)?.btw?.open; blocks.push([`${m.id}:${m.status || ""}:${open}`, btwBubble(m, msgs, open)]); }
-      else if (m.role === "user") blocks.push([m.id, userBubble(m)]);
+      else if (m.role === "user") {
+        const pos = m.text?.search(/ \\[adash-plan:t_[a-f0-9]{8}t_[a-f0-9]{8}\\] Only for this request:/) ?? -1;
+        if (pos > 0 && m.text.endsWith("[/adash-plan]")) {
+          blocks.push([m.id, userBubble({ ...m, text:m.text.slice(0,pos) })]);
+          blocks.push([`${m.id}:protocol`, `<details class="m system"><summary>${esc(L2("이 요청에 적용한 자동 제안 규약", "Suggestion instruction for this turn"))}</summary><pre data-no-i18n>${esc(m.text.slice(pos+1))}</pre></details>`]);
+        } else blocks.push([m.id, userBubble(m)]);
+      }
       // keyed by length and status too: a message re-sent longer (agy writes a step in place) is drawn again
       else if (m.role === "assistant") blocks.push([`${m.id}:${(m.text || "").length}:${m.status || ""}`, `<div class="m assistant md${m.status === "streaming" ? " streaming" : ""}" title="${esc(tsTitle(m.ts))}">${msgCopyBtn(m.text)}${md(m.text, ov.name, m.id ?? m.ts)}${m.status === "streaming" ? `<div class="muted small writing">${esc(L2("작성 중…", "writing…"))}</div>` : ""}</div>`]);
       else if (m.role === "error") blocks.push([m.id, errorBubble(m)]);
@@ -5596,6 +5652,7 @@ html = `<dl class="kv"><dt>제목</dt><dd>${esc(a.title || "-")}</dd>
     // adash): the bubble matches messages from just before the click on
     const clickAt = Date.now();
     sendBody.clientId = crypto.randomUUID();
+    if (!flowVisit && !isRemote(name) && !decisionsOf(agentBy(name)).length && !agentBy(name)?.ask) sendBody.suggestion = true;
     // No link, or earlier messages to this agent still wait for it: this one goes after them.
     let queue = !FIXTURE && (connDownSince != null || outbox().some((x) => x.name === name && !x.fail));
     if (!queue) {
@@ -5638,6 +5695,7 @@ html = `<dl class="kv"><dt>제목</dt><dd>${esc(a.title || "-")}</dd>
       if (btwText != null) { $("#send-result").textContent = ""; renderChat(); return; }
       $("#send-result").textContent = "";
       renderHeld();
+      if (flowVisit?.name === name) { flowVisit.sent = true; renderChat(); return; }
       if (isMobile()) { mtab = "mine"; localStorage.setItem("adash.mtab", mtab); }
       closeChat();
       if (isMobile()) window.scrollTo(0, 0);
@@ -6627,6 +6685,8 @@ html = `<dl class="kv"><dt>제목</dt><dd>${esc(a.title || "-")}</dd>
   $("#open-cleanup").addEventListener("click", () => { $("#more-pop").hidden = true; openCleanup(); });
   $("#open-reviews").addEventListener("click", () => { $("#more-pop").hidden = true; openReviews(); });
   $("#launch-defaults").addEventListener("click", () => { $("#more-pop").hidden = true; openLaunchDefaults(); });
+  const openSuggestions = window.adashSuggestionSettings({api,esc,L2,toast,FIXTURE});
+  $("#suggestion-settings").addEventListener("click", () => { $("#more-pop").hidden = true; openSuggestions(); });
   $("#rp-close").addEventListener("click", () => closeReports());
   $("#rp-make").addEventListener("click", () => makeReport());
   $("#rp-period").addEventListener("change", (e) => { const c = e.target.value === "custom"; $("#rp-from").hidden = !c; $("#rp-to").hidden = !c; });
@@ -6929,8 +6989,8 @@ html = `<dl class="kv"><dt>제목</dt><dd>${esc(a.title || "-")}</dd>
     $(".ov-head .spacer").before(b);
   }
   // Mobile 더보기: the six operations / workflow entries
-  const OPS_MOBILE = { "m-ops-mine": openMyTurn, "m-ops-away": openAway, "m-ops-deps": openDeps, "m-ops-activity": () => openActivity(), "m-ops-profiles": () => $("#profile-settings").click(), "m-ops-review": () => $("#native-review").click(), "m-ops-flows": () => $("#workflows").click() };
-  function opsMobileHtml() { return [["m-ops-mine", "내 차례 우선순위", "My turn priorities"], ["m-ops-away", "자리 비운 동안", "While you were away"], ["m-ops-deps", "의존 관계", "Dependencies"], ["m-ops-activity", "활동·파일 충돌", "Activity and conflicts"], ["m-ops-review", "파일 검토", "Native review"], ["m-ops-flows", "워크플로", "Workflows"], ["m-ops-profiles", "프로필·그룹", "Profiles and groups"]].map(([k, ko, en]) => `<button data-ops-m="${k}">${esc(L2(ko, en))}</button>`).join(""); }
+  const OPS_MOBILE = { "m-ops-mine": openMyTurn, "m-ops-away": openAway, "m-ops-deps": openDeps, "m-ops-activity": () => openActivity(), "m-ops-profiles": () => $("#profile-settings").click(), "m-ops-review": () => $("#native-review").click(), "m-ops-flows": () => $("#workflows").click(), "m-ops-suggestions": openSuggestions };
+  function opsMobileHtml() { return [["m-ops-mine", "내 차례 우선순위", "My turn priorities"], ["m-ops-away", "자리 비운 동안", "While you were away"], ["m-ops-deps", "의존 관계", "Dependencies"], ["m-ops-activity", "활동·파일 충돌", "Activity and conflicts"], ["m-ops-review", "파일 검토", "Native review"], ["m-ops-flows", "워크플로", "Workflows"], ["m-ops-suggestions", "자동 제안 설정", "Automatic suggestions"], ["m-ops-profiles", "프로필·그룹", "Profiles and groups"]].map(([k, ko, en]) => `<button data-ops-m="${k}">${esc(L2(ko, en))}</button>`).join(""); }
   $("#mobile").addEventListener("click", (e) => { const b = e.target.closest("[data-ops-m]"); if (b) OPS_MOBILE[b.dataset.opsM]?.(); });
   // Palette "> …": commands only, including every entry of the ⋯ menu and, with a chat open, its header menus.
   function opsMenuCommands() {
@@ -7000,7 +7060,7 @@ html = `<dl class="kv"><dt>제목</dt><dd>${esc(a.title || "-")}</dd>
   const canPlan = a => !!a?.handle && !a.remote && !a.hidden && !a.stale && !!a.worktreePath && (FIXTURE || (a.stateSource === "transcript" && !!a.identity));
   const liveWorkers = () => (state?.agents || []).filter(canPlan);
   const workflows = window.adashFlows({
-    api, esc, L2, toast, FIXTURE, review: () => reviewers.review(), agents: liveWorkers,
+    api, esc, L2, toast, FIXTURE, review: () => reviewers.review(), agents: liveWorkers, visitSession,
     quick: options => quick.open(options),
   });
   let planningDraft = null;

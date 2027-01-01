@@ -17,6 +17,7 @@
 <link rel="stylesheet" href="flows.css">
 <link rel="stylesheet" href="evidence.css">
 <link rel="stylesheet" href="quickflow.css">
+<link rel="stylesheet" href="suggestion.css">
 <style id="theme-css"></style>
 </head>
 <body>
@@ -46,6 +47,7 @@
     <div id="more-pop" class="pop more-pop" hidden>
       <div id="more-cap"></div>
       <button id="workflows"><b>워크플로</b><span>작업 연결·승인·복구</span></button>
+      <button id="suggestion-settings"><b>자동 제안 설정</b><span>제안 빈도·전략·새 세션·이력</span></button>
       <button id="native-review"><b>그룹 검토 요청</b><span>검토본을 고정하고 검토자 선택</span></button>
       <button id="profile-settings"><b>검토자 설정</b><span>프로필·모델·그룹과 기본 판정</span></button>
       <button id="activity-view"><b>작업 기록</b><span>도구·산출물·동시 편집</span></button>
@@ -148,6 +150,7 @@
     </header>
     <div class="ov-body">
       <section class="chat">
+        <button type="button" id="flow-return" hidden></button>
         <div id="magi-strip" class="magi-strip" hidden></div>
         <div id="claim-note" class="claim-note" hidden></div>
         <div id="decision-card" class="ask-card decision-card" hidden></div>
@@ -265,6 +268,7 @@
 <script src="evidence.js"></script>
 <script src="flows.js"></script>
 <script src="quickflow.js"></script>
+<script src="suggestion.js"></script>
 <script src="app.js"></script>
 </body>
 </html>

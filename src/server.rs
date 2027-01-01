@@ -1865,6 +1865,7 @@ fn tick(sh: &Shared, notifier: &mut Notifier) {
         let cutoff = now_ms() - 3_600_000;
         ANSWER_JOBS.plock().retain(|_, v| matches!(v["state"].as_str(), Some("queued" | "running")) || v["startedAt"].as_i64().unwrap_or(0) > cutoff);
     }
+    crate::workflow::automatic::receive(&snap);
     crate::workflow::schedule(&snap);
     *sh.snap.plock() = snap;
     nudge_pages();
@@ -2896,7 +2897,7 @@ fn analytics_round(sh: &Arc<Shared>, db: &crate::analytics::Db) {
 /// Board notices (`/api/state` `notices`, shown once as toasts): `(at, text)`, the last 10 minutes.
 pub static NOTICES: std::sync::LazyLock<Mutex<Vec<(i64, String, String)>>> = std::sync::LazyLock::new(Default::default);
 
-fn notice(ko: String, en: String) {
+pub(crate) fn notice(ko: String, en: String) {
     let now = now_ms();
     let mut n = NOTICES.plock();
     n.retain(|(at, _, _)| now - at < 600_000);
@@ -3924,7 +3925,7 @@ fn api(sh: &Shared, method: &Method, segs: &[&str], body: &str, query: &str) -> 
                     ["api", "jobs", ..]
                     | ["api", "flows"]
                     | ["api", "flows", _, "respond" | "retry"]
-                    | ["api", "flows", "start" | "suggest" | "discuss" | "preview" | "context" | "optimize" | "alternatives"],
+                    | ["api", "flows", "start" | "suggest" | "discuss" | "preview" | "context" | "optimize" | "alternatives" | "propose"],
                 ) => snap(),
                 _ => Snapshot::default(),
             };
@@ -4786,7 +4787,11 @@ fn api(sh: &Shared, method: &Method, segs: &[&str], body: &str, query: &str) -> 
                         }
                     }
                     let files: Vec<String> = j["files"].as_array().map(|a| a.iter().filter_map(|x| x.as_str().map(String::from)).collect()).unwrap_or_default();
-                    let mut r = op_send_files(&s, name, &text, &images, &files, force);
+                    let offer = find(&s.agents, name).and_then(|a| crate::workflow::automatic::offer(a, &j));
+                    let mut r = op_send_files(&s, name, offer.as_ref().map_or(text.as_str(), |o| o.text.as_str()), &images, &files, force);
+                    if let (Ok(receipt), Some(offer)) = (&r, offer) {
+                        offer.delivered(receipt);
+                    }
                     if let (Ok(v), Some(q)) = (r.as_mut(), btw_q) {
                         v["kind"] = json!("btw");
                         v["btwText"] = json!(q);

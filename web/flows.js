@@ -3,7 +3,7 @@
 // that writes the YAML dialect either by hand or from a visual builder of sequential, parallel and joining steps.
 // Mounted by app.js. agents() returns the dashboard's live, local agents only.
 // All data goes through `api` (the fixture demo answers it), so this module never reads live state on its own.
-window.adashFlows = ({ api, esc, L2, toast, FIXTURE, review, quick, agents: liveAgents }) => {
+window.adashFlows = ({ api, esc, L2, toast, FIXTURE, review, quick, agents: liveAgents, visitSession }) => {
   const enc = encodeURIComponent;
   const evidence = window.adashEvidence({ esc, L2 });
   // The board stream reports committed changes. This is only a fallback after a missed update.
@@ -219,7 +219,7 @@ window.adashFlows = ({ api, esc, L2, toast, FIXTURE, review, quick, agents: live
     }
     const selected = list.find(s => s.id === S.step);
     const gate = pending.includes(selected) || selected?.status === "blocked" || selected?.status === "uncertain";
-    const panel = `<div class="fl-step${gate ? " fl-gate" : ""}" data-revision="${r.revision}">${stepPanel(r, selected)}</div>`;
+    const panel = `<div class="fl-step${gate ? " fl-gate" : ""}" data-revision="${r.revision}">${sessionLink(selected)}${stepPanel(r, selected)}</div>`;
     const counts = {};
     for (const s of list) counts[s.status] = (counts[s.status] || 0) + 1;
     const p = progress(r);
@@ -238,6 +238,7 @@ window.adashFlows = ({ api, esc, L2, toast, FIXTURE, review, quick, agents: live
     }
     const html = `${heading}
       ${pending.length && (!gate || pending.length > 1) ? `<div class="fl-row fl-pending"><span class="small">${esc(L2("답변 대기", "Waiting for input"))}</span>${pending.map(s => `<button type="button" data-a="step" data-step="${esc(s.id)}" aria-pressed="${s.id === S.step}">${esc(s.id)}</button>`).join("")}</div>` : ""}
+      ${r.automatic ? `<p class="fl-hint">${esc(L2("자동 제안", "Automatic suggestion"))} · <span data-no-i18n>${esc(r.automatic.originName)}</span></p>` : ""}
       ${r.supersededBy ? `<button type="button" data-a="pick" data-id="${esc(r.supersededBy)}">${esc(L2("수정된 실행 보기", "Open revised run"))}</button>` : ""}
       ${r.source ? `<button type="button" data-a="pick" data-id="${esc(r.source.run)}">${esc(L2("원래 결과 보기", "Open source run"))} · ${esc(r.source.step)}</button>` : ""}
       ${gate ? panel : ""}
@@ -443,13 +444,40 @@ window.adashFlows = ({ api, esc, L2, toast, FIXTURE, review, quick, agents: live
     return `<dl class="fl-key">${rows.map(([k, x]) => `${k ? `<dt data-no-i18n>${esc(k)}</dt>` : ""}<dd data-no-i18n>${esc(clip(text(x), n))}</dd>`).join("")}</dl>`;
   }
   const discussable = (r, s) => s.type === "agent" && s.status === "succeeded" && s.result != null && !(r.proposal && s.id === "planner");
-  const talkBtn = (s) => (discussable(S.run, s) ? `<div class="fl-row"><button type="button" data-a="talk" data-step="${esc(s.id)}">${esc(L2("이 결과로 대화", "Discuss result"))}</button></div>` : "");
+  const boundSession = s => s?.handle && s.identity && liveAgents().find(a => a.handle === s.handle && a.identity === s.identity);
+  const sessionButton = s => boundSession(s) ? `<button type="button" data-a="session" data-step="${esc(s.id)}">${esc(L2("세션 열기", "Open session"))}</button>` : "";
+  function sessionLink(s) {
+    if (!s?.handle || !s.identity) return "";
+    const action = sessionButton(s);
+    return `<div class="fl-session"><span data-no-i18n>${esc(whoOf(s))}</span>${action || `<span class="muted small">${esc(L2("원래 세션에 연결할 수 없습니다", "Original session unavailable"))}</span>`}</div>`;
+  }
+  function visit(stepId) {
+    const run = S.run, s = steps(run).find(x => x.id === stepId), agent = boundSession(s);
+    if (!agent) return toast(L2("세션이 바뀌어 열지 않았습니다.", "Session changed. Not opened."));
+    const top = q$(".fl-main").scrollTop, left = q$(".fl-tl")?.scrollLeft || 0;
+    const selection = S.step, expanded = new Set(S.open);
+    dlg.close();
+    visitSession(agent, run, s, async () => {
+      if (S.id !== run.id || S.view !== "detail") selectRun(run.id);
+      S.open = expanded;
+      if (!dlg.open) dlg.showModal();
+      await reload();
+      if (!dlg.open || S.id !== run.id || S.view !== "detail") return;
+      if (steps(S.run).some(x => x.id === selection)) S.step = selection;
+      render();
+      q$(".fl-main").scrollTop = top;
+      if (q$(".fl-tl")) q$(".fl-tl").scrollLeft = left;
+      schedule();
+    });
+  }
+  const talkBtn = (s) => (discussable(S.run, s) ? `<div class="fl-row"><button type="button" data-a="talk" data-step="${esc(s.id)}">${esc(L2("이 결과로 대화", "Discuss result"))}</button>${s.id === S.step ? "" : sessionButton(s)}</div>` : "");
   // A short digest per finished result; the full evidence (and raw result) is in the step panel, one click away.
   function summariesBox(r) {
     const done = steps(r).filter((s) => discussable(r, s));
     if (!done.length) return "";
     return `<section class="fl-sums"><h5>${esc(L2(`완료된 결과 ${done.length}`, `Finished results ${done.length}`))}</h5>${done.map((s) => `<article class="fl-sum${s.id === S.step ? " on" : ""}" data-step="${esc(s.id)}">
       <div class="fl-sum-h"><b data-no-i18n>${esc(whoOf(s))}</b><code data-no-i18n>${esc(s.id)}</code><span class="spacer"></span>
+        ${sessionButton(s)}
         <button type="button" data-a="step" data-step="${esc(s.id)}" aria-pressed="${s.id === S.step}">${esc(L2("자세히", "Details"))}</button>
         <button type="button" class="primary" data-a="talk" data-step="${esc(s.id)}">${esc(L2("이 결과로 대화", "Discuss result"))}</button></div>
       ${keyHtml(s.result, 280)}</article>`).join("")}</section>`;
@@ -970,6 +998,7 @@ window.adashFlows = ({ api, esc, L2, toast, FIXTURE, review, quick, agents: live
     if (a === "back") { S.view = "list"; return render(); }
     if (a === "reload") return reload();
     if (a === "step") { S.step = b.dataset.step; return render(); }
+    if (a === "session") return visit(b.dataset.step);
     if (a === "talk") return openTalk(b.dataset.step);
     if (a === "choice") {
       const field = q$("textarea[data-reply]"), prefix = `${b.dataset.idx}. `;

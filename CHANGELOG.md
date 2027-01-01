@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- The agent you're talking to can propose a workflow during an ordinary request. Control suggestions and local feedback under **Automatic suggestions**. No work starts on a proposal without approval.
+- Open the assigned session directly from a workflow and return to the same step after resolving a question.
+
 - Pick a new agent per task without a saved profile, split duplicate parallel assignments and insert checks between stages. Discuss completed results and request a branch or a revised plan before continuing.
 - Compare direct work with staged plans using `flow context`, `flow optimize` and `flow alternatives`. These commands do not start work.
 

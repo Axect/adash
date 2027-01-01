@@ -89,6 +89,14 @@ fn run(cmd: &str, a: &Args) -> Res<Value> {
         serde_json::from_str(&body).map_err(|e| format!("expected JSON: {e}"))
     };
     match op {
+        "feedback" => {
+            let id = arg()?;
+            if !super::compile::key(id) {
+                return Err("invalid run id".into());
+            }
+            let event = a.pos.get(2).ok_or("flow feedback ID accepted|edited|rejected|succeeded|failed|cancelled")?;
+            request("POST", &format!("/api/flows/{id}/feedback"), &json!({"event":event}))
+        }
         "context" | "optimize" | "alternatives" => {
             let mut j = if op == "context" && !a.has("body") && a.pos.len() == 1 { json!({}) } else { document()? };
             if !j.is_object() {
@@ -107,7 +115,12 @@ fn run(cmd: &str, a: &Args) -> Res<Value> {
         }
         "propose" => {
             let plan = document()?;
-            request("POST", "/api/flows/propose", &json!({"plan":plan,"cwd":cwd(a)?}))
+            let mut j = json!({"plan":plan,"cwd":cwd(a)?});
+            if a.has("auto") {
+                j["automatic"] = json!(true);
+                j["requester"] = json!(crate::collect::my_handle().ok_or("--auto requires an adash terminal")?);
+            }
+            request("POST", "/api/flows/propose", &j)
         }
         "run" | "validate" | "plan" => {
             let source = std::fs::read_to_string(arg()?).map_err(|e| e.to_string())?;
@@ -150,6 +163,10 @@ fn run(cmd: &str, a: &Args) -> Res<Value> {
 }
 
 pub fn execute(cmd: &str, a: &Args) -> Res<()> {
+    if cmd == "flow" && a.pos.first().is_some_and(|s| s == "protocol") {
+        println!("{}", super::automatic::protocol(&a.get("harness").ok_or("flow protocol --harness omp|claude|codex|antigravity")?)?);
+        return Ok(());
+    }
     let v = run(cmd, a)?;
     if cmd == "flow" && a.pos.first().is_some_and(|s| s == "explain") {
         println!("{}: {}", super::text(&v, "name"), super::text(&v, "status"));

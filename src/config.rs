@@ -7,8 +7,8 @@
 //! `meta.yaml`, which the dashboard edits.
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
-use std::path::PathBuf;
-use std::sync::LazyLock;
+use std::path::{Path, PathBuf};
+use std::sync::{LazyLock, Mutex};
 
 #[derive(Serialize, Deserialize, Clone, Debug)]
 #[serde(default, rename_all = "camelCase")]
@@ -35,6 +35,68 @@ pub struct Config {
     /// other adash hosts whose agents this dashboard shows (off when no peer is listed)
     #[serde(skip_serializing_if = "Remote::is_default")]
     pub remote: Remote,
+    pub workflow: Workflow,
+}
+
+/// `[workflow]`: native workflows.
+#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
+#[serde(default, rename_all = "camelCase")]
+pub struct Workflow {
+    /// `[workflow.suggestion]`: automatic workflow suggestions (each one waits for approval)
+    pub suggestion: Suggestion,
+}
+
+/// How adash suggests workflows. Read through [`suggestion`], written through
+/// [`save_suggestion`]; both refuse a policy that does not validate (no fallback to enabled).
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(default, rename_all = "camelCase")]
+pub struct Suggestion {
+    /// `off` | `conservative` | `adaptive` | `proactive`
+    pub mode: String,
+    /// `balanced` | `speed` | `cost` | `quality`
+    pub strategy: String,
+    /// reuse open agents before proposing new ones
+    pub prefer_existing_sessions: bool,
+    /// suggestions may propose new sessions (started only after approval)
+    pub allow_new_sessions: bool,
+    /// agents one suggested workflow runs at once (1..=32)
+    pub max_parallel: usize,
+    /// learn from past suggestions and their outcomes; false = current state only
+    pub learn_from_history: bool,
+}
+
+impl Default for Suggestion {
+    fn default() -> Self {
+        Suggestion {
+            mode: "adaptive".into(),
+            strategy: "balanced".into(),
+            prefer_existing_sessions: true,
+            allow_new_sessions: true,
+            max_parallel: 4,
+            learn_from_history: true,
+        }
+    }
+}
+
+pub const SUGGESTION_MODES: [&str; 4] = ["off", "conservative", "adaptive", "proactive"];
+pub const SUGGESTION_STRATEGIES: [&str; 4] = ["balanced", "speed", "cost", "quality"];
+pub const SUGGESTION_MAX_PARALLEL: usize = 32;
+pub(crate) const SUGGESTION_KEYS: [&str; 6] = ["mode", "strategy", "preferExistingSessions", "allowNewSessions", "maxParallel", "learnFromHistory"];
+
+impl Suggestion {
+    /// Err names the first value outside its range.
+    pub fn validate(&self) -> crate::util::Res<()> {
+        if !SUGGESTION_MODES.contains(&self.mode.as_str()) {
+            return Err(format!("workflow.suggestion.mode {:?} is not one of {}", self.mode, SUGGESTION_MODES.join(", ")));
+        }
+        if !SUGGESTION_STRATEGIES.contains(&self.strategy.as_str()) {
+            return Err(format!("workflow.suggestion.strategy {:?} is not one of {}", self.strategy, SUGGESTION_STRATEGIES.join(", ")));
+        }
+        if !(1..=SUGGESTION_MAX_PARALLEL).contains(&self.max_parallel) {
+            return Err(format!("workflow.suggestion.maxParallel {} is outside 1..={SUGGESTION_MAX_PARALLEL}", self.max_parallel));
+        }
+        Ok(())
+    }
 }
 
 /// `[remote]`: agents of other adash hosts, listed through a unix socket per peer.
@@ -342,6 +404,7 @@ impl Default for Config {
             theme: ThemeDefaults::default(),
             tasks: Tasks::default(),
             remote: Remote::default(),
+            workflow: Workflow::default(),
         }
     }
 }
@@ -449,6 +512,161 @@ pub fn launch_defaults() -> BTreeMap<String, LaunchDefault> {
 
 pub fn get() -> &'static Config {
     &CONFIG
+}
+
+/// `config.toml` the live readers and writers use; tests never reach the real one.
+fn live_path() -> PathBuf {
+    if cfg!(test) {
+        return std::env::temp_dir().join(format!("adash-config-test-{}", std::process::id())).join("config.toml");
+    }
+    path()
+}
+
+/// Exclusive write lock on `config.toml`: a process mutex plus `flock` beside the file, held
+/// while a writer reads, checks and replaces it, so no edit is lost to a concurrent one.
+struct WriteLock {
+    _process: std::sync::MutexGuard<'static, ()>,
+    #[cfg(unix)]
+    _file: std::fs::File,
+}
+
+fn write_lock(p: &Path) -> crate::util::Res<WriteLock> {
+    static PROCESS: Mutex<()> = Mutex::new(());
+    let process = PROCESS.lock().unwrap_or_else(|e| e.into_inner());
+    #[cfg(unix)]
+    {
+        use std::os::unix::io::AsRawFd;
+        let dir = p.parent().ok_or("config path has no directory")?;
+        std::fs::create_dir_all(dir).map_err(|e| format!("mkdir {}: {e}", dir.display()))?;
+        let lp = dir.join(format!(".{}.lock", p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()));
+        let f = std::fs::OpenOptions::new().create(true).truncate(false).write(true).open(&lp).map_err(|e| format!("opening {}: {e}", lp.display()))?;
+        // SAFETY: flock on a descriptor owned by `f`, which outlives the lock (closing it releases it)
+        if unsafe { libc::flock(f.as_raw_fd(), libc::LOCK_EX) } != 0 {
+            return Err(format!("locking {}: {}", lp.display(), std::io::Error::last_os_error()));
+        }
+        Ok(WriteLock { _process: process, _file: f })
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = p;
+        Ok(WriteLock { _process: process })
+    }
+}
+
+/// Text of `config.toml`, or the commented default when it does not exist yet.
+fn read_or_default(p: &Path) -> crate::util::Res<String> {
+    match std::fs::read_to_string(p) {
+        Ok(t) => Ok(t),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(default_text()),
+        Err(e) => Err(format!("{}: {e}", p.display())),
+    }
+}
+
+/// `[workflow.suggestion]` of `config.toml` text: the whole file must parse, the table may hold
+/// only its known keys and the values must validate.
+fn suggestion_from_text(text: &str) -> crate::util::Res<Suggestion> {
+    let c: Config = toml::from_str(text).map_err(|e| e.to_string())?;
+    let raw: toml::Table = toml::from_str(text).map_err(|e| e.to_string())?;
+    if let Some(w) = raw.get("workflow") {
+        let w = w.as_table().ok_or("workflow must be a table")?;
+        if let Some(s) = w.get("suggestion") {
+            let s = s.as_table().ok_or("workflow.suggestion must be a table")?;
+            if let Some(k) = s.keys().find(|k| !SUGGESTION_KEYS.contains(&k.as_str())) {
+                return Err(format!("workflow.suggestion: unknown key {k} (known: {})", SUGGESTION_KEYS.join(", ")));
+            }
+        }
+    }
+    c.workflow.suggestion.validate()?;
+    Ok(c.workflow.suggestion)
+}
+
+/// File identity of `config.toml`: None while it does not exist.
+type Stamp = Option<(u64, Option<std::time::SystemTime>, u64, u64)>;
+
+fn stamp(p: &Path) -> crate::util::Res<Stamp> {
+    match std::fs::metadata(p) {
+        Ok(m) => {
+            #[cfg(unix)]
+            let (dev, ino) = {
+                use std::os::unix::fs::MetadataExt;
+                (m.dev(), m.ino())
+            };
+            #[cfg(not(unix))]
+            let (dev, ino) = (0, 0);
+            Ok(Some((m.len(), m.modified().ok(), dev, ino)))
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(format!("{}: {e}", p.display())),
+    }
+}
+
+type SuggestionCache = Mutex<Option<(PathBuf, Stamp, crate::util::Res<Suggestion>)>>;
+static SUGGESTION: SuggestionCache = Mutex::new(None);
+
+fn suggestion_in(p: &Path) -> crate::util::Res<Suggestion> {
+    let st = stamp(p)?;
+    let mut cache = SUGGESTION.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some((cp, cs, v)) = cache.as_ref() {
+        if cp == p && *cs == st && st.is_some() {
+            return v.clone();
+        }
+    }
+    let v = match st {
+        None => Ok(Suggestion::default()),
+        Some(_) => std::fs::read_to_string(p)
+            .map_err(|e| format!("{}: {e}", p.display()))
+            .and_then(|t| suggestion_from_text(&t).map_err(|e| format!("{}: {e}", p.display()))),
+    };
+    *cache = Some((p.to_path_buf(), st, v.clone()));
+    v
+}
+
+/// `[workflow.suggestion]` as the file says now (the dashboard edits it while running), cached
+/// by the file's identity and modification time. Err when the file or the policy is invalid:
+/// callers must then suggest nothing.
+pub fn suggestion() -> crate::util::Res<Suggestion> {
+    suggestion_in(&live_path())
+}
+
+/// Replace `[workflow.suggestion]` with `next`, keeping every other line, when the file still
+/// holds `expected` (else `revision conflict: …` and nothing is written).
+pub fn save_suggestion(expected: &Suggestion, next: &Suggestion) -> crate::util::Res<Suggestion> {
+    save_suggestion_in(&live_path(), expected, next)
+}
+
+fn save_suggestion_in(p: &Path, expected: &Suggestion, next: &Suggestion) -> crate::util::Res<Suggestion> {
+    next.validate()?;
+    let _lock = write_lock(p)?;
+    let text = read_or_default(p)?;
+    let current = suggestion_from_text(&text).map_err(|e| format!("{}: {e}", p.display()))?;
+    if current != *expected {
+        return Err(format!(
+            "revision conflict: workflow.suggestion changed since it was read (now mode {}, strategy {}, maxParallel {}); reload and retry",
+            current.mode, current.strategy, current.max_parallel
+        ));
+    }
+    if current == *next {
+        return Ok(current);
+    }
+    let before: Config = toml::from_str(&text).map_err(|e| format!("{}: {e}", p.display()))?;
+    let lines = [
+        ("mode", q(&next.mode)),
+        ("strategy", q(&next.strategy)),
+        ("preferExistingSessions", next.prefer_existing_sessions.to_string()),
+        ("allowNewSessions", next.allow_new_sessions.to_string()),
+        ("maxParallel", next.max_parallel.to_string()),
+        ("learnFromHistory", next.learn_from_history.to_string()),
+    ];
+    // reversed: keys missing from the table are inserted right under its header
+    let out = lines.iter().rev().fold(text, |t, (k, v)| set_line(&t, "workflow.suggestion", k, Some(format!("{k} = {v}"))));
+    let after: Config = toml::from_str(&out).map_err(|e| format!("edited config does not parse ({e}); left unchanged"))?;
+    let mut expect = before;
+    expect.workflow.suggestion = next.clone();
+    if !same(&expect, &after) || suggestion_from_text(&out).as_ref() != Ok(next) {
+        return Err("editing config.toml would change other settings; left unchanged".into());
+    }
+    crate::util::atomic_write(p, out.as_bytes())?;
+    Ok(next.clone())
 }
 
 pub const SCHEMA_URL: &str = "https://raw.githubusercontent.com/Axect/adash/main/docs/schema/config.schema.json";
@@ -576,7 +794,22 @@ pub fn config_text(c: &Config) -> String {
          # `close`); shown with the host's label and acted on only through that socket. Unset = off\n\
          {rpeers}\
          # seconds between agent lists per host (default 15)\n\
-         {rpoll}",
+         {rpoll}\
+         \n\
+         [workflow.suggestion]\n\
+         # workflows adash suggests from your agents and workflow history; each one waits for your approval\n\
+         # off | conservative | adaptive | proactive\n\
+         mode = {wmode}\n\
+         # balanced | speed | cost | quality\n\
+         strategy = {wstrategy}\n\
+         # reuse agents that are already open before proposing new ones\n\
+         preferExistingSessions = {wexisting}\n\
+         # suggestions may propose new sessions (started only after you approve)\n\
+         allowNewSessions = {wnew}\n\
+         # agents one suggested workflow runs at once (1 to 32)\n\
+         maxParallel = {wpar}\n\
+         # learn from past suggestions and their outcomes; false = the current state only\n\
+         learnFromHistory = {whist}\n",
         port = c.port,
         emu = q(&c.terminal.emulator),
         tmux = q(&c.terminal.tmux),
@@ -621,6 +854,12 @@ pub fn config_text(c: &Config) -> String {
             )
         },
         rpoll = if c.remote.is_default() { "# pollSecs = 15\n".to_string() } else { format!("pollSecs = {}\n", c.remote.poll_secs) },
+        wmode = q(&c.workflow.suggestion.mode),
+        wstrategy = q(&c.workflow.suggestion.strategy),
+        wexisting = c.workflow.suggestion.prefer_existing_sessions,
+        wnew = c.workflow.suggestion.allow_new_sessions,
+        wpar = c.workflow.suggestion.max_parallel,
+        whist = c.workflow.suggestion.learn_from_history,
     )
 }
 
@@ -671,7 +910,8 @@ fn set_launch_default_in(p: &std::path::Path, harness: &str, d: &LaunchDefault) 
     if !matches!(harness, "omp" | "claude" | "codex" | "antigravity") {
         return Err(format!("unknown harness {harness}"));
     }
-    let text = std::fs::read_to_string(p).unwrap_or_else(|_| default_text());
+    let _lock = write_lock(p)?;
+    let text = read_or_default(p)?;
     let before: Config = toml::from_str(&text).map_err(|e| format!("{}: {e}", p.display()))?;
     let parts: Vec<String> = [("model", &d.model), ("effort", &d.effort)].iter().filter_map(|(k, v)| v.as_ref().map(|v| format!("{k} = {}", q(v)))).collect();
     let line = (!parts.is_empty()).then(|| format!("{harness} = {{ {} }}", parts.join(", ")));
@@ -692,10 +932,8 @@ fn set_launch_default_in(p: &std::path::Path, harness: &str, d: &LaunchDefault) 
 
 fn set_theme_default_in(p: &std::path::Path, dark: bool, name: &str) -> Result<std::path::PathBuf, String> {
     let p = p.to_path_buf();
-    let text = match std::fs::read_to_string(&p) {
-        Ok(t) => t,
-        Err(_) => default_text(),
-    };
+    let _lock = write_lock(&p)?;
+    let text = read_or_default(&p)?;
     let before: Config = toml::from_str(&text).map_err(|e| format!("{}: {e}", p.display()))?;
     let key = if dark { "dark" } else { "light" };
     let line = format!("{key} = {}", q(name));
@@ -743,7 +981,7 @@ pub fn default_text() -> String {
 pub fn schema() -> serde_json::Value {
     use serde_json::json;
     let s = |d: &str| json!({"type": "string", "description": d});
-    json!({
+    let mut schema = json!({
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "title": "adash config.toml",
         "type": "object",
@@ -787,7 +1025,18 @@ pub fn schema() -> serde_json::Value {
                 "pollSecs": {"type": "integer", "minimum": 2, "description": "seconds between agent lists per host (default 15)"}
             }}
         }
-    })
+    });
+    schema["properties"]["workflow"] = json!({"type": "object", "additionalProperties": false, "properties": {
+                "suggestion": {"type": "object", "additionalProperties": false, "description": "automatic workflow suggestions; each one waits for your approval", "properties": {
+                    "mode": {"enum": SUGGESTION_MODES, "description": "how readily workflows are suggested (default adaptive; off = none)"},
+                    "strategy": {"enum": SUGGESTION_STRATEGIES, "description": "what suggestions optimize (default balanced)"},
+                    "preferExistingSessions": {"type": "boolean", "description": "reuse open agents before proposing new ones (default true)"},
+                    "allowNewSessions": {"type": "boolean", "description": "suggestions may propose new sessions, started only after approval (default true)"},
+                    "maxParallel": {"type": "integer", "minimum": 1, "maximum": SUGGESTION_MAX_PARALLEL, "description": "agents one suggested workflow runs at once (default 4)"},
+                    "learnFromHistory": {"type": "boolean", "description": "learn from past suggestions and their outcomes; false = current state only (default true)"}
+                }}
+    }});
+    schema
 }
 
 /// Expand a leading `~/`.
@@ -891,5 +1140,101 @@ mod tests {
         let back: super::Config = toml::from_str(&std::fs::read_to_string(&p).unwrap()).unwrap();
         assert_eq!((back.port, back.theme.light()), (7900, "nord"));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    fn scratch(tag: &str) -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!("adash-suggest-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir.join("config.toml")
+    }
+
+    #[test]
+    fn suggestion_defaults_are_written_and_read_back() {
+        let d = super::Suggestion::default();
+        assert_eq!((d.mode.as_str(), d.strategy.as_str(), d.max_parallel), ("adaptive", "balanced", 4));
+        assert!(d.prefer_existing_sessions && d.allow_new_sessions && d.learn_from_history);
+        assert_eq!(super::suggestion_from_text(&super::default_text()), Ok(d.clone()));
+        assert_eq!(super::suggestion_from_text("port = 7900\n"), Ok(d.clone()), "an absent table means the defaults");
+        let p = scratch("missing");
+        assert_eq!(super::suggestion_in(&p), Ok(d), "no file yet: defaults");
+        let _ = std::fs::remove_dir_all(p.parent().unwrap());
+    }
+
+    #[test]
+    fn invalid_suggestion_policy_fails_closed() {
+        for bad in [
+            "[workflow.suggestion]\nmode = \"always\"\n",
+            "[workflow.suggestion]\nstrategy = \"cheap\"\n",
+            "[workflow.suggestion]\nmaxParallel = 0\n",
+            "[workflow.suggestion]\nmaxParallel = 33\n",
+            "[workflow.suggestion]\nmaxParallel = -1\n",
+            "[workflow.suggestion]\nmode = 1\n",
+            "[workflow.suggestion]\nmax_parallel = 8\n",
+            "[workflow]\nsuggestion = \"adaptive\"\n",
+            "[workflow.suggestion\n",
+        ] {
+            assert!(super::suggestion_from_text(bad).is_err(), "{bad}");
+        }
+        let ok = super::suggestion_from_text("[workflow.suggestion]\nmode = \"off\"\nmaxParallel = 32\n").unwrap();
+        assert_eq!((ok.mode.as_str(), ok.max_parallel, ok.strategy.as_str()), ("off", 32, "balanced"));
+        let p = scratch("invalid");
+        std::fs::write(&p, "[workflow.suggestion]\nmode = \"always\"\n").unwrap();
+        assert!(super::suggestion_in(&p).is_err(), "an invalid file is never read as the enabled default");
+        let _ = std::fs::remove_dir_all(p.parent().unwrap());
+    }
+
+    #[test]
+    fn suggestion_save_keeps_other_settings_and_refuses_stale_writes() {
+        let p = scratch("save");
+        let mut c = super::Config::default();
+        c.terminal.emulator = "ghostty".into();
+        c.theme.dark = Some("nord".into());
+        std::fs::write(&p, super::config_text(&c) + "\n[review]\n# keep me\ndeny = [\"bad-reviewer\"]\n").unwrap();
+        super::set_launch_default_in(&p, "omp", &super::LaunchDefault { model: Some("m".into()), effort: Some("high".into()) }).unwrap();
+        let before: super::Config = toml::from_str(&std::fs::read_to_string(&p).unwrap()).unwrap();
+        assert_eq!(before.launch.defaults.len(), 1);
+        let d = super::Suggestion::default();
+        assert_eq!(super::suggestion_in(&p), Ok(d.clone()));
+        let next = super::Suggestion { mode: "proactive".into(), strategy: "quality".into(), max_parallel: 12, allow_new_sessions: false, ..d.clone() };
+        assert_eq!(super::save_suggestion_in(&p, &d, &next), Ok(next.clone()));
+        let out = std::fs::read_to_string(&p).unwrap();
+        let after: super::Config = toml::from_str(&out).unwrap();
+        assert_eq!(after.workflow.suggestion, next);
+        assert_eq!((after.terminal.emulator.as_str(), after.theme.dark()), ("ghostty", "nord"));
+        assert_eq!(after.launch.defaults, before.launch.defaults);
+        assert_eq!(after.review.deny, vec!["bad-reviewer".to_string()]);
+        assert!(out.contains("# keep me") && out.contains("# off | conservative | adaptive | proactive") && out.matches("mode = ").count() == 1, "{out}");
+        assert_eq!(super::suggestion_in(&p), Ok(next.clone()), "the cache follows the new file");
+        // a writer holding the old revision loses
+        let e = super::save_suggestion_in(&p, &d, &super::Suggestion { mode: "off".into(), ..d.clone() }).unwrap_err();
+        assert!(e.starts_with("revision conflict"), "{e}");
+        // an invalid next policy is refused and nothing is written
+        assert!(super::save_suggestion_in(&p, &next, &super::Suggestion { max_parallel: 0, ..next.clone() }).is_err());
+        assert!(super::save_suggestion_in(&p, &next, &super::Suggestion { strategy: "cheap".into(), ..next.clone() }).is_err());
+        assert_eq!(std::fs::read_to_string(&p).unwrap(), out);
+        // the theme and launch writers keep the policy
+        super::set_theme_default_in(&p, false, "latte").unwrap();
+        super::set_launch_default_in(&p, "codex", &super::LaunchDefault { model: Some("x".into()), effort: None }).unwrap();
+        assert_eq!(super::suggestion_in(&p), Ok(next.clone()));
+        // an outside edit is seen without a restart
+        std::fs::write(&p, "[workflow.suggestion]\nmode = \"conservative\"\n").unwrap();
+        assert_eq!(super::suggestion_in(&p).map(|s| s.mode), Ok("conservative".to_string()));
+        let _ = std::fs::remove_dir_all(p.parent().unwrap());
+    }
+
+    #[test]
+    fn suggestion_save_appends_the_table_in_key_order() {
+        let p = scratch("append");
+        std::fs::write(&p, "port = 7900\n").unwrap();
+        let d = super::Suggestion::default();
+        let next = super::Suggestion { learn_from_history: false, ..d.clone() };
+        super::save_suggestion_in(&p, &d, &next).unwrap();
+        let out = std::fs::read_to_string(&p).unwrap();
+        let keys: Vec<&str> = out.lines().skip_while(|l| l.trim() != "[workflow.suggestion]").skip(1).filter_map(|l| l.split(" = ").next()).collect();
+        assert_eq!(keys, super::SUGGESTION_KEYS);
+        assert!(out.starts_with("port = 7900\n"));
+        assert_eq!(super::suggestion_in(&p), Ok(next));
+        let _ = std::fs::remove_dir_all(p.parent().unwrap());
     }
 }

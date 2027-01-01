@@ -15,6 +15,8 @@ use std::collections::HashMap;
 use std::path::Path;
 use std::sync::{Mutex, MutexGuard};
 
+mod feedback;
+
 const SCHEMA_VERSION: i64 = 1;
 
 const SCHEMA_V1: &str = "
@@ -107,7 +109,8 @@ impl Store {
     }
 
     /// Insert a new run. Fills `createdAt`/`updatedAt` when missing and sets `revision` to 1.
-    /// Fails when the id exists or the document is malformed.
+    /// Fails when the id exists or the document is malformed, and with
+    /// `duplicate suggestion: <id>` when `automatic.key` is already reserved by run `<id>`.
     pub fn create(&self, run: &Value) -> Res<()> {
         let mut doc = run.clone();
         let id = run_id(&doc)?.to_string();
@@ -123,10 +126,15 @@ impl Store {
         };
         obj.insert("updatedAt".into(), json!(now.max(created)));
         obj.insert("revision".into(), json!(1));
+        let key = feedback::identity(&doc)?;
         let steps = step_changes(None, &doc);
         let text = serde_json::to_string(&doc).map_err(|e| e.to_string())?;
         let mut conn = self.lock();
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate).map_err(db_err)?;
+        // Reserved with the insert: a suggestion is proposed once, even across restarts.
+        if let Some(key) = &key {
+            feedback::reserve(&tx, key, &id, now)?;
+        }
         let exists: bool = tx.query_row("SELECT 1 FROM runs WHERE id = ?1", [&id], |_| Ok(true)).optional().map_err(db_err)?.unwrap_or(false);
         if exists {
             return Err(format!("workflow run {id} already exists"));
@@ -189,6 +197,9 @@ impl Store {
                 o.remove("proposal");
                 // Continued runs carry another run's results and the user's question as data.
                 o.remove("sourceInputs");
+            }
+            if let Some(auto) = run.get_mut("automatic").and_then(Value::as_object_mut) {
+                auto.retain(|k, _| matches!(k.as_str(), "key" | "bucket" | "originHandle" | "metrics" | "reasons" | "learn" | "edited"));
             }
             if let Some(source) = run.get_mut("source").and_then(Value::as_object_mut) {
                 source.remove("discussion");
@@ -336,6 +347,8 @@ fn migrate(conn: &mut Connection) -> Res<()> {
         }
         tx.commit().map_err(db_err)?;
     }
+    // Additive tables only: an older adash with the same user_version still opens the file.
+    conn.execute_batch(feedback::SCHEMA).map_err(|e| format!("workflow.db suggestion tables: {e}"))?;
     Ok(())
 }
 
@@ -364,6 +377,7 @@ fn save(tx: &rusqlite::Transaction, id: &str, event: &str, row: &Row, mut doc: V
         for key in ["id", "createdAt", "revision", "updatedAt"] {
             restore(obj, before, key);
         }
+        feedback::preserve(obj, before);
     }
     if doc == *before {
         return Ok(());
@@ -381,6 +395,7 @@ fn save(tx: &rusqlite::Transaction, id: &str, event: &str, row: &Row, mut doc: V
         params![id, now, revision, status, is_active(&status), is_unfinished(&status), text],
     )
     .map_err(db_err)?;
+    feedback::observe(tx, id, before, &doc, now)?;
     insert_event(tx, id, now, revision, event, Some(&row.status), &status, &steps)
 }
 
@@ -758,6 +773,20 @@ mod tests {
         assert!(listed.get("sourceInputs").is_none());
         assert_eq!(listed["source"], json!({"run":"a","step":"draft","revision":2,"mode":"branch"}));
         assert!(!serde_json::to_string(listed).unwrap().contains("private"));
+    }
+
+    #[test]
+    fn list_keeps_suggestion_identity_and_hides_its_evidence() {
+        let s = Store::memory().unwrap();
+        let mut r = run("w", "approval");
+        r["automatic"] = json!({"key": "k1", "bucket": "review:small", "originHandle": "t_origin", "metrics": {"score": 3}, "reasons": ["idle"], "evidence": "private session text"});
+        s.create(&r).unwrap();
+        let listed = &s.list().unwrap()[0];
+        assert_eq!(
+            listed["automatic"],
+            json!({"key": "k1", "bucket": "review:small", "originHandle": "t_origin", "metrics": {"score": 3}, "reasons": ["idle"]})
+        );
+        assert_eq!(s.get("w").unwrap()["automatic"]["evidence"], "private session text");
     }
 
     #[test]

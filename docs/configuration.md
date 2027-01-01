@@ -45,6 +45,14 @@ Machine settings, written with comments by `adash config init` (JSON Schema: [sc
 | `tasks.agentStatuses` | `{ working = "에이전트 작업 중", waiting = "검토 대기" }` | ClickUp status names of the two agent stages, matched without case; a name missing on the list is skipped and named in the pane's warning line. Example: `{ working = "in progress", waiting = "검토 대기" }` |
 | `remote.peers` | none (off) | other adash hosts whose agents this dashboard shows: `[{ label = "laptop", socket = "~/.local/state/laptop-adash.sock" }]`. See [Agents of other hosts](#agents-of-other-hosts) |
 | `remote.pollSecs` | `15` | seconds between agent lists per host |
+| `workflow.suggestion.mode` | `adaptive` | how readily adash suggests workflows from your agents and workflow history: `off` (none), `conservative`, `adaptive` or `proactive`. A suggestion never runs by itself; each one waits for your approval |
+| `workflow.suggestion.strategy` | `balanced` | what suggestions optimize: `balanced`, `speed`, `cost` or `quality` |
+| `workflow.suggestion.preferExistingSessions` | `true` | reuse agents that are already open before proposing new ones |
+| `workflow.suggestion.allowNewSessions` | `true` | suggestions may propose new sessions (started only after you approve) |
+| `workflow.suggestion.maxParallel` | `4` | agents one suggested workflow runs at once, `1` to `32` |
+| `workflow.suggestion.learnFromHistory` | `true` | learn from past suggestions and their outcomes; `false` uses the current state only |
+
+The dashboard reads `[workflow.suggestion]` again whenever the file changes (no restart needed) and saves it keeping every other line; a save made from an older copy is refused as a revision conflict. An unknown key, a value outside the lists above or a `config.toml` that does not parse turns suggestions off until it is fixed, instead of falling back to the defaults.
 
 ### Agents of other hosts
 

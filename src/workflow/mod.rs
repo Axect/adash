@@ -1,5 +1,6 @@
 //! Local workflow control plane. Only adash serve dispatches work. The CLI and web UI
 //! share the same validation, identity gates, run revisions and recovery rules.
+pub(crate) mod automatic;
 pub mod cli;
 mod compile;
 mod continuation;
@@ -17,6 +18,7 @@ use crate::{
     profiles,
     util::{LockExt, Res},
 };
+use serde::Deserialize;
 use serde_json::{json, Value};
 use std::{
     collections::HashSet,
@@ -239,6 +241,20 @@ pub fn api(method: &Method, route: &[&str], j: &Value, snap: &Snapshot) -> Res<V
             Ok(json!({"group":group,"profiles":profiles}))
         }
         (Method::Get, ["flows"]) => Ok(Value::Array(db()?.list()?)),
+        (Method::Get, ["flows", "settings"]) => Ok(json!(crate::config::suggestion()?)),
+        (Method::Put, ["flows", "settings"]) => {
+            let parse = |k: &str| {
+                let supplied = &j[k];
+                let keys = crate::config::SUGGESTION_KEYS;
+                if supplied.as_object().is_none_or(|o| o.len() != keys.len() || keys.iter().any(|key| !o.contains_key(*key))) {
+                    return Err(format!("invalid {k}: provide exactly the six suggestion settings"));
+                }
+                crate::config::Suggestion::deserialize(supplied).map_err(|e| format!("invalid {k}: {e}"))
+            };
+            Ok(json!(crate::config::save_suggestion(&parse("expected")?, &parse("settings")?)?))
+        }
+        (Method::Post, ["flows", id, "feedback"]) => db()?.feedback(id, text(j, "event")),
+        (Method::Post, ["flows", "propose"]) if j["automatic"] == true => automatic::from_cli(j, snap),
         (Method::Post, ["flows", "plan"]) => plan(j),
         (Method::Post, ["flows", op @ ("context" | "optimize" | "alternatives")]) => optimize::advise(op, j, snap),
         (Method::Post, ["flows", "suggest"]) => planning::suggest(j, snap),

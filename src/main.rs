@@ -94,7 +94,9 @@ const USAGE: &str = "adash — agent dashboard (tmux backend)
   adash flow optimize|alternatives FILE [--cwd DIR] (or --body JSON)   compare a staged plan with direct work; no dispatch
     Agent rows may omit the target and specify role, model, resources:{read:[],write:[]}; type review selects reviewers.
     Optional policy: {maxParallel:4,allowNewSessions:true,preferExistingSessions:true,strategy:balanced|speed|cost|quality}
-  adash flow propose FILE [--cwd DIR] (or --body JSON)   submit for human editing and approval, never start
+  adash flow protocol --harness omp|claude|codex|antigravity    print the opt-in terminal instruction
+  adash flow feedback ID accepted|edited|rejected|succeeded|failed|cancelled    record a matching observed event once
+  adash flow propose FILE [--cwd DIR] [--auto] (or --body JSON)   submit for approval; --auto uses this session and optimizer
     JSON: {\"name\":\"Draft\",\"stages\":[[{\"type\":\"agent\",\"agent\":\"HANDLE\",\"prompt\":\"Draft it\"}],[{\"type\":\"approval\",\"prompt\":\"Keep it?\"}]]}
   adash flow validate|plan|run FILE [--cwd DIR] [--input key=value]   plan or start a local adash/v1 workflow
   adash flow ls | show|events|explain|pause|resume|cancel|next ID | retry ID STEP

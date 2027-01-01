@@ -5,6 +5,10 @@
   background: var(--ask-bg); font-size: var(--fs-s); font-weight: 600; white-space: normal;
 }
 #flow-attention:hover, #flow-attention:focus-visible { text-decoration: underline; }
+#flow-return { text-align: left; background: var(--hl); color: var(--accent); border: 0; border-radius: 0; flex: none; padding: 8px 14px; height: auto; min-height: 36px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.fl-session { display: flex; align-items: center; gap: 8px; margin: 0 0 10px; flex-wrap: wrap; }
+.fl-session button { color: var(--accent); }
+.fl-session span { overflow-wrap: anywhere; }
 dialog.flows-dlg { width: min(1180px, 96vw); max-width: none; min-width: 0; height: min(880px, 92vh); padding: 0; overflow: hidden; }
 dialog.flows-dlg[open] { display: flex; flex-direction: column; }
 .flows-dlg h4 { margin: 0; font-size: var(--fs-l); font-weight: 600; overflow-wrap: anywhere; }

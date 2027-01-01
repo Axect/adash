@@ -140,6 +140,14 @@ adash binds to `127.0.0.1` and keeps its data on your machine. Its own network u
 
 ## Workflows and reviewer groups
 
+**Automatic suggestions.** Send a multi-part task in a verified local session's dashboard chat, for example “Review both options independently, then ask me before making changes.” For likely candidates adash appends a one-turn planning instruction to that same agent. It may answer normally or return a structured plan. Only a matching reply from that session can create a pending suggestion. No second model sees the request. This works through the dashboard with omp, Claude Code, Codex and Antigravity; the reply channel needs neither an extension nor local API access from the agent. Closing adash before the reply discards the in-memory ticket. Unsolicited replies do not create work.
+
+Choose **⋯ → Automatic suggestions** to change frequency and strategy, cap concurrency or disable new sessions. Off keeps manual planning available. Adaptive uses the last 30 decisions and outcomes for similar work. Turning off history stops recording and using feedback. The feedback table stores event types, run IDs, task categories and timestamps, not conversations. `adash flow feedback RUN_ID accepted|edited|rejected|succeeded|failed|cancelled` records a matching observed event idempotently; it cannot approve or execute anything.
+
+For direct terminal chat, `adash flow protocol --harness omp|claude|codex|antigravity` prints an optional instruction for that harness. It does not modify your rules. In a trusted terminal the agent can use `adash flow propose --auto --body JSON` to submit a staged candidate for the current request. The server checks the originating session, applies the operator's policy and optimizes before registering a proposal. Commands, job traffic and simple replies are not candidates.
+
+Choose **Open session** on a workflow step to visit its verified agent. Return using the workflow bar or Esc. Resolving a pending question or finishing the step brings you back automatically unless you have an unfinished draft or are using another view.
+
 Select **Plan tasks** on the board, or write a message in a local agent's chat and select **Plan** instead of **Send**. Ask for a plan in your own words, or assign tasks directly. For example, ask two agents to check a draft independently, then ask a third to summarize disagreements. Tasks in the same stage can run together. The next stage gets the previous stage's results. Add a question or approval wherever you want the work to stop for you.
 
 Requesting a plan sends the request and a roster to the selected agent. It does not schedule any of the suggested tasks. Open the dashboard's pending item to edit the plan. Both paths show you the actual recipients, prompts and folder before you start. Existing sessions must be in that folder. A profile starts a new session. For YAML or more complex dependencies, use the advanced editor.

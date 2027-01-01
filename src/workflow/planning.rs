@@ -71,9 +71,12 @@ pub(super) fn suggest(j: &Value, snap: &Snapshot) -> Res<Value> {
 
 pub(super) fn propose(j: &Value, snap: &Snapshot) -> Res<Value> {
     let root = review::workspace(text(j, "cwd"))?;
-    let plan = &j["plan"];
+    create(pending(&root, &j["plan"])?, snap)
+}
+
+pub(super) fn pending(root: &std::path::Path, plan: &Value) -> Res<Value> {
     proposal::validate(plan)?;
-    create(json!({"name":plan["name"],"cwd":root,"version":1,"proposal":{"request":plan["name"],"plan":plan},"steps":[gate(false)]}), snap)
+    Ok(json!({"name":plan["name"],"cwd":root,"version":1,"proposal":{"request":plan["name"],"plan":plan},"steps":[gate(false)]}))
 }
 
 fn awaiting(r: &Value, j: &Value) -> Res<()> {
@@ -112,6 +115,9 @@ pub(super) fn prepare(j: &Value, snap: &Snapshot, start: bool) -> Res<Value> {
         }
         if let Some(source) = original.get("source") {
             continuation::attach(&mut run, source)?;
+        }
+        if original["automatic"].is_object() {
+            super::automatic::bind(&mut run, &original, &j["plan"])?;
         }
     } else if j.get("source").is_some() {
         return Err("a continuation requires its own pending proposal".into());
