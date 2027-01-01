@@ -3341,7 +3341,7 @@ fn handle(sh: &Shared, mut req: Request) {
         let ts_origin = sh.ts_host.as_ref().map(|h| format!("https://{h}"));
         let origin_ok = hdr("Origin")
             .is_none_or(|o| o == format!("http://127.0.0.1:{port}") || o == format!("http://localhost:{port}") || ts_origin.as_deref() == Some(o.as_str()));
-        if matches!(segs.as_slice(), ["api", "flows", _, "approve" | "reject"]) && hdr("Origin").is_none() {
+        if matches!(segs.as_slice(), ["api", "flows", _, "approve" | "reject"] | ["api", "flows", "start" | "suggest"]) && hdr("Origin").is_none() {
             reply_json(req, 403, &json!({"error": "open the dashboard to approve or reject a workflow step"}));
             return;
         }
@@ -3898,7 +3898,7 @@ fn api(sh: &Shared, method: &Method, segs: &[&str], body: &str, query: &str) -> 
                 return Err((413, "workflow request exceeds 1 MiB".into()));
             }
             let state = match (method, segs) {
-                (Method::Post, ["api", "jobs", ..] | ["api", "flows"]) => snap(),
+                (Method::Post, ["api", "jobs", ..] | ["api", "flows"] | ["api", "flows", "start" | "suggest" | "preview"]) => snap(),
                 _ => Snapshot::default(),
             };
             crate::workflow::api(method, &segs[1..], &j, &state).map(|v| (200, v)).map_err(|e| {

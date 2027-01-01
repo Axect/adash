@@ -140,6 +140,16 @@ adash binds to `127.0.0.1` and keeps its data on your machine. Its own network u
 
 ## Workflows and reviewer groups
 
+Select **Plan tasks** on the board, or write a message in a local agent's chat and select **Plan** instead of **Send**. Ask for a plan in your own words, or assign tasks directly. For example, ask two agents to check a draft independently, then ask a third to summarize disagreements. Tasks in the same stage can run together. The next stage gets the previous stage's results. Add a question or approval wherever you want the work to stop for you.
+
+Requesting a plan sends the request and a roster to the selected agent. It does not schedule any of the suggested tasks. Open the dashboard's pending item to edit the plan. Both paths show you the actual recipients, prompts and folder before you start. Existing sessions must be in that folder. A profile starts a new session. For YAML or more complex dependencies, use the advanced editor.
+
+An agent that already has a plan can submit it directly for editing with `adash flow propose FILE [--cwd DIR]` or `--body JSON`. Use handles from `adash term list` or a saved `profile` ID instead of `agent`. The file is JSON, not executable workflow source:
+
+```json
+{"name":"Check draft","stages":[[{"type":"agent","agent":"t_1234","prompt":"List unsupported claims."}],[{"type":"question","prompt":"Which claims should we revise?"}]]}
+```
+
 Open **⋯ → Reviewer settings**. Add a profile for each reviewer, choose a harness, model and effort, and save a group. Two profiles can use the same model with different instructions. Set a default group or assign groups to projects. **Request group review** lets you change the roster for one request. The number of reviewers and the number allowed to run at once are separate.
 
 A native review copies one file (up to 16 MiB) into the local data directory. Each reviewer gets its own terminal, without automatic folder trust. The group, roles and model choices stay with that run. If a reviewer needs access, answer the trust or login prompt in its terminal. The next round uses a new copy and carries each reviewer's previous findings. Before accepting a result, adash checks that the original and the copy still match. A request for changes is a valid review result, not a failed agent. Existing script-based **Review rounds** are separate.

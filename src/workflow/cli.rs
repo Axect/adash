@@ -85,6 +85,11 @@ fn run(cmd: &str, a: &Args) -> Res<Value> {
         return request("POST", &format!("/api/jobs/{}/{op}", arg()?), &j);
     }
     match op {
+        "propose" => {
+            let body = if let Some(body) = a.get("body") { body } else { std::fs::read_to_string(arg()?).map_err(|e| e.to_string())? };
+            let plan: Value = serde_json::from_str(&body).map_err(|e| format!("expected a JSON plan: {e}"))?;
+            request("POST", "/api/flows/propose", &json!({"plan":plan,"cwd":cwd(a)?}))
+        }
         "run" | "validate" | "plan" => {
             let source = std::fs::read_to_string(arg()?).map_err(|e| e.to_string())?;
             let mut inputs = json!({});

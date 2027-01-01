@@ -263,15 +263,28 @@ fn reconcile(s: &mut Value, snap: &Snapshot, now: i64) {
     }
 }
 
+// In a staged plan, "write, approve, polish" must hand the approved work to
+// the last agent as well as the decision. Keep advanced graphs' explicit edges.
+pub(super) fn job_inputs(run: &Value, s: &Value) -> Vec<Value> {
+    let needs = |step: &Value| step["needs"].as_array().cloned().unwrap_or_default();
+    let mut ids = needs(s);
+    if run["digest"].is_string() {
+        for d in steps(run).iter().rev() {
+            if ids.contains(&d["id"]) && matches!(text(d, "type"), "approval" | "question") {
+                for id in needs(d) {
+                    if !ids.contains(&id) {
+                        ids.push(id);
+                    }
+                }
+            }
+        }
+    }
+    ids.iter().filter_map(|id| steps(run).iter().find(|d| &d["id"] == id)).map(|d| json!({"id":d["id"],"result":d["result"],"status":d["status"]})).collect()
+}
+
 fn job_prompt(run: &Value, s: &Value) -> Res<String> {
     let attempt = text(s, "attempt");
-    let inputs: Vec<_> = s["needs"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter_map(|id| steps(run).iter().find(|d| &d["id"] == id))
-        .map(|d| json!({"id":d["id"],"result":d["result"],"status":d["status"]}))
-        .collect();
+    let inputs = job_inputs(run, s);
     let brief = json!({"task":s["prompt"],"role":s["profile"]["role"],"instructions":s["profile"]["instructions"],"previous":s["previous"],"inputs":inputs,"item":s["item"]});
     let path = review::persist(text(run, "id"), &format!("{attempt}.json"), brief.to_string().as_bytes())?;
     if s["resultChannel"] == "transcript" {
@@ -299,6 +312,11 @@ fn dispatch(run: &Value, s: &Value, snap: &Snapshot) -> Res<Dispatch> {
 // A new review round keeps its run ID and worker order. Its delivery IDs must not
 // alias earlier briefs or let a late submission count towards a different snapshot.
 pub(super) fn attempt_id(run: &Value, index: usize, number: u64) -> String {
+    // A proposal becomes the edited workflow under the same run ID. A late
+    // planner reply must never qualify as a result for the first real task.
+    if run["proposal"].is_object() && run["proposal"]["approved"] != true {
+        return format!("{}-plan-{}-{number}", text(run, "id"), index + 1);
+    }
     format!("{}-{}-{}-{number}", text(run, "id"), run["review"]["round"].as_u64().unwrap_or_default(), index + 1)
 }
 
@@ -456,6 +474,7 @@ pub(super) fn tick(db: &Store, snap: &Snapshot) -> Res<()> {
 
 pub(super) fn job(r: &mut Value, attempt: &str, action: &str, j: &Value, snap: &Snapshot) -> Res<()> {
     let mode = text(&r["review"], "mode").to_owned();
+    let planning = r["proposal"].is_object() && r["proposal"]["approved"] != true;
     let closed = matches!(text(r, "status"), "cancelled" | "rejected");
     if closed {
         return Err("run closed".into());
@@ -489,6 +508,9 @@ pub(super) fn job(r: &mut Value, attempt: &str, action: &str, j: &Value, snap: &
             let v = &j["result"];
             if v.as_object().is_none_or(|o| o.is_empty()) || v.to_string().len() > 64 * 1024 {
                 return Err("submit a non-empty JSON object up to 64 KiB".into());
+            }
+            if planning {
+                super::proposal::validate(v)?;
             }
             if (mode == "accept" || s["reviewMember"] == true)
                 && (!matches!(text(v, "verdict"), "accepted" | "changes_requested")
@@ -577,6 +599,9 @@ pub(super) fn control(run: &mut Value, action: &str, j: &Value) -> Res<()> {
             } else {
                 if s["status"] != "approval" {
                     return Err("not awaiting approval".into());
+                }
+                if action == "approve" && run["proposal"].is_object() && run["proposal"]["approved"] != true {
+                    return Err("preview the edited plan on the dashboard before starting it".into());
                 }
                 if action == "reject" {
                     run["steps"][i]["status"] = json!("rejected");

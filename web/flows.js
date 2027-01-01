@@ -3,7 +3,7 @@
 // that writes the YAML dialect either by hand or from a visual builder of sequential, parallel and joining steps.
 // Mounted by app.js. agents() returns the dashboard's live, local agents only.
 // All data goes through `api` (the fixture demo answers it), so this module never reads live state on its own.
-window.adashFlows = ({ api, esc, L2, toast, FIXTURE, review, agents: liveAgents }) => {
+window.adashFlows = ({ api, esc, L2, toast, FIXTURE, review, quick, agents: liveAgents }) => {
   const enc = encodeURIComponent;
   // The board stream reports committed changes. This is only a fallback after a missed update.
   const POLL_MS = 30000;
@@ -135,6 +135,10 @@ window.adashFlows = ({ api, esc, L2, toast, FIXTURE, review, agents: liveAgents 
         api("GET", `/api/flows/${enc(id)}/events`, undefined, { quiet: true }).catch(() => null),
       ]);
       if (S.id !== id) return;
+      // An immediate refresh after start can see only waiting tasks. When a
+      // decision first arrives, surface it without stealing focus from an answer.
+      const wasPending = new Set(steps(S.run).filter(s => s.status === "approval").map(s => s.id));
+      if (!wasPending.has(S.step) && steps(run).some(s => s.status === "approval" && !wasPending.has(s.id))) S.step = null;
       S.run = run; S.runErr = "";
       S.events = Array.isArray(ev) ? ev : Array.isArray(ev?.events) ? ev.events : null;
     } catch (e) {
@@ -196,17 +200,21 @@ window.adashFlows = ({ api, esc, L2, toast, FIXTURE, review, agents: liveAgents 
   function renderRun() {
     const main = q$(".fl-main");
     if (S.view === "list" || !S.id) {
-      set(main, `<div class="fl-blank"><p>${esc(L2("왼쪽에서 워크플로를 고르거나 새로 만드세요.", "Pick a workflow on the left or create one."))}</p>
-        <p class="muted small">${esc(L2("워크플로는 에이전트 작업·승인·대기·알림 단계를 의존성 순서대로 실행합니다. 의존성이 같은 단계는 함께 실행됩니다.", "A workflow runs agent, approval, wait and notify steps in dependency order; steps with the same dependencies run in parallel."))}</p>
-        <div class="fl-row"><button type="button" class="primary" data-a="new">${esc(L2("새 워크플로", "New workflow"))}</button>${review ? `<button type="button" data-a="review">${esc(L2("네이티브 검토", "Native review"))}</button>` : ""}</div></div>`);
+      set(main, `<div class="fl-blank"><h4>${esc(L2("어떤 일을 맡길까요?", "What would you like to delegate?"))}</h4>
+        <p>${esc(L2("예: 두 사람이 초안을 따로 검토하고, 의견이 다른 부분만 모아서 나에게 물어봐.", "For example: get two independent reviews and ask me only where they disagree."))}</p>
+        <div class="fl-row"><button type="button" class="primary" data-a="new">${esc(L2("말로 설명", "Describe the task"))}</button>
+        <button type="button" data-a="direct">${esc(L2("직접 지정", "Assign tasks"))}</button>
+        <button type="button" data-a="advanced">${esc(L2("고급 편집기", "Advanced editor"))}</button></div></div>`);
       return;
     }
     const r = S.run;
     if (!r) { set(main, `<div class="fl-blank">${S.runErr ? `<p class="fl-err">${esc(L2("불러오기 실패", "Load failed"))}: ${esc(S.runErr)}</p><button type="button" data-a="reload">${esc(L2("다시 불러오기", "Reload"))}</button>` : `<p class="muted">${esc(L2("불러오는 중…", "Loading…"))}</p>`}</div>`); return; }
     const list = steps(r);
     const pending = RUN_DONE.has(r.status) ? [] : list.filter(s => s.status === "approval");
+    const proposal = r.proposal && !r.proposal.approved;
+    if (proposal && pending.length) S.step = pending[0].id;
     if (!list.some(s => s.id === S.step)) {
-      S.step = (pending[0] || list.find(s => RETRYABLE.has(s.status)) || list.find(s => ["running", "dispatching"].includes(s.status)) || list.at(-1))?.id || null;
+      S.step = (pending[0] || list.find(s => RETRYABLE.has(s.status)) || list.find(s => ["running", "dispatching", "ready", "waiting"].includes(s.status)) || list.at(-1))?.id || null;
     }
     const selected = list.find(s => s.id === S.step);
     const gate = pending.includes(selected);
@@ -214,11 +222,20 @@ window.adashFlows = ({ api, esc, L2, toast, FIXTURE, review, agents: liveAgents 
     const counts = {};
     for (const s of list) counts[s.status] = (counts[s.status] || 0) + 1;
     const p = progress(r);
-    const html = `<div class="fl-dh">
+    const heading = `<div class="fl-dh">
         <button type="button" class="fl-back" data-a="back">← ${esc(L2("목록", "List"))}</button>
         <h4 data-no-i18n>${esc(r.name || r.id)}</h4>${badge(r.status)}${r.outcome ? `<span class="fl-out-tag">${esc(pair(OUTCOME, r.outcome))}</span>` : ""}
         <span class="spacer"></span><div class="fl-acts">${runActions(r)}</div>
       </div>
+      ${proposal && r.proposal.request !== r.name ? `<p class="fl-subject" data-no-i18n>${esc(r.proposal.request)}</p>` : ""}`;
+    if (proposal && (gate || r.status === "running")) {
+      const planner = list.find(s => s.id === "planner");
+      const waiting = planner?.status === "ready" && planner.message;
+      set(main, heading + (gate ? panel : `<p class="fl-hint">${esc(waiting ? L2("에이전트가 요청을 받을 수 있을 때까지 기다립니다.", "Waiting for the agent to be available.") : L2("에이전트에게 계획만 요청했습니다. 확인 전에는 작업을 시작하지 않습니다.", "Only a plan was requested. No tasks start until you review it."))}</p>
+        <p data-no-i18n>${esc(planner?.agentName || "")} · ${esc(waiting || stLabel(planner?.status))}</p>`) + lastBox() + eventsBox());
+      return;
+    }
+    const html = `${heading}
       ${pending.length && (!gate || pending.length > 1) ? `<div class="fl-row fl-pending"><span class="small">${esc(L2("답변 대기", "Waiting for input"))}</span>${pending.map(s => `<button type="button" data-a="step" data-step="${esc(s.id)}" aria-pressed="${s.id === S.step}">${esc(s.id)}</button>`).join("")}</div>` : ""}
       ${r.review ? reviewBox(r) : ""}
       ${gate ? panel : ""}
@@ -312,11 +329,12 @@ window.adashFlows = ({ api, esc, L2, toast, FIXTURE, review, agents: liveAgents 
   }
   function card(s, live) {
     const needs = s.needs || [];
-    const who = s.profile?.name || s.agent || "";
-    const inner = `<span class="fl-c-top"><span class="fl-dot" aria-hidden="true"></span><b data-no-i18n>${esc(s.id)}</b><span class="fl-type small">${esc(typeLabel(s.type))}</span></span>
+    const who = s.profile?.name || s.agentName || s.agent || "";
+    const label = live && S.run?.digest && s.prompt ? s.prompt.split("\n")[0].slice(0, 60) : s.id;
+    const inner = `<span class="fl-c-top"><span class="fl-dot" aria-hidden="true"></span><b data-no-i18n>${esc(label)}</b><span class="fl-type small">${esc(typeLabel(s.type))}</span></span>
       ${live ? `<span class="fl-c-st small">${esc(stLabel(s.status))}${s.attemptNo ? ` · ${esc(L2(`시도 ${s.attemptNo}`, `try ${s.attemptNo}`))}` : ""}</span>` : ""}
       ${who ? `<span class="fl-c-ag small" data-no-i18n>${esc(who)}</span>` : ""}
-      ${needs.length ? `<span class="fl-c-needs small" title="${esc(L2("먼저 끝나야 하는 단계", "Runs after"))}">← <span data-no-i18n>${esc(needs.join(", "))}</span></span>` : ""}
+      ${needs.length && !(live && S.run?.digest) ? `<span class="fl-c-needs small" title="${esc(L2("먼저 끝나야 하는 단계", "Runs after"))}">← <span data-no-i18n>${esc(needs.join(", "))}</span></span>` : ""}
       ${live && s.message ? `<span class="fl-c-msg small" data-no-i18n>${esc(String(s.message).slice(0, 140))}</span>` : ""}`;
     return live ? `<button type="button" class="fl-card fl-${tone(s.status)} ${s.id === S.step ? "on" : ""}" data-a="step" data-step="${esc(s.id)}" aria-pressed="${s.id === S.step}">${inner}</button>`
       : `<div class="fl-card fl-idle">${inner}</div>`;
@@ -328,7 +346,7 @@ window.adashFlows = ({ api, esc, L2, toast, FIXTURE, review, agents: liveAgents 
     const kv = [
       [L2("종류", "Type"), esc(typeLabel(s.type))],
       [L2("상태", "Status"), badge(s.status)],
-      s.agent && !pf ? [L2("에이전트", "Agent"), `<span data-no-i18n>${esc(s.agent)}</span>`] : null,
+      s.agent && !pf ? [L2("에이전트", "Agent"), `<span data-no-i18n>${esc(s.agentName || s.agent)}</span>`] : null,
       pf ? [L2("프로필", "Profile"), `<span data-no-i18n>${esc([pf.name || pf.id, pf.harness, pf.model, pf.effort].filter(Boolean).join(" · "))}</span>`] : null,
       s.attempt ? [L2("시도", "Attempt"), esc(s.attempt)] : null,
       s.handle ? [L2("핸들", "Handle"), `<code data-no-i18n>${esc(s.handle)}</code>`] : null,
@@ -350,8 +368,15 @@ window.adashFlows = ({ api, esc, L2, toast, FIXTURE, review, agents: liveAgents 
     const det = (k, label, body) => `<details data-k="${esc(k)}" ${S.open.has(k) ? "open" : ""}><summary>${esc(label)}</summary><pre data-no-i18n>${esc(body)}</pre></details>`;
     const text = s.prompt ?? s.message;
     if (s.status === "approval") {
+      if (r.proposal && !r.proposal.approved) {
+        const plan = r.proposal.plan || steps(r).find(x => x.id === "planner")?.result;
+        return `<h4 data-no-i18n>${esc(plan.name)}</h4><p>${esc(L2(`계획 ${plan.stages.length}단계를 확인하고 담당자와 내용을 수정할 수 있습니다.`, `Review and edit the ${plan.stages.length} proposed stages before starting.`))}</p>
+          <div class="fl-sp-acts"><button type="button" class="primary" data-a="editPlan" ${dis}>${esc(L2("계획 확인·수정", "Review and edit plan"))}</button>${acts.at(-1)}</div>`;
+      }
       const subject = s.type === "observe" ? s.result?.answer : s.prompt;
-      return `<h5 data-no-i18n>${esc(s.id)}</h5><p class="fl-subject" data-no-i18n>${esc(subject)}</p>
+      const results = steps(r).filter(d => s.needs?.includes(d.id) && d.result != null);
+      return `<h5 data-no-i18n>${esc(r.digest ? typeLabel(s.type) : s.id)}</h5><p class="fl-subject" data-no-i18n>${esc(subject)}</p>
+        ${results.map(d => det(`input:${d.id}`, d.agentName || d.profile?.name || d.id, pretty(d.result.answer ?? d.result))).join("")}
         ${s.type === "observe" ? `<p class="small muted">${esc(L2("이 답변이 요청한 작업에 해당하는지 확인하세요.", "Confirm that this answer belongs to this task."))}</p>` : ""}
         <div class="fl-sp-acts">${acts.join("")}</div>`;
     }
@@ -674,7 +699,9 @@ window.adashFlows = ({ api, esc, L2, toast, FIXTURE, review, agents: liveAgents 
     const a = b.dataset.a, d = S.draft;
     if (a === "close") return dlg.close();
     if (a === "review") { if (review) { dlg.close(); review(); } return; }
-    if (a === "new") return openCreate();
+    if (a === "advanced") return openCreate();
+    if (a === "new" || a === "direct") return quick({ mode: a === "new" ? "describe" : "direct" });
+    if (a === "editPlan") return quick({ mode: "direct", proposal: S.run });
     if (a === "filter") { S.filter = b.dataset.f; return render(); }
     if (a === "pick") { selectRun(b.dataset.id); render(); reload(); return; }
     if (a === "back") { S.view = "list"; return render(); }
@@ -747,9 +774,10 @@ window.adashFlows = ({ api, esc, L2, toast, FIXTURE, review, agents: liveAgents 
     changed() {
       if (dlg?.open && !S.busy && !document.hidden && S.view !== "create") reload();
     },
-    async open(id) {
+    async open(id, advanced = false) {
       if (!dlg) mount();
-      if (id) selectRun(id);
+      if (advanced) openCreate();
+      else if (id) selectRun(id);
       else if (S.view === "detail" && !S.id) S.view = "list";
       if (S.view === "create") renderCreate();
       render();

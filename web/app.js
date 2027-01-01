@@ -3168,6 +3168,7 @@
       { label: L2("활동 · 모든 에이전트", "Activity · all agents"), hint: L2("도구·고친 파일·파일 충돌", "tools, written files, conflicts"), run: () => openActivity() },
       cur && { label: `${L2("활동", "Activity")} · ${cur}`, hint: ov.open ? "a" : "", run: () => openActivity(cur) },
       { label: L2("파일 검토", "Native review"), hint: L2("파일 하나를 그룹이 검토", "a group reviews one file"), run: () => $("#native-review").click() },
+      { label: L2("작업 연결", "Plan tasks"), hint: L2("말로 설명하거나 직접 지정", "describe a workflow or assign tasks"), run: () => $("#plan-task").click() },
       { label: L2("워크플로", "Workflows"), hint: L2("실행 목록·단계·승인", "runs, steps, approvals"), run: () => $("#workflows").click() },
       { label: L2("프로필·그룹 설정", "Profiles and groups"), hint: L2("검토자 프로필과 그룹", "reviewer profiles and groups"), run: () => $("#profile-settings").click() },
       { label: L2("지난 세션", "Past sessions"), hint: L2("찾아서 이어서 열기", "find and resume"), run: () => openSessions() },
@@ -4069,6 +4070,7 @@
     if (a && subRunning(a).length) $("#ov-title").insertAdjacentHTML("beforeend", subChip(a));
     $("#ov-nav").textContent = `내 차례 ${k >= 0 ? k + 1 : "–"}/${model.counts.mine}`;
     $("#ov-unsnooze").hidden = !a?.snoozedUntil;
+    $("#plan-chat").hidden = !canPlan(a);
     // Live agent → 종료/강제 종료; ended (offline) agent → 다시 열기.
     // Another host's agent: send, answer, screen and close only (the rest is hidden, see .ov-remote in style.css).
     $("#overlay").classList.toggle("ov-remote", !!a?.remote);
@@ -6995,9 +6997,37 @@ html = `<dl class="kv"><dt>제목</dt><dd>${esc(a.title || "-")}</dd>
       await refresh(); await refreshHistory();
     }, Math.max(1000, +new URLSearchParams(location.search).get("simms") || 5000));
   }
+  const canPlan = a => !!a?.handle && !a.remote && !a.hidden && !a.stale && !!a.worktreePath && (FIXTURE || (a.stateSource === "transcript" && !!a.identity));
+  const liveWorkers = () => (state?.agents || []).filter(canPlan);
   const workflows = window.adashFlows({
-    api, esc, L2, toast, FIXTURE, review: () => reviewers.review(),
-    agents: () => (state?.agents || []).filter(a => !a.hidden && a.handle && a.stateSource === "transcript"),
+    api, esc, L2, toast, FIXTURE, review: () => reviewers.review(), agents: liveWorkers,
+    quick: options => quick.open(options),
+  });
+  let planningDraft = null;
+  const quick = window.adashQuickFlow({
+    api, esc, L2, toast, FIXTURE, agents: liveWorkers, advanced: () => workflows.open(null, true),
+    openRun(id, request) {
+      const draft = planningDraft, ta = $("#composer-text");
+      if (draft && request && draft.text.trim() === request.trim() && ov.name === draft.name && agentBy(ov.name)?.handle === draft.handle && ta.value === draft.text) {
+        ta.value = "";
+        composerTextBy.delete(draft.name);
+        ta.dispatchEvent(new Event("input", { bubbles: true }));
+      }
+      planningDraft = null;
+      workflows.open(id);
+    },
+  });
+  $("#plan-task").addEventListener("click", () => {
+    planningDraft = null;
+    quick.open();
+  });
+  $("#plan-chat").addEventListener("click", () => {
+    const agent = agentBy(ov.name);
+    if (!canPlan(agent)) return;
+    if (ov.atts.length) return toast(L2("계획에는 첨부 대신 작업 폴더의 파일 경로를 적어 주세요.", "For planning, remove attachments and name the files in the working folder."), 4500);
+    const text = $("#composer-text").value;
+    planningDraft = { name: ov.name, handle: agent.handle, text };
+    quick.open({ agent, request: text, mode: "describe" });
   });
   const reviewers = window.adashProfiles({
     api, esc, L2, toast, FIXTURE,

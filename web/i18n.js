@@ -56,6 +56,8 @@ window.adashPickLang = (saved, langs) => (saved === "en" || saved === "ko" ? sav
     "기록 없음: 현재 상태만": "No history: current state only", "갱신": "Updated", "연결 실패:": "Connection failed:",
     // ----- top bar / menus -----
     "워크플로": "Workflows", "작업 연결·승인·복구": "Connect tasks, approve and recover runs",
+    "작업 연결": "Plan tasks", "계획": "Plan", "에이전트에게 계획을 부탁하거나 직접 순서 지정": "Ask an agent to plan or arrange tasks yourself",
+    "입력한 내용으로 워크플로 계획 만들기": "Use this message to plan a workflow",
     "그룹 검토 요청": "Request group review", "검토본을 고정하고 검토자 선택": "Freeze a copy and choose reviewers",
     "검토자 설정": "Reviewer settings", "프로필·모델·그룹과 기본 판정": "Profiles, models, groups and verdict rules",
     "작업 기록": "Activity inspector", "도구·산출물·동시 편집": "Tools, artifacts and concurrent edits",

@@ -15,6 +15,7 @@
 <link rel="stylesheet" href="operations.css">
 <link rel="stylesheet" href="profiles.css">
 <link rel="stylesheet" href="flows.css">
+<link rel="stylesheet" href="quickflow.css">
 <style id="theme-css"></style>
 </head>
 <body>
@@ -23,6 +24,7 @@
   <span id="summary" class="summary">불러오는 중…</span>
   <span class="spacer"></span>
   <button id="new-session" class="primary" title="새 세션 (n)">새 세션</button>
+  <button id="plan-task" title="에이전트에게 계획을 부탁하거나 직접 순서 지정">작업 연결</button>
   <button id="past-sessions" title="지난 세션을 찾아 보거나 이어서 엶">지난 세션</button>
   <div class="seg" role="group" aria-label="기간">
     <button data-hours="6">6h</button><button data-hours="24">24h</button><button data-hours="72">72h</button>
@@ -168,6 +170,7 @@
           <button type="button" id="att-btn" class="att-btn" title="파일 첨부 (붙여넣기·끌어다 놓기도 가능, 최대 100 MB)">첨부</button>
           <input type="file" id="att-input" multiple hidden>
           <textarea id="composer-text" rows="3" placeholder="메시지 입력 · Enter 보내기 · Shift+Enter 줄바꿈 · Ctrl+Enter 강제 전송 · 파일 붙여넣기/끌어다 놓기"></textarea>
+          <button type="button" id="plan-chat" title="입력한 내용으로 워크플로 계획 만들기" hidden>계획</button>
           <button type="submit" class="primary" id="send-btn">보내기</button>
         </form>
       </section>
@@ -259,6 +262,7 @@
 <script src="sync.js"></script>
 <script src="profiles.js"></script>
 <script src="flows.js"></script>
+<script src="quickflow.js"></script>
 <script src="app.js"></script>
 </body>
 </html>

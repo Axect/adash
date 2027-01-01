@@ -90,6 +90,8 @@ const USAGE: &str = "adash — agent dashboard (tmux backend)
   adash reviewer list | resolve [--project P] [--group G] | add ID --harness H --model M [--effort E]
   adash reviewer group create ID --members A,B | group default ID [--project P]
   adash flow review FILE [--group G] [--reviewers A,B] [--note TEXT] [--mode accept|discuss|free|propose]
+  adash flow propose FILE [--cwd DIR] (or --body JSON)   submit for human editing and approval, never start
+    JSON: {\"name\":\"Draft\",\"stages\":[[{\"type\":\"agent\",\"agent\":\"HANDLE\",\"prompt\":\"Draft it\"}],[{\"type\":\"approval\",\"prompt\":\"Keep it?\"}]]}
   adash flow validate|plan|run FILE [--cwd DIR] [--input key=value]   plan or start a local adash/v1 workflow
   adash flow ls | show|events|explain|pause|resume|cancel|next ID | retry ID STEP
   adash job accept|progress|block|fail ATTEMPT [--reason TEXT] | submit ATTEMPT --result FILE (or --body JSON)

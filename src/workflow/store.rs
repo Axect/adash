@@ -186,6 +186,7 @@ impl Store {
             let mut run: Value = serde_json::from_str(&text).map_err(|e| format!("workflow run {id}: {e}"))?;
             if let Some(o) = run.as_object_mut() {
                 o.remove("inputs");
+                o.remove("proposal");
             }
             if let Some(review) = run.get_mut("review").and_then(Value::as_object_mut) {
                 review.retain(|k, _| matches!(k.as_str(), "round" | "file"));

@@ -3,6 +3,8 @@
 pub mod cli;
 mod compile;
 mod engine;
+mod planning;
+mod proposal;
 mod review;
 mod store;
 #[cfg(test)]
@@ -148,7 +150,7 @@ fn plan(j: &Value) -> Res<Value> {
 fn create(mut run: Value, snap: &Snapshot) -> Res<Value> {
     let id = format!("w{}{}", crate::term::new_handle().trim_start_matches("t_"), crate::term::new_handle().trim_start_matches("t_"));
     run["id"] = json!(id);
-    run["status"] = json!("running");
+    run["status"] = json!(if run["proposal"]["plan"].is_object() { "approval" } else { "running" });
     if !run["review"].is_null() {
         review::new_round(&mut run)?;
     }
@@ -210,6 +212,10 @@ pub fn api(method: &Method, route: &[&str], j: &Value, snap: &Snapshot) -> Res<V
         }
         (Method::Get, ["flows"]) => Ok(Value::Array(db()?.list()?)),
         (Method::Post, ["flows", "plan"]) => plan(j),
+        (Method::Post, ["flows", "suggest"]) => planning::suggest(j, snap),
+        (Method::Post, ["flows", "propose"]) => planning::propose(j, snap),
+        (Method::Post, ["flows", "preview"]) => planning::prepare(j, snap, false),
+        (Method::Post, ["flows", "start"]) => planning::prepare(j, snap, true),
         (Method::Post, ["flows"]) => create(plan(j)?, snap),
         (Method::Post, ["flows", "review"]) => create(review::prepare(j)?, snap),
         (Method::Get, ["flows", id]) => db()?.get(id),

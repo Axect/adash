@@ -8,6 +8,36 @@ fn graph(yaml: &str) -> Res<Value> {
 }
 
 #[test]
+fn human_gate_keeps_the_approved_work_in_the_handoff() {
+    let mut run = json!({"steps":[
+        {"id":"draft","type":"agent","result":{"text":"draft A"}},
+        {"id":"gate","type":"approval","needs":["draft"],"result":{"at":1}},
+        {"id":"style","type":"question","needs":["gate"],"result":{"answer":"short"}}
+    ]});
+    let next = json!({"needs":["style"]});
+    assert_eq!(engine::job_inputs(&run, &next).len(), 1);
+    run["digest"] = json!("edited");
+    let inputs = engine::job_inputs(&run, &next);
+    assert_eq!(inputs[0]["result"]["answer"], "short");
+    assert_eq!(inputs[2]["result"]["text"], "draft A");
+}
+
+#[test]
+fn late_planner_result_cannot_complete_the_first_task() {
+    let mut r = graph("- {id: first, type: agent, agent: cedar, prompt: Draft}").unwrap();
+    r["proposal"] = json!({"request":"Draft"});
+    let planning = engine::attempt_id(&r, 0, 1);
+    r["proposal"]["approved"] = json!(true);
+    let first = engine::attempt_id(&r, 0, 1);
+    r["steps"][0]["attempt"] = json!(first);
+    r["steps"][0]["status"] = json!("running");
+    r["steps"][0]["handle"] = json!("t1");
+    let reply = json!({"handle":"t1","result":{"name":"Late plan","stages":[[{"type":"approval","prompt":"Run?"}]]}});
+    assert!(engine::job(&mut r, &planning, "submit", &reply, &Snapshot::default()).is_err());
+    assert_eq!(r["steps"][0]["status"], "running");
+}
+
+#[test]
 fn rejects_cycles_unbounded_loops_and_injected_execution_state() {
     for invalid in [
         "- {id: wait, type: wait, needs: [wait], seconds: 1}",
