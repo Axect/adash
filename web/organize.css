@@ -1,0 +1,31 @@
+/* Workflow organization (web/organize.js): board grouping, archive, recovery link and earlier-run cleanup. */
+.fl-org { margin: 12px 0; padding: 8px 10px; border: 1px solid var(--border); border-radius: 8px; background: var(--bg-sub); }
+.fl-org h5 { margin-top: 0; }
+.fl-org details > summary { cursor: pointer; font-size: var(--fs-s); }
+.org-sum { display: flex; flex-wrap: wrap; gap: 4px 12px; margin: 4px 0; color: var(--muted); }
+.org-tag { height: 16px; padding: 0 6px; }
+.org-cl { list-style: none; margin: 6px 0 0; padding: 0; display: flex; flex-direction: column; gap: 4px; }
+.org-c { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; padding: 5px 8px; border: 1px solid var(--border); border-radius: 6px; background: var(--card); min-width: 0; }
+.org-c.off { opacity: .72; }
+.org-c .fl-chk { display: inline-flex; align-items: center; gap: 6px; min-width: 0; }
+.org-c b { overflow-wrap: anywhere; }
+.org-c button { height: 24px; padding: 0 8px; font-size: var(--fs-xs); }
+.org-id { font-family: var(--mono); }
+.org-banner:empty { display: none; }
+.org-banner { margin: 6px 0; display: flex; flex-direction: column; gap: 4px; }
+.org-link { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; padding: 6px 10px; border-left: 3px solid var(--cold); background: var(--err-bg); border-radius: 0 6px 6px 0; font-size: var(--fs-s); }
+.org-link.ok { border-left-color: var(--warm); background: var(--hl); }
+.org-link button.linkish { color: var(--accent); }
+.org-linkform select { width: auto; max-width: 320px; }
+.org-pf { align-items: flex-end; }
+.org-pf .fl-fld { flex: 1; min-width: 200px; }
+.org-run { margin: 10px 0; padding: 8px 10px; border: 1px solid var(--border); border-radius: 8px; }
+.org-run .fl-dh button.linkish { color: var(--accent); height: auto; padding: 0; border: 0; background: none; }
+.fl-i-org { display: flex; flex-wrap: wrap; gap: 3px; }
+.fl-org .org-linkform select { min-width: 0; max-width: 100%; }
+.org-c, .org-run, .org-link { overflow-wrap: anywhere; }
+.org-run .fl-dh button.linkish, .org-link button.linkish { min-width: 0; max-width: 100%; white-space: normal; height: auto; text-align: left; }
+@media (max-width: 760px) {
+  .fl-head [data-a=organize] { grid-column: 1 / -1; }
+  .fl-detail .fl-head [data-a=organize] { display: none; }
+}

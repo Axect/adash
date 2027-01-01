@@ -274,6 +274,11 @@
     if (method === "GET" && path === "/api/flows") return [structuredClone(fixtureData.reviewExample)];
     if (method === "GET" && path === "/api/flows/example-review") return structuredClone(fixtureData.reviewExample);
     if (method === "GET" && path === "/api/flows/example-review/events") return [];
+    if (method === "GET" && path === "/api/flows/example-review/organization") {
+      const r = fixtureData.reviewExample;
+      return {id:r.id, name:r.name, status:r.status, revision:r.revision, layoutRevision:0, candidates:[]};
+    }
+    if (method === "GET" && path.split("?")[0] === "/api/flows/organization") return [];
     if (path.startsWith("/api/flows")) {
       const msg = L2("데모에서는 워크플로를 실행할 수 없습니다", "Workflows cannot be run in the demo");
       toast(msg); throw new Error(msg);
@@ -1023,6 +1028,11 @@
   const KIND_ORDER = { asking: -1, error: -0.5, waiting: 0, working: 1, snoozed: 2, idle: 3, asleep: 3.5, offline: 4 };
   let sortMode = localStorage.getItem("adash.sort") === "missed" ? "missed" : "recent";
   const expandedOffline = new Set(); // groups whose quiet offline agents are shown
+  // Workflow worker groups: one foldable row per run per project, sleeping/archived drawers (worker-groups.js).
+  const WG = window.adashWorkerGroups({
+    esc: (s) => esc(s), L2: (ko, en) => L2(ko, en), ago: (t) => ago(t), render: () => render(),
+    openRun: (id) => workflows.open(id), organize: (p) => workflows.organize(p),
+  });
   let model = { rows: [], groups: [], from: 0, now: 0, agents: [] };
   const lastSegEnd = (h) => h?.segments?.length ? h.segments[h.segments.length - 1].end : 0;
   const fmtStamp = (t) => { if (!t) return ""; const d = new Date(t), p = (n) => String(n).padStart(2, "0"); return `${p(d.getMonth() + 1)}.${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`; };
@@ -1137,26 +1147,41 @@
     // 숨김" row even if I talked to them in the window; they show only when expanded, after the live members.
     // The 라이브만 / 대기만 filters drop them outright (`show` above).
     const quietOffline = (a) => filter === "all" && !a.live && a.kind !== "asleep" && !a.remote;
+    // Never folded into a run or the sleeping drawer: anything that needs me, is pinned, selected or being woken.
+    const wgPinned = new Set(state.sleep?.pinned || []);
+    const wgDraftHeld = new Set((state.threads || []).filter((t) => t.status === "held_possible_draft").map((t) => t.to));
+    const wgPlan = WG.plan({
+      groups: DEMO.mask ? [] : state.workflows?.groups || [],
+      promoted: new Set(state.workflows?.promoted || []),
+      protect: (a) => a.name === selName || bulk.has(a.name) || a.kind === "asking" || a.kind === "error" || !!a.unread || !!a.held
+        || !!a.s?.draft || !!a.s?.queued || a.s?.state === "waiting" || (!a.s?.decisionsAnswered && decisionsOf(a.s).length > 0) || heldRelays(a.name).length > 0 || wgDraftHeld.has(a.name)
+        || ["approval", "trust", "auth"].includes(a.s?.state) || (!!a.identity && wgPinned.has(a.identity)) || isPinned(a.s) || !!a.asleep?.waking,
+    });
     const groups = [];
     for (const [name, p] of pinfo) {
       const inGroup = show.filter((a) => a.project === name);
-      const hidden = inGroup.filter(quietOffline);
-      const members = inGroup.filter((a) => !quietOffline(a));
-      if (!members.length && !hidden.length) continue;
+      const wf = wgPlan.split(name, inGroup);
+      const rest = wf.taken.size ? inGroup.filter((a) => !wf.taken.has(a)) : inGroup;
+      const hidden = rest.filter(quietOffline);
+      const members = rest.filter((a) => !quietOffline(a));
+      if (!members.length && !hidden.length && !wf.flows.length) continue;
       const byRecent = (x, y) => (y.lastHumanAt ?? -1) - (x.lastHumanAt ?? -1) || KIND_ORDER[x.kind] - KIND_ORDER[y.kind] || x.name.localeCompare(y.name);
       // "Missed first": unread replies, then other waiting agents, each oldest-contact first; the rest by recency.
       const missRank = (a) => (a.unread ? 0 : a.kind === "waiting" ? 1 : 2);
       const byMissed = (x, y) => missRank(x) - missRank(y) || (missRank(x) < 2 ? (x.lastHumanAt ?? -1) - (y.lastHumanAt ?? -1) : byRecent(x, y));
       // Open questions always lead their group, longest-open first.
       const askFirst = (x, y) => (["asking", "error"].includes(y.kind)) - (["asking", "error"].includes(x.kind)) || (x.kind === "asking" ? y.waitedMin - x.waitedMin : 0);
-      members.sort((x, y) => askFirst(x, y) || (sortMode === "missed" ? byMissed : byRecent)(x, y));
+      const order = (x, y) => askFirst(x, y) || (sortMode === "missed" ? byMissed : byRecent)(x, y);
+      members.sort(order);
+      for (const f of wf.flows) { f.members.sort(order); if (f.shown !== f.members) f.shown.sort(order); }
       if (expandedOffline.has(name)) members.push(...hidden.slice().sort(byRecent));
+      const items = wgPlan.items(name, members, wf.flows);
       const sp = state.projects?.find((x) => x.name === name) || {};
       const all = agents.filter((a) => a.project === name);
       const unread = all.filter((a) => a.unread).length;
       const asking = all.filter((a) => a.kind === "asking").length;
       const score = p.score || sp.score || 1;
-      groups.push({ name, p, sp, members, hidden, score, unread, asking, weight: (unread + 2 * asking) * score, lastHumanAt: Math.max(-1, ...all.map((a) => a.lastHumanAt ?? -1)), oldestMissed: Math.min(Infinity, ...all.filter((a) => a.unread).map((a) => a.lastHumanAt ?? 0)), waitingNow: all.filter((a) => a.kind === "waiting").length, cold: all.filter((a) => a.kind === "waiting" && cacheState(a.s) === "cold").length, allCount: all.length, remote: p.remote || null });
+      groups.push({ name, p, sp, members: items.filter((it) => it.type === "a").map((it) => it.a), items, hidden, score, unread, asking, weight: (unread + 2 * asking) * score, lastHumanAt: Math.max(-1, ...all.map((a) => a.lastHumanAt ?? -1)), oldestMissed: Math.min(Infinity, ...all.filter((a) => a.unread).map((a) => a.lastHumanAt ?? 0)), waitingNow: all.filter((a) => a.kind === "waiting").length, cold: all.filter((a) => a.kind === "waiting" && cacheState(a.s) === "cold").length, allCount: all.length, remote: p.remote || null });
     }
     groups.sort(sortMode === "missed"
       ? (x, y) => y.weight - x.weight || x.oldestMissed - y.oldestMissed || x.name.localeCompare(y.name)
@@ -1165,7 +1190,7 @@
     let y = 0;
     for (const g of groups) {
       g.y = y; rows.push({ type: "g", g, y, h: 28 }); y += 28;
-      for (const a of g.members) { rows.push({ type: "a", a, g, y, h: 28 }); y += 28; }
+      for (const it of g.items) { const h = it.type === "z" || it.type === "x" ? 24 : 28; rows.push({ ...it, g, y, h }); y += h; }
       if (g.hidden.length) { rows.push({ type: "h", g, y, h: 24 }); y += 24; }
     }
     // 내 차례 = 질문 + 미확인 답변 + 기타 대기 (권한·승인 대기, 답변 보류, 입력창 초안으로 막힌 전달); snoozed excluded.
@@ -1886,9 +1911,12 @@
     for (const k of ticks) svg.push(`<line class="grid" x1="${k.x.toFixed(1)}" x2="${k.x.toFixed(1)}" y1="0" y2="${model.height}"></line>`);
     const rowY = new Map(), rowTop = new Map();
     for (const r of rows) if (r.type === "a") { rowY.set(r.a.name, r.y + r.h / 2); rowTop.set(r.a.name, r.y); }
+    // folded run members: their request links land on the run's row
+    for (const r of rows) if (r.type === "w") for (const a of r.f.members) if (!rowY.has(a.name)) { rowY.set(a.name, r.y + r.h / 2); rowTop.set(a.name, r.y); }
     // Bars: working/asking saturated; only the CURRENT waiting span (last answer → now) carries the waiting tint,
     // earlier waiting stretches are nearly transparent so the column stays readable.
     for (const r of rows) {
+      if (r.type === "w") { svg.push(WG.svgRow(r, X, from, now)); continue; }
       if (r.type !== "a") continue;
       const segs = r.a.segs, lastSeg = segs[segs.length - 1];
       for (const s of segs) {
@@ -1999,6 +2027,7 @@
     const f = state.priorityFormula || "(impact + 2*leverage) / cost";
     const L = [], R = [];
     for (const r of rows) {
+      if (r.type === "w" || r.type === "z" || r.type === "x") { L.push(WG.labelHtml(r)); R.push(WG.infoHtml(r)); continue; }
       if (r.type === "h") {
         const open = expandedOffline.has(r.g.name);
         L.push(`<div class="hrow" data-toggle-offline="${esc(r.g.name)}" title="종료된 에이전트 (같은 이름의 이전 세션 포함) · 펼치면 표시">${open ? "오프라인 접기" : `오프라인 ${r.g.hidden.length}개 숨김`}</div>`);
@@ -2022,7 +2051,7 @@
       }
       const a = r.a, s = a.s;
       const turn = a.unread && model.hasInteractions && a.kind !== "asking" && a.kind !== "error";
-      const cls = `lrow${a.name === selName ? " sel" : ""}${a.live ? "" : " dimrow"}${a.unread && model.hasInteractions ? " unread" : ""}${a.kind === "asking" ? " asking" : ""}${a.kind === "error" ? " erred" : ""}${a.kind === "working" ? " work" : ""}`;
+      const cls = `lrow${a.name === selName ? " sel" : ""}${a.live ? "" : " dimrow"}${a.unread && model.hasInteractions ? " unread" : ""}${a.kind === "asking" ? " asking" : ""}${a.kind === "error" ? " erred" : ""}${a.kind === "working" ? " work" : ""}${r.wg ? " wg-mem" : ""}`;
       // Left micro urgency tag (direction 1): what the row needs from me, readable without the legend.
       const utag = a.kind === "asking" ? `<span class="utag ask">ASK</span>` : a.kind === "error" && s?.state === "auth" ? `<span class="utag err">LOGIN</span>` : a.kind === "error" ? `<span class="utag err">ERR${s?.lastError?.status ? ` ${esc(s.lastError.status)}` : ""}</span>` : isMyTurn(a) ? TK(a) : "";
       L.push(`<div class="${cls}${bulk.has(a.name) ? " picked" : ""}${a.remote ? " remote" : ""}" data-agent="${esc(a.name)}">${a.remote ? "" : `<input type="checkbox" class="pick" tabindex="-1" ${bulk.has(a.name) ? "checked" : ""} title="${esc(L2("여러 개 선택해 함께 종료·미루기·메시지 (Ctrl/Shift+클릭도 됨)", "Select several to close, snooze or message together (Ctrl/Shift+click also works)"))}">`}${harnessBadge(s, a.live)}${a.live && !a.remote ? netIcon(s) : ""}
@@ -2091,7 +2120,7 @@
   function renderBoardEmpty() {
     const el = $("#board-empty");
     if (!el) return;
-    const shown = model.rows.some((r) => r.type === "a");
+    const shown = model.rows.some((r) => r.type === "a" || r.type === "w" || r.type === "z" || r.type === "x");
     let html = "";
     const tmuxDown = state?.backend?.available === false;
     if (!state) html = connDownSince != null ? `<div class="empty-card"><b>아직 상태를 받지 못했습니다</b><span>adash 서버 연결을 확인하세요.</span><button data-act="recheck">다시 연결</button></div>` : "";
@@ -3069,6 +3098,7 @@
     toast(`${name} 다시 여는 중…`, 10000);
     try {
       await api("POST", `/api/agents/${enc(name)}/reopen`, {}, { quiet: true });
+      WG.markWoken(name, model.agents.find((x) => x.name === name)?.identity);
       toast(`${name} 다시 열림`, 3000);
     } catch (e) {
       toast(e.status === 409 ? `다시 열지 않음: 이미 같은 세션을 쓰는 프로세스가 있습니다` : `다시 열기 실패: ${e.message}`, 5000);
@@ -3116,6 +3146,7 @@
         const r = await api("POST", `/api/sleep/${kind === "sleep" ? "now" : kind}`, body, { quiet: true }).catch((e) => ({ error: e.message }));
         const fail = r?.error || (kind === "wake" && r?.woke?.find((w) => !w.ok)?.error);
         if (fail) bad.push(`${n}: ${fail}`);
+        else if (kind === "wake") WG.markWoken(z?.asleep?.identity || z?.identity, n);
       }
       const verb = { sleep: L2("잠듦", "asleep"), wake: L2("깨움", "woken"), pin: L2("고정됨", "pinned"), unpin: L2("고정 해제됨", "unpinned") }[kind];
       toast(`${targets.length - bad.length}${L2("개", "")} ${verb}${bad.length ? `\n${L2("실패", "failed")} ${bad.length}\n${bad.join("\n")}` : ""}`, bad.length ? 8000 : 3000);
@@ -3491,7 +3522,9 @@
       <button data-pact="hide" data-until="1h" data-proj="${esc(p)}">1시간</button><button data-pact="hide" data-until="today" data-proj="${esc(p)}">오늘</button><button data-pact="hide" data-until="" data-proj="${esc(p)}">계속</button>
       <div class="pm-sep"></div>
       <button data-pact="close" data-proj="${esc(p)}"${n ? "" : " disabled"}><b>모두 종료…</b><span>${L2(`살아 있는 에이전트 ${n}개를 종료 · 세션은 남음`, `Close ${n} live agent${n === 1 ? "" : "s"} · sessions are kept`)}</span></button>
-      <button data-pact="archive" data-proj="${esc(p)}"><b>보관…</b><span>모두 종료하고 계속 숨김 · 지난 세션에서 복원</span></button>`;
+      <button data-pact="archive" data-proj="${esc(p)}"><b>보관…</b><span>모두 종료하고 계속 숨김 · 지난 세션에서 복원</span></button>
+      <div class="pm-sep"></div>
+      <button data-pact="organize" data-proj="${esc(p)}"><b>${esc(L2("세션 정리…", "Organize sessions…"))}</b><span>${esc(L2("오래된 세션을 워크플로에 묶거나 일반 에이전트로 올림", "Group old sessions into a workflow or promote them to normal agents"))}</span></button>`;
   }
   function openProjMenu(btn) {
     let m = $("#proj-menu");
@@ -3557,6 +3590,7 @@
     else if (a === "archive") closeProjectDlg(p, true);
     else if (a === "restore") projCall(p, "restore", {}, `${p} 복원 · 에이전트는 닫힌 채로 남음`);
     else if (a === "reopen-all") projCall(p, "reopen-all", {}, (r) => `${p} · 다시 연 세션 ${(r?.results || []).filter((x) => x.ok).length}개`);
+    else if (a === "organize") workflows.organize?.(p);
   });
 
   // ---------- past sessions (지난 세션): browse/filter every recorded main session, view it read-only
@@ -5998,6 +6032,7 @@ html = `<dl class="kv"><dt>제목</dt><dd>${esc(a.title || "-")}</dd>
       navigator.clipboard?.writeText(code).then(() => { cp.textContent = t_("복사됨"); setTimeout(() => (cp.textContent = t_("복사")), 1200); }, () => toast(t_("복사 실패")));
       return;
     }
+    if (WG.click(e)) return;
     const to = e.target.closest("[data-toggle-offline]");
     if (to) { const n = to.dataset.toggleOffline; expandedOffline.has(n) ? expandedOffline.delete(n) : expandedOffline.add(n); return render(); }
     const ga = e.target.closest("[data-launch-proj]");
@@ -6430,6 +6465,7 @@ html = `<dl class="kv"><dt>제목</dt><dd>${esc(a.title || "-")}</dd>
     const { from, now: to } = model, span = to - from || 1;
     return `<svg class="spark" viewBox="0 0 100 6" preserveAspectRatio="none">${a.segs.filter((s) => s.state !== "offline" && s.end > from).map((s) => `<rect class="s-${s.state === "waiting" ? "wait1" : s.state}" x="${(((Math.max(s.start, from) - from) / span) * 100).toFixed(2)}" y="1" width="${Math.max(0.4, ((s.end - Math.max(s.start, from)) / span) * 100).toFixed(2)}" height="4" rx="2"></rect>`).join("")}</svg>`;
   }
+  const mpRow = (a, wg) => `<div class="mp-row${a.remote?.stale ? " mp-stale" : ""}${wg ? " wg-mem" : ""}" data-magent="${esc(a.name)}">${harnessBadge(a.s, a.live)}<span class="mp-n${a.unread ? " unread" : ""}"><span class="mp-nt">${esc(a.remote ? a.s.remoteName : a.name)}</span>${a.remote ? hostBadge(a.remote.host, a.remote.stale) : pinIcon(a.s || a, a.name)}${a.kind === "working" ? WKa(a.name) : isMyTurn(a) ? TK(a) : ""}${a.live && !a.remote ? netIcon(a.s) : ""}</span><span class="mp-st muted">${a.live || a.remote ? stateLine(a) : `<button class="reopen-btn m" data-reopen="${esc(a.name)}">다시 열기</button>`}</span>${sparkline(a)}</div>`;
   function renderMobile() {
     document.body.dataset.mtab = mtab;
     $$("[data-mtab]").forEach((b) => b.classList.toggle("on", b.dataset.mtab === mtab));
@@ -6447,7 +6483,7 @@ html = `<dl class="kv"><dt>제목</dt><dd>${esc(a.title || "-")}</dd>
       }).join("") : `<p class="muted m-empty">기다리는 에이전트가 없습니다</p>`;
     } else if (mtab === "projects") {
       html = model.groups.map((g) => `<section class="mproj"><div class="mp-head">${g.remote ? `${hostBadge(g.remote, peerOf(g.remote)?.state === "offline" || peerOf(g.remote)?.state === "error")}${peerOf(g.remote) && !["online", "pending"].includes(peerOf(g.remote).state) ? `<span class="muted small">${peerDown(peerOf(g.remote))}</span>` : ""}` : `<b>${esc(g.name)}</b>`}${g.asking ? `<span class="ask-n">질문 ${g.asking}</span>` : ""}${g.unread ? `<span class="unread-n">미확인 ${g.unread}</span>` : ""}<span class="spacer"></span><span class="muted small">에이전트 ${g.allCount}</span>${g.remote ? "" : `<button class="g-more m" data-proj-menu="${esc(g.name)}" aria-label="프로젝트 메뉴">⋯</button>`}</div>
-        ${g.members.map((a) => `<div class="mp-row${a.remote?.stale ? " mp-stale" : ""}" data-magent="${esc(a.name)}">${harnessBadge(a.s, a.live)}<span class="mp-n${a.unread ? " unread" : ""}"><span class="mp-nt">${esc(a.remote ? a.s.remoteName : a.name)}</span>${a.remote ? hostBadge(a.remote.host, a.remote.stale) : pinIcon(a.s || a, a.name)}${a.kind === "working" ? WKa(a.name) : isMyTurn(a) ? TK(a) : ""}${a.live && !a.remote ? netIcon(a.s) : ""}</span><span class="mp-st muted">${a.live || a.remote ? stateLine(a) : `<button class="reopen-btn m" data-reopen="${esc(a.name)}">다시 열기</button>`}</span>${sparkline(a)}</div>`).join("")}${g.hidden.length ? `<div class="mp-row mp-off muted small" data-toggle-offline="${esc(g.name)}">${expandedOffline.has(g.name) ? "오프라인 접기" : `오프라인 ${g.hidden.length}개 숨김`}</div>` : ""}</section>`).join("") + hiddenProjHtml(true);
+        ${g.items.map((it) => (it.type === "a" ? mpRow(it.a, it.wg) : WG.mobileHtml(it, model.from, model.now))).join("")}${g.hidden.length ? `<div class="mp-row mp-off muted small" data-toggle-offline="${esc(g.name)}">${expandedOffline.has(g.name) ? "오프라인 접기" : `오프라인 ${g.hidden.length}개 숨김`}</div>` : ""}</section>`).join("") + hiddenProjHtml(true);
     } else if (mtab === "more") {
       html = `${capListHtml()}<div class="mmore"><button class="primary" data-act="m-new">새 세션</button>${odAgents().length ? `<button data-act="od-all">↑ ${L2(`업데이트된 세션 ${odAgents().length} · 모두 재시작`, `${odAgents().length} updated · restart all`)}</button>` : ""}<button data-act="m-sessions">지난 세션</button><button data-act="m-reports">보고서</button><button data-act="m-push">알림·기기 설정</button><button data-open-tab="threads">검토 요청 목록</button><button data-open-tab="tasks">내 할 일</button>${opsMobileHtml()}<button class="font-btn">표시 설정</button></div>`;
     }
@@ -7073,6 +7109,16 @@ html = `<dl class="kv"><dt>제목</dt><dd>${esc(a.title || "-")}</dd>
   const liveWorkers = () => (state?.agents || []).filter(canPlan);
   const workflows = window.adashFlows({
     api, esc, L2, toast, FIXTURE, review: () => reviewers.review(), agents: liveWorkers, visitSession,
+    sleepers: () => state?.sleep?.asleep || [],
+    // wake one sleeper by exact identity; throws with the server's reason so the caller can show it
+    wakeSession: async (identity) => {
+      const r = await api("POST", "/api/sleep/wake", { identity }, { quiet: true });
+      const w = (r?.woke || []).find((x) => x.key === identity) || r?.woke?.[0];
+      if (!w?.ok) throw new Error(w?.error || L2("깨우지 못했습니다", "could not wake"));
+      WG.markWoken(identity);
+      if (!FIXTURE) await refresh(); else render();
+      return w;
+    },
     quick: options => quick.open(options),
   });
   let planningDraft = null;

@@ -22,7 +22,8 @@ window.adashWorker = (s, live, L2) => {
   return { name, harness: label, model: model || unknown, short, effort, summary: `${label} · ${short} · Effort ${effort}` };
 };
 
-window.adashFlows = ({ api, esc, L2, toast, FIXTURE, review, quick, agents: liveAgents, visitSession }) => {
+// wakeSession(identity) reopens an asleep session when the user asks; sleepers() lists state.sleep.asleep.
+window.adashFlows = ({ api, esc, L2, toast, FIXTURE, review, quick, agents: liveAgents, visitSession, wakeSession, sleepers }) => {
   const enc = encodeURIComponent;
   function boundSession(s) {
     if (!s?.handle || !s.identity) return null;
@@ -105,22 +106,33 @@ window.adashFlows = ({ api, esc, L2, toast, FIXTURE, review, quick, agents: live
     view: "list", busy: 0, loading: null, again: false, timer: 0, open: new Set(), last: null, answers: new Map(), profiles: null, draft: null, out: "",
   };
   let dlg = null;
+  const asleepOf = id => !!id && (sleepers?.() || []).some(x => x.identity === id);
+  const org = window.adashOrganize({
+    api, esc, L2, toast, FIXTURE, badge, stLabel, tone, done: RUN_DONE,
+    runs: () => S.runs, isOpen: k => S.open.has(k), repaint: () => render(), asleep: asleepOf,
+    onRun(res) { if (res?.id && res.id === S.id && Array.isArray(res.steps)) S.run = res; reload(); },
+  });
+  const projects = () => [...new Set([...liveAgents(), ...(sleepers?.() || [])].map(a => a.project).filter(Boolean))].sort();
   const answerKey = (run, step) => `${run}/${step}`;
   const priority = r => ["approval", "blocked", "changes_requested", "failed", "paused"].indexOf(r.status);
   const rank = r => priority(r) < 0 ? 5 : priority(r);
   function selectRun(id) {
     if (S.view === "create") saveDraft();
+    if (S.view === "organize") org.closeProject();
     S.id = id; S.run = null; S.events = null; S.step = null; S.runErr = ""; S.view = "detail";
     S.open.clear();
     q$(".fl-main").scrollTop = 0;
   }
 
   // Write innerHTML only when it changed, so polling never swaps nodes under the pointer or a focused field.
+  // A focused checkbox is redrawn (its state is in the markup) and gets the focus back by its data-fk key.
   function set(el, html) {
     if (!el || el._h === html) return;
-    const a = document.activeElement;
-    if (a && el.contains(a) && a.matches("input, textarea, select")) return;
+    const a = document.activeElement, inside = a && el.contains(a);
+    if (inside && a.matches("textarea, select, input:not([type=checkbox]):not([type=radio])")) return;
+    const fk = inside ? a.dataset.fk : null;
     el.innerHTML = html; el._h = html;
+    if (fk) el.querySelector(`[data-fk="${CSS.escape(fk)}"]`)?.focus();
   }
   const q$ = (s) => dlg.querySelector(s);
 
@@ -131,6 +143,7 @@ window.adashFlows = ({ api, esc, L2, toast, FIXTURE, review, quick, agents: live
     dlg.innerHTML = `<div class="fl-head">
         <h3 id="fl-title">${esc(L2("워크플로", "Workflows"))}</h3>
         <span class="fl-sub muted small"></span><span class="spacer"></span>
+        <button type="button" data-a="organize" title="${esc(L2("이전 실행에 쓰인 세션을 골라 그룹으로 묶습니다. 자동으로 고르지 않습니다", "Pick sessions earlier runs used and group them; nothing is picked for you"))}">${esc(L2("이전 실행 정리", "Clean up runs"))}</button>
         <button type="button" data-a="review" ${review ? "" : "disabled"} title="${esc(L2("파일 하나를 검토 그룹에 맡기는 네이티브 검토를 시작합니다", "Start a native review of one file by a review group"))}">${esc(L2("네이티브 검토", "Native review"))}</button>
         <button type="button" data-a="new" class="primary">${esc(L2("새 워크플로", "New workflow"))}</button>
         <button type="button" data-a="close" aria-label="${esc(L2("닫기", "Close"))}">✕</button>
@@ -147,6 +160,12 @@ window.adashFlows = ({ api, esc, L2, toast, FIXTURE, review, quick, agents: live
     dlg.addEventListener("click", onClick);
     dlg.addEventListener("input", onInput);
     dlg.addEventListener("change", onChange);
+    dlg.addEventListener("submit", (e) => {
+      if (!e.target.matches("[data-oform]")) return;
+      e.preventDefault();
+      org.openProject(e.target.querySelector("[data-oproject]").value.trim()).then(render);
+      render();
+    });
     dlg.addEventListener("toggle", (e) => { const k = e.target?.dataset?.k; if (k) e.target.open ? S.open.add(k) : S.open.delete(k); }, true);
     dlg.addEventListener("close", () => { clearTimeout(S.timer); S.timer = 0; saveDraft(); });
   }
@@ -165,6 +184,7 @@ window.adashFlows = ({ api, esc, L2, toast, FIXTURE, review, quick, agents: live
       const [run, ev] = await Promise.all([
         api("GET", `/api/flows/${enc(id)}`, undefined, { quiet: true }),
         api("GET", `/api/flows/${enc(id)}/events`, undefined, { quiet: true }).catch(() => null),
+        org.loadRun(id),
       ]);
       if (S.id !== id) return;
       // An immediate refresh after start can see only waiting tasks. When a
@@ -185,7 +205,7 @@ window.adashFlows = ({ api, esc, L2, toast, FIXTURE, review, quick, agents: live
     S.loading = (async () => {
       do {
         S.again = false;
-        await Promise.all([loadList(), S.view === "detail" ? loadDetail() : null]);
+        await Promise.all([loadList(), S.view === "detail" ? loadDetail() : null, S.view === "organize" ? org.reloadProject() : null]);
       } while (S.again);
     })();
     try { await S.loading; } finally { S.loading = null; }
@@ -208,17 +228,19 @@ window.adashFlows = ({ api, esc, L2, toast, FIXTURE, review, quick, agents: live
     if (S.view !== "create") renderRun();
   }
   function renderFilters() {
-    const f = [["all", L2("전체", "All")], ["active", L2("진행 중", "Active")], ["need", L2("확인 필요", "Needs you")], ["done", L2("끝남", "Finished")]];
+    const f = [["all", L2("전체", "All")], ["active", L2("진행 중", "Active")], ["need", L2("확인 필요", "Needs you")], ["done", L2("끝남", "Finished")], ["archived", L2("보관됨", "Archived")]];
     set(q$(".fl-filters"), f.map(([k, l]) => `<button type="button" data-a="filter" data-f="${k}" aria-pressed="${S.filter === k}" class="${S.filter === k ? "on" : ""}">${esc(l)}</button>`).join(""));
   }
   function renderList() {
     const q = S.q.trim().toLowerCase();
-    const keep = (r) => (S.filter === "all" || (S.filter === "active" && !RUN_DONE.has(r.status)) || (S.filter === "need" && needy(r) > 0) || (S.filter === "done" && RUN_DONE.has(r.status)))
+    const archived = (r) => !!r.organization?.archived;
+    const keep = (r) => (S.filter === "archived" ? archived(r) : !archived(r) && (S.filter === "all" || (S.filter === "active" && !RUN_DONE.has(r.status)) || (S.filter === "need" && needy(r) > 0) || (S.filter === "done" && RUN_DONE.has(r.status))))
       && (!q || [r.name, r.id, r.cwd, r.review?.file].some((x) => String(x || "").toLowerCase().includes(q)));
     const rows = S.runs.filter(keep).map((r) => {
       const p = progress(r), n = needy(r);
       return `<button type="button" role="listitem" class="fl-item ${r.id === S.id && S.view === "detail" ? "on" : ""}" data-a="pick" data-id="${esc(r.id)}">
         <span class="fl-i-top"><b class="fl-nm" data-no-i18n>${esc(r.name || r.id)}</b>${badge(r.status)}</span>
+        ${r.organization ? `<span class="fl-i-org">${org.listTags(r)}</span>` : ""}
         <span class="fl-i-sub small muted">${esc(L2(`${p.done}/${p.all} 단계`, `${p.done}/${p.all} steps`))} · ${esc(ago(r.updatedAt))}${n ? ` · <span class="fl-need">${esc(L2(`확인 ${n}`, `${n} need you`))}</span>` : ""}</span>
         ${r.review ? `<span class="fl-i-rv small"><span>${esc(L2("검토", "Review"))}</span> <span data-no-i18n>${esc(base(r.review.file))}</span> · ${esc(L2(`${r.review.round ?? 1}차`, `round ${r.review.round ?? 1}`))}</span>` : ""}
         <span class="fl-bar" aria-hidden="true"><i style="width:${p.pct}%"></i></span>
@@ -231,6 +253,11 @@ window.adashFlows = ({ api, esc, L2, toast, FIXTURE, review, quick, agents: live
 
   function renderRun() {
     const main = q$(".fl-main");
+    if (S.view === "organize") {
+      if (!main.querySelector(".org-body")) { main.innerHTML = `${org.projectForm(projects())}<div class="org-body"></div>`; main._h = null; }
+      set(q$(".org-body"), org.projectBody());
+      return;
+    }
     if (S.view === "list" || !S.id) {
       set(main, `<div class="fl-blank"><h4>${esc(L2("어떤 일을 맡길까요?", "What would you like to delegate?"))}</h4>
         <p>${esc(L2("예: 두 사람이 초안을 따로 검토하고, 의견이 다른 부분만 모아서 나에게 물어봐.", "For example: get two independent reviews and ask me only where they disagree."))}</p>
@@ -259,7 +286,8 @@ window.adashFlows = ({ api, esc, L2, toast, FIXTURE, review, quick, agents: live
         <h4 data-no-i18n>${esc(r.name || r.id)}</h4>${badge(r.status)}${r.outcome ? `<span class="fl-out-tag">${esc(pair(OUTCOME, r.outcome))}</span>` : ""}
         <span class="spacer"></span><div class="fl-acts">${runActions(r)}</div>
       </div>
-      ${proposal && r.proposal.request !== r.name ? `<p class="fl-subject" data-no-i18n>${esc(r.proposal.request)}</p>` : ""}`;
+      ${proposal && r.proposal.request !== r.name ? `<p class="fl-subject" data-no-i18n>${esc(r.proposal.request)}</p>` : ""}
+      ${org.banner(r)}`;
     if (proposal && (gate || r.status === "running")) {
       const planner = list.find(s => s.id === "planner");
       const waiting = planner?.status === "ready" && planner.message;
@@ -290,6 +318,7 @@ window.adashFlows = ({ api, esc, L2, toast, FIXTURE, review, quick, agents: live
       </div>
       ${lastBox()}
       ${summariesBox(r)}
+      ${org.detail(r)}
       <h5>${esc(L2("단계와 의존성", "Steps and dependencies"))}</h5>
       ${timeline(list, true)}
       ${gate ? "" : panel}
@@ -495,7 +524,17 @@ window.adashFlows = ({ api, esc, L2, toast, FIXTURE, review, quick, agents: live
     return `<dl class="fl-key">${rows.map(([k, x]) => `${k ? `<dt data-no-i18n>${esc(k)}</dt>` : ""}<dd data-no-i18n>${esc(clip(text(x), n))}</dd>`).join("")}</dl>`;
   }
   const discussable = (r, s) => s.type === "agent" && s.status === "succeeded" && s.result != null && !(r.proposal && s.id === "planner");
-  const sessionButton = s => boundSession(s) ? `<button type="button" data-a="session" data-step="${esc(s.id)}">${esc(L2("세션 열기", "Open session"))}</button>` : "";
+  // An asleep session is reopened only by this button; nothing wakes on its own.
+  const wakeButton = s => wakeSession && !FIXTURE && asleepOf(s?.identity) ? `<button type="button" data-a="wake" data-identity="${esc(s.identity)}" title="${esc(L2("잠든 같은 세션을 다시 엽니다", "Reopens the same asleep session"))}">${esc(L2("세션 다시 열기", "Reopen session"))}</button>` : "";
+  const sessionButton = s => boundSession(s) ? `<button type="button" data-a="session" data-step="${esc(s.id)}">${esc(L2("세션 열기", "Open session"))}</button>` : wakeButton(s);
+  async function wake(b) {
+    const identity = b.dataset.identity;
+    if (!wakeSession || !asleepOf(identity)) return;
+    b.disabled = true;
+    try { await wakeSession(identity); toast(L2("세션을 다시 열었습니다", "Session reopened"), 2500); }
+    catch (e) { toast(`${L2("다시 열기 실패", "Reopen failed")}: ${e.message}`, 6000); }
+    await reload();
+  }
   function sessionLink(s) {
     if (!s?.handle || !s.identity) return "";
     const action = sessionButton(s);
@@ -750,6 +789,9 @@ window.adashFlows = ({ api, esc, L2, toast, FIXTURE, review, quick, agents: live
     const failed = action === "retry" && steps(r).find(x => x.id === step && x.status === "failed");
     const session = failed && boundSession(failed);
     const resumed = session && session.handle !== failed.handle;
+    if (failed && r.organization?.recoveryId && !confirm(L2(
+      `연결한 복구 실행이 있습니다 (${stLabel(r.organization.recoveryStatus)}). 원본을 다시 실행하면 작업이 중복될 수 있습니다. 계속할까요?`,
+      `A recovery is linked (${stLabel(r.organization.recoveryStatus)}). Retrying the original may duplicate work. Continue?`))) return;
     if (resumed) {
       if (!confirm(L2(`'${step}'부터 재개된 ${session.name} 세션(${session.handle})에서 다시 시도할까요? 같은 세션에 배정된 미실행 후속 단계도 연결합니다. 완료한 단계는 반복하지 않습니다.`,
         `Retry '${step}' in the resumed ${session.name} session (${session.handle})? Unstarted dependent tasks assigned to this conversation will follow it. Completed work will not repeat.`))) return;
@@ -1058,7 +1100,10 @@ window.adashFlows = ({ api, esc, L2, toast, FIXTURE, review, quick, agents: live
     if (a === "editPlan") return quick({ mode: "direct", proposal: S.run });
     if (a === "filter") { S.filter = b.dataset.f; return render(); }
     if (a === "pick") { selectRun(b.dataset.id); render(); reload(); return; }
-    if (a === "back") { S.view = "list"; return render(); }
+    if (a === "back") { if (S.view === "organize") org.closeProject(); S.view = "list"; return render(); }
+    if (a === "organize") return openOrganize(org.project ?? null);
+    if (a === "org") return org.click(b);
+    if (a === "wake") return wake(b);
     if (a === "reload") return reload();
     if (a === "step") { S.step = b.dataset.step; return render(); }
     if (a === "session") return visit(b.dataset.step);
@@ -1112,6 +1157,7 @@ window.adashFlows = ({ api, esc, L2, toast, FIXTURE, review, quick, agents: live
     if (k && k !== "id" && k !== "type" && k !== "profile") { s[k] = t.value; saveDraft(); refreshBuilderPreview(); }
   }
   function onChange(e) {
+    if (e.target.dataset.oc != null) return org.change(e.target);
     const t = e.target, d = S.draft; if (!d || S.view !== "create" || t.dataset.si == null) return;
     const s = d.steps[+t.dataset.si]; if (!s) return;
     if (t.dataset.need != null) {
@@ -1133,7 +1179,23 @@ window.adashFlows = ({ api, esc, L2, toast, FIXTURE, review, quick, agents: live
     if (k === "type" || k === "profile") { s[k] = t.value; saveDraft(); renderCreate(); }
   }
 
+  // Project cleanup view; null shows the project form only, "" lists every project.
+  async function openOrganize(project) {
+    if (!dlg) mount();
+    if (S.view === "create") saveDraft();
+    S.view = "organize";
+    const main = q$(".fl-main");
+    main.innerHTML = ""; main._h = null;
+    const loading = project == null ? null : org.openProject(project);
+    render();
+    if (!dlg.open) dlg.showModal();
+    await Promise.all([loading, loadList()]);
+    render();
+    schedule();
+  }
+
   return {
+    organize: (projectName) => openOrganize(projectName ?? ""),
     changed() {
       if (dlg?.open && !S.busy && !document.hidden && S.view !== "create") reload();
     },

@@ -16,6 +16,7 @@ use std::path::Path;
 use std::sync::{Mutex, MutexGuard};
 
 mod feedback;
+mod layout;
 
 const SCHEMA_VERSION: i64 = 1;
 
@@ -72,6 +73,7 @@ fn db_err(e: rusqlite::Error) -> String {
 
 pub struct Store {
     conn: Mutex<Connection>,
+    layout: Mutex<layout::Index>,
 }
 
 impl Store {
@@ -90,7 +92,7 @@ impl Store {
         let mut conn = Connection::open(path).map_err(|e| format!("{}: {e}", path.display()))?;
         conn.execute_batch("PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL; PRAGMA foreign_keys=ON; PRAGMA busy_timeout=10000;").map_err(db_err)?;
         migrate(&mut conn)?;
-        Ok(Store { conn: Mutex::new(conn) })
+        Ok(Store { conn: Mutex::new(conn), layout: Mutex::default() })
     }
 
     /// A private in-memory store for tests.
@@ -99,7 +101,7 @@ impl Store {
         let mut conn = Connection::open_in_memory().map_err(db_err)?;
         conn.execute_batch("PRAGMA foreign_keys=ON;").map_err(db_err)?;
         migrate(&mut conn)?;
-        Ok(Store { conn: Mutex::new(conn) })
+        Ok(Store { conn: Mutex::new(conn), layout: Mutex::default() })
     }
 
     /// A panic inside an update closure drops its transaction (rolled back), so the
@@ -158,7 +160,7 @@ impl Store {
     /// Only small indexed metadata goes into /api/state, not prompts or job results.
     pub fn board(&self) -> Res<Value> {
         let conn = self.lock();
-        let version: i64 = conn.query_row("SELECT COALESCE(MAX(seq), 0) FROM events", [], |r| r.get(0)).map_err(db_err)?;
+        let version = self.sync_layout(&conn)?;
         let mut st = conn
             .prepare_cached(
                 "SELECT id, status, revision,
@@ -365,6 +367,7 @@ fn migrate(conn: &mut Connection) -> Res<()> {
     }
     // Additive tables only: an older adash with the same user_version still opens the file.
     conn.execute_batch(feedback::SCHEMA).map_err(|e| format!("workflow.db suggestion tables: {e}"))?;
+    conn.execute_batch(layout::SCHEMA).map_err(db_err)?;
     Ok(())
 }
 

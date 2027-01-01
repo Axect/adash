@@ -236,6 +236,11 @@ pub fn close(snap: &Snapshot, a: &Agent, j: &Value) -> Result<Value, ApiErr> {
         }
     }
     let exited_before_close = procs.iter().all(|p| !alive(p.pid));
+    // Early workflow retirement is optional. Do not force-close a terminal
+    // whose harness ignored the exit command or is still asking for input.
+    if j["requireExit"] == true && !exited_before_close {
+        return Err(err(409, "exit_unconfirmed", json!({"error":"worker did not exit gracefully"})));
+    }
     if term::exists(&h) {
         if let Err(e) = term::close(&h) {
             if term::exists(&h) {

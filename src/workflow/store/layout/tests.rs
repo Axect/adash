@@ -1,0 +1,150 @@
+use super::*;
+use crate::collect::Agent;
+use crate::sleep::Store as Sleep;
+
+fn sample(id: &str, status: &str) -> Value {
+    json!({"id":id,"name":"Example","cwd":"/work/demo","status":status,"steps":[
+        {"id":"a","status":"succeeded","type":"agent","handle":"t1","identity":"owned","confirmed":true,"attempt":"job-a","dedicated":true,
+         "profile":{"id":"writer","name":"Writer","harness":"omp","model":"m"},"result":{"answer":"private body"}},
+        {"id":"b","status":"succeeded","type":"agent","handle":"t2","identity":"borrowed","attempt":"job-b","confirmed":true,"agentName":"Writer","prompt":"private brief"},
+        {"id":"c","status":"waiting","type":"agent","handle":"t3","agentName":"Writer"}]})
+}
+fn live(identity: &str) -> Agent {
+    Agent {
+        name: "Writer".into(),
+        identity: identity.into(),
+        mapping_exact: true,
+        handle: Some(format!("t_{identity}")),
+        project: "Demo".into(),
+        ..Default::default()
+    }
+}
+fn snap() -> Snapshot {
+    Snapshot { agents: vec![live("owned"), live("borrowed"), live("unrelated")], ..Default::default() }
+}
+fn grouped(db: &Store, snap: &Snapshot, sleep: &Value) -> Value {
+    let mut b = db.board().unwrap();
+    db.add_groups(&mut b, snap, sleep);
+    b
+}
+fn change(action: &str, version: i64) -> Value {
+    json!({"action":action,"revision":1,"layoutRevision":version,"identities":["borrowed"]})
+}
+
+#[test]
+fn exact_identity_only_and_no_shortened_sleep_for_borrowed_or_promoted_agents() {
+    let db = Store::memory().unwrap();
+    db.create(&sample("w1", "succeeded")).unwrap();
+    let snap = snap();
+    let st = Sleep::default();
+    let before = db.get("w1").unwrap();
+    let history = db.events("w1").unwrap();
+    let board = grouped(&db, &snap, &Value::Null);
+    assert_eq!(board["groups"][0]["members"].as_array().unwrap().len(), 1);
+    assert_eq!(board["groups"][0]["members"][0]["identity"], "owned");
+    assert!(!board.to_string().contains("private"));
+    assert_eq!(db.worker_sleep("owned"), before["updatedAt"].as_i64());
+    assert!(db.worker_prompt("owned", "[adash job job-a] Read brief"));
+    assert!(!db.worker_prompt("owned", "[adash job other] Read brief"));
+    assert_eq!(db.worker_sleep("borrowed"), None);
+    let mut mixed = change("group", 0);
+    mixed["identities"] = json!(["borrowed", "unrelated"]);
+    assert!(db.organize("w1", &mixed, &snap, &st).is_err());
+    let mut ambiguous = snap.clone();
+    ambiguous.agents.push(live("borrowed"));
+    assert!(db.organize("w1", &change("group", 0), &ambiguous, &st).is_err());
+    let pinned = Sleep { pinned: ["borrowed".into()].into(), ..Default::default() };
+    assert!(db.organize("w1", &change("group", 0), &snap, &pinned).is_err());
+    let mut stale = change("group", 0);
+    stale["revision"] = json!(0);
+    assert!(db.organize("w1", &stale, &snap, &st).is_err());
+    db.organize("w1", &change("group", 0), &snap, &st).unwrap();
+    assert!(db.organize("w1", &change("promote", 0), &snap, &st).is_err());
+    let board = grouped(&db, &snap, &Value::Null);
+    assert_eq!(board["groups"][0]["members"].as_array().unwrap().len(), 2);
+    assert_eq!(db.worker_sleep("borrowed"), None);
+    db.organize("w1", &change("promote", 1), &snap, &st).unwrap();
+    assert!(db.promote_pinned("owned").unwrap());
+    assert_eq!(db.worker_sleep("owned"), None);
+    assert_eq!(grouped(&db, &snap, &Value::Null)["groups"], json!([]));
+    assert_eq!(db.get("w1").unwrap(), before);
+    assert_eq!(db.events("w1").unwrap(), history);
+}
+
+#[test]
+fn grouping_a_saved_session_survives_restart_and_archive_is_presentation_only() {
+    let path = std::env::temp_dir().join(format!("adash-layout-{}", std::process::id())).join("workflow.db");
+    let snap = Snapshot::default();
+    let z = json!({"name":"Old","identity":"borrowed","project":"Demo"});
+    let sleep = json!({"asleep":[z]});
+    let st = Sleep { asleep: [("borrowed".into(), z)].into(), ..Default::default() };
+    {
+        let db = Store::open_at(&path).unwrap();
+        db.create(&sample("w1", "succeeded")).unwrap();
+        db.organize("w1", &change("group", 0), &snap, &st).unwrap();
+        let b = grouped(&db, &snap, &sleep);
+        assert_eq!(b["groups"][0]["members"][0]["name"], "Old");
+        db.organize("w1", &change("archive", 1), &snap, &st).unwrap();
+    }
+    let db = Store::open_at(&path).unwrap();
+    let b = grouped(&db, &snap, &sleep);
+    assert_eq!(b["groups"][0]["archived"], true);
+    assert_eq!(db.organizations(None, Some("Other"), &snap, &st).unwrap(), json!([]));
+    let preview = db.organizations(None, Some("Demo"), &snap, &st).unwrap();
+    assert_eq!(preview[0]["candidates"][0]["grouped"], true);
+    db.organize("w1", &change("restore", 2), &snap, &st).unwrap();
+    assert_eq!(grouped(&db, &snap, &sleep)["groups"][0]["archived"], false);
+    assert_eq!(db.get("w1").unwrap()["steps"][0]["result"]["answer"], "private body");
+    drop(db);
+    std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
+}
+
+#[test]
+fn linked_recovery_never_changes_original_outcome_or_sleeps_a_shared_worker() {
+    let db = Store::memory().unwrap();
+    db.create(&sample("old", "failed")).unwrap();
+    let mut new = sample("new", "running");
+    new["steps"][0].as_object_mut().unwrap().remove("dedicated");
+    db.create(&new).unwrap();
+    let snap = snap();
+    let st = Sleep::default();
+    let link = json!({"action":"link","revision":1,"layoutRevision":0,"recoveryId":"new"});
+    assert!(db.organize("new", &change("archive", 0), &snap, &st).is_err());
+    assert!(db.organize("old", &json!({"recoveryId":"old","action":"link","revision":1,"layoutRevision":0}), &snap, &st).is_err());
+    db.organize("old", &link, &snap, &st).unwrap();
+    assert_eq!(db.worker_sleep("owned"), Some(0));
+    assert_eq!(db.worker_sleep("borrowed"), Some(0));
+    db.update("new", "finish", |r| {
+        r["status"] = json!("succeeded");
+        Ok(())
+    })
+    .unwrap();
+    let board = grouped(&db, &snap, &Value::Null);
+    assert_eq!(board["groups"][0]["recoveryStatus"], "succeeded");
+    assert_eq!(board["groups"][0]["status"], "failed");
+    assert_eq!(db.worker_sleep("owned"), Some(0));
+    assert_eq!(db.organizations(Some("new"), None, &snap, &st).unwrap()["originalId"], "old");
+    db.organize("old", &change("unlink", 1), &snap, &st).unwrap();
+    assert!(db.organizations(Some("new"), None, &snap, &st).unwrap()["originalId"].is_null());
+    assert_eq!(db.get("old").unwrap()["revision"], 1);
+    assert_eq!(db.get("new").unwrap()["revision"], 2);
+}
+
+#[test]
+fn archive_boundary_and_old_or_unconfirmed_worker_records_are_safe() {
+    let mut doc = sample("w", "succeeded");
+    doc["updatedAt"] = json!(500);
+    doc["steps"][0].as_object_mut().unwrap().remove("dedicated");
+    let mut run = Run::from_doc(&doc, Prefs::default(), 0);
+    assert!(!run.members["owned"].owned);
+    assert!(!run.archived(DAY + 499));
+    assert!(run.archived(DAY + 500));
+    run.prefs.archive = Some(false);
+    assert!(!run.archived(2 * DAY));
+    run.status = "failed".into();
+    run.prefs.archive = None;
+    assert!(!run.archived(2 * DAY));
+    doc["steps"][0]["dedicated"] = json!(true);
+    doc["steps"][0]["confirmed"] = json!(false);
+    assert!(!Run::from_doc(&doc, Prefs::default(), 0).members["owned"].owned);
+}

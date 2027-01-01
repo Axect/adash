@@ -12,6 +12,20 @@ use std::time::Duration;
 
 /// Minutes between sleep rounds.
 const ROUND_MIN: i64 = 30;
+/// A dedicated worker of a successful workflow run sleeps this long after both the run completed
+/// and the worker went idle (when nothing happened to it since the completion).
+const WORKER_AFTER_MS: i64 = 30 * 60_000;
+
+/// How the workflow engine sees an agent (`workflow::worker_sleep`, checked again at execution).
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Worker {
+    /// not a dedicated worker, or one the human resumed: the ordinary idle policy
+    Ordinary,
+    /// in use by, failed in, or contested between workflow runs: never slept automatically
+    Protected,
+    /// dedicated worker of a run that succeeded at this time (ms), untouched since
+    Done(i64),
+}
 
 #[derive(serde::Serialize, serde::Deserialize, Default, Clone, Debug)]
 #[serde(default, rename_all = "camelCase")]
@@ -79,6 +93,9 @@ pub static WAKING: LazyLock<Mutex<HashSet<String>>> = LazyLock::new(Default::def
 /// Agents that just hit the sleep/wake loop guard (the server warns once per agent).
 pub static LOOP_WARN: LazyLock<Mutex<Vec<String>>> = LazyLock::new(Default::default);
 static LAST_ROUND: std::sync::atomic::AtomicI64 = std::sync::atomic::AtomicI64::new(0);
+/// When the next finished worker's 30 minutes are up (0 = none known): the round runs then
+/// instead of waiting for the 30-minute interval.
+static NEXT_EARLY: std::sync::atomic::AtomicI64 = std::sync::atomic::AtomicI64::new(0);
 
 impl Store {
     pub fn load() -> Store {
@@ -125,13 +142,98 @@ fn watched() -> HashSet<String> {
     crate::term::panes().unwrap_or_default().into_iter().filter(|p| panes.contains(&p.pane_id)).map(|p| p.handle).collect()
 }
 
+/// A worker may write its final answer after submitting the job. The original job
+/// marker still has to match; a later state change starts a fresh idle clock.
+fn resumed(a: &Agent, done: i64, st: &Store) -> bool {
+    let after = |t: Option<i64>| t.is_some_and(|t| t > done);
+    after(a.last_human_at) || after(a.interrupted_at) || after(st.woken.get(&a.identity).copied())
+}
+
+/// An omp btw question was asked or answered after `done`.
+fn btw_since(a: &Agent, done: i64) -> bool {
+    let Some(p) = a.session_path.as_deref() else { return false };
+    crate::btw::load(p).iter().any(|e| e.created > done || e.updated > done || e.follow_ups.iter().any(|f| f.created > done || f.updated > done))
+}
+
+/// `sleep` is `workflow::worker_sleep`; `prompt_ok` says the agent's current job is the
+/// assignment of that run (a reused terminal or session is not slept for an earlier one).
+fn worker_kind(sleep: Option<i64>, a: &Agent, st: &Store, prompt_ok: impl FnOnce() -> bool) -> Worker {
+    match sleep {
+        None => Worker::Ordinary,
+        Some(t) if t <= 0 => Worker::Protected,
+        Some(t) if resumed(a, t, st) || !prompt_ok() || btw_since(a, t) => Worker::Ordinary,
+        Some(t) => Worker::Done(t),
+    }
+}
+
+fn worker_of(a: &Agent, st: &Store) -> Worker {
+    worker_kind(crate::workflow::worker_sleep(&a.identity), a, st, || crate::workflow::worker_prompt(&a.identity, &a.prompt))
+}
+
+/// What keeps a finished worker awake although its 30 minutes are up: anything that needs the
+/// human or may still change, and a session identity that is not exact.
+fn worker_guard(a: &Agent) -> Option<&'static str> {
+    if !a.mapping_exact || a.session_path.as_ref().is_none_or(|p| p.to_string_lossy() != a.identity.as_str()) {
+        return Some("identity");
+    }
+    // collect marks even an acknowledged "done" answer as needs_human.
+    // Unread answers and unresolved decisions have separate guards.
+    if (a.needs_human && a.state != "done") || a.ask.is_some() || a.auth.is_some() {
+        return Some("needs_human");
+    }
+    if a.queued.is_some() {
+        return Some("queued");
+    }
+    if a.last_error.is_some() || a.retrying.is_some() || a.stalled_since.is_some() {
+        return Some("error");
+    }
+    if !a.decisions_answered && a.decisions.as_array().is_some_and(|d| !d.is_empty()) {
+        return Some("decisions");
+    }
+    if a.commit_check.is_some() {
+        return Some("commit_check");
+    }
+    if a.subagents.as_ref().and_then(|v| v.as_array()).is_some_and(|v| v.iter().any(|s| s["running"] == true)) {
+        return Some("subagents");
+    }
+    if crate::network::agent_held(a) {
+        return Some("network");
+    }
+    if WAKING.plock().contains(&a.identity) {
+        return Some("waking");
+    }
+    if a.handle.as_ref().is_some_and(|h| crate::server::BTW_OPEN.plock().get(h).is_some_and(|v| v["open"] == true)) {
+        return Some("btw");
+    }
+    None
+}
+
 /// Why `a` may not sleep now (None = it may).
-fn blocker(a: &Agent, now: i64, after_ms: i64, st: &Store, busy: &HashSet<String>, watched: &HashSet<String>) -> Option<&'static str> {
+fn blocker(a: &Agent, now: i64, after_ms: i64, worker: Worker, st: &Store, busy: &HashSet<String>, watched: &HashSet<String>) -> Option<&'static str> {
+    judge(a, now, after_ms, worker, st, busy, watched).err()
+}
+
+/// Ok(true): a finished worker's early sleep; Ok(false): the ordinary sleep; Err: why not.
+/// A worker with unresolved input must not fall through to ordinary idle sleep.
+fn judge(a: &Agent, now: i64, after_ms: i64, worker: Worker, st: &Store, busy: &HashSet<String>, watched: &HashSet<String>) -> Result<bool, &'static str> {
+    let ordinary = || base_blocker(a, now, after_ms, 0, st, busy, watched);
+    match worker {
+        Worker::Protected => Err("workflow"),
+        Worker::Ordinary => ordinary().map_or(Ok(false), Err),
+        Worker::Done(t) => base_blocker(a, now, WORKER_AFTER_MS, t.max(a.last_answer_at.unwrap_or_default()), st, busy, watched)
+            .or_else(|| worker_guard(a))
+            .map_or(Ok(true), Err),
+    }
+}
+
+/// The ordinary rules; the idle time counts from the latest of its last state change, its last
+/// wake and `since`.
+fn base_blocker(a: &Agent, now: i64, after_ms: i64, since: i64, st: &Store, busy: &HashSet<String>, watched: &HashSet<String>) -> Option<&'static str> {
     if !matches!(a.state.as_str(), "done" | "idle") {
         return Some("state");
     }
     // idle since the later of its last state change and its last wake
-    if now - a.state_since.max(st.woken.get(&a.identity).copied().unwrap_or(0)) < after_ms {
+    if now - a.state_since.max(st.woken.get(&a.identity).copied().unwrap_or(0)).max(since) < after_ms {
         return Some("recent");
     }
     if looping(st, &a.identity, now) {
@@ -186,20 +288,44 @@ fn busy_names() -> HashSet<String> {
     out
 }
 
-/// Every live agent with its verdict: `{name, harness, idleHours, sleep: bool, reason?}`.
-pub fn plan(snap: &Snapshot) -> Vec<Value> {
-    let cfg = crate::config::get().sleep.clone();
-    let after = (cfg.after_hours.max(1) as i64) * 3_600_000;
-    let now = now_ms();
+type Verdict<'a> = (&'a Agent, Worker, Result<bool, &'static str>);
+
+/// Every live agent with its workflow view and verdict, and when the next finished worker's 30
+/// minutes are up (0 = none waiting).
+fn verdicts(snap: &Snapshot, now: i64) -> (Vec<Verdict<'_>>, i64) {
+    let after = (crate::config::get().sleep.after_hours.max(1) as i64) * 3_600_000;
     let st = Store::load();
     let (busy, w) = (busy_names(), watched());
-    snap.agents
+    let mut next = 0;
+    let out = snap
+        .agents
         .iter()
         .filter(|a| a.handle.is_some())
         .map(|a| {
-            let why = blocker(a, now, after, &st, &busy, &w);
+            let worker = worker_of(a, &st);
+            let v = judge(a, now, after, worker, &st, &busy, &w);
+            if let (Worker::Done(t), Err("recent")) = (worker, v) {
+                let due = a.state_since.max(a.last_answer_at.unwrap_or_default()).max(t) + WORKER_AFTER_MS;
+                if due > now && (next == 0 || due < next) {
+                    next = due;
+                }
+            }
+            (a, worker, v)
+        })
+        .collect();
+    (out, next)
+}
+
+/// Every live agent with its verdict: `{name, harness, idleHours, sleep: bool, early: bool, reason?}`
+/// (`early`: a finished workflow worker, 30 minutes after its run completed).
+pub fn plan(snap: &Snapshot) -> Vec<Value> {
+    let now = now_ms();
+    verdicts(snap, now)
+        .0
+        .into_iter()
+        .map(|(a, _, v)| {
             json!({"name": a.name, "identity": a.identity, "harness": a.agent_type, "project": a.project, "state": a.state,
-                   "idleHours": ((now - a.state_since) as f64 / 3_600_000.0 * 10.0).round() / 10.0, "sleep": why.is_none(), "reason": why})
+                   "idleHours": ((now - a.state_since) as f64 / 3_600_000.0 * 10.0).round() / 10.0, "sleep": v.is_ok(), "early": v == Ok(true), "reason": v.err()})
         })
         .collect()
 }
@@ -213,30 +339,36 @@ pub fn round(sh: &crate::server::Shared, force: bool) -> Vec<Value> {
     }
     let now = now_ms();
     let last = LAST_ROUND.load(std::sync::atomic::Ordering::SeqCst);
-    if !force && now - last < ROUND_MIN * 60_000 {
+    let next = NEXT_EARLY.load(std::sync::atomic::Ordering::SeqCst);
+    if !force && now - last < ROUND_MIN * 60_000 && !(next > 0 && now >= next) {
         return vec![];
     }
     LAST_ROUND.store(now, std::sync::atomic::Ordering::SeqCst);
     let snap = sh.snap.plock().clone();
     let mut per: BTreeMap<String, usize> = BTreeMap::new();
-    let mut ready: Vec<Agent> = plan(&snap)
+    let (all, next) = verdicts(&snap, now);
+    NEXT_EARLY.store(next, std::sync::atomic::Ordering::SeqCst);
+    let mut ready: Vec<(Agent, Option<i64>)> = all
         .into_iter()
-        .filter(|v| v["sleep"] == true)
-        .filter_map(|v| snap.agents.iter().find(|a| a.identity == v["identity"].as_str().unwrap_or("")).cloned())
+        .filter_map(|(a, w, v)| match (w, v) {
+            (Worker::Done(t), Ok(true)) => Some((a.clone(), Some(t))),
+            (_, Ok(_)) => Some((a.clone(), None)),
+            _ => None,
+        })
         .collect();
     // longest idle first
-    ready.sort_by_key(|a| a.state_since);
-    let picks: Vec<Agent> = ready
+    ready.sort_by_key(|(a, _)| a.state_since);
+    let picks: Vec<(Agent, Option<i64>)> = ready
         .into_iter()
-        .filter(|a| {
+        .filter(|(a, _)| {
             let n = per.entry(a.agent_type.clone()).or_default();
             *n += 1;
             cfg.per_round == 0 || *n <= cfg.per_round as usize
         })
         .collect();
     let mut out = vec![];
-    for a in picks {
-        out.push(put_to_sleep(sh, &a));
+    for (a, early) in picks {
+        out.push(put_to_sleep(sh, &a, early));
     }
     out
 }
@@ -247,33 +379,67 @@ pub fn sleep_now(sh: &crate::server::Shared, key: &str) -> Result<Value, String>
     let a = snap.agents.iter().find(|a| a.name == key || a.identity == key).ok_or_else(|| format!("unknown agent {key}"))?;
     let mut st = Store::load();
     st.pinned.remove(&a.identity);
-    if let Some(why) = blocker(a, now_ms(), 0, &st, &busy_names(), &watched()) {
+    // a worker a workflow run uses (or failed in) stays for the run
+    let worker = match crate::workflow::worker_sleep(&a.identity) {
+        Some(t) if t <= 0 => Worker::Protected,
+        _ => Worker::Ordinary,
+    };
+    if let Some(why) = blocker(a, now_ms(), 0, worker, &st, &busy_names(), &watched()) {
         return Err(format!("cannot sleep now: {why}"));
     }
-    Ok(put_to_sleep(sh, a))
+    Ok(put_to_sleep(sh, a, None))
+}
+
+/// A finished worker's early sleep, checked again right before the close on fresh state: the
+/// same terminal, session and workflow completion, every rule, and a harness process of its kind
+/// in that terminal.
+fn recheck_worker(cur: &Agent, a: &Agent, done: i64) -> Option<&'static str> {
+    if cur.handle != a.handle || cur.session_path != a.session_path || !cur.mapping_exact {
+        return Some("identity");
+    }
+    let st = Store::load();
+    if worker_of(cur, &st) != Worker::Done(done) {
+        return Some("workflow");
+    }
+    let after = (crate::config::get().sleep.after_hours.max(1) as i64) * 3_600_000;
+    match judge(cur, now_ms(), after, Worker::Done(done), &st, &busy_names(), &watched()) {
+        Ok(true) => {}
+        Ok(false) => return Some("changed"),
+        Err(why) => return Some(why),
+    }
+    let h = cur.handle.as_deref().unwrap_or_default();
+    if !crate::session::scan_procs().get(h).is_some_and(|v| v.iter().any(|p| p.kind == cur.agent_type)) {
+        return Some("process");
+    }
+    None
 }
 
 /// Close one agent gracefully and remember it as asleep; the screen and state are read again
-/// first (an agent that started work or got a question since the plan stays awake).
-fn put_to_sleep(sh: &crate::server::Shared, a: &Agent) -> Value {
+/// first (an agent that started work or got a question since the plan stays awake). `early`: the
+/// completion time of the workflow run whose finished worker sleeps early.
+fn put_to_sleep(sh: &crate::server::Shared, a: &Agent, early: Option<i64>) -> Value {
     let snap = sh.snap.plock().clone();
     let Some(cur) = snap.agents.iter().find(|x| x.identity == a.identity) else { return json!({"name": a.name, "ok": false, "reason": "gone"}) };
     if cur.state != a.state || cur.state_since != a.state_since {
         return json!({"name": a.name, "ok": false, "reason": "changed"});
+    }
+    if let Some(why) = early.and_then(|t| recheck_worker(cur, a, t)) {
+        return json!({"name": a.name, "ok": false, "reason": why});
     }
     let h = cur.handle.clone().unwrap_or_default();
     let ready = crate::term::input_screen(&h).ok().and_then(|t| crate::threads::composer_empty(&cur.agent_type, "screen", &t));
     if ready != Some(true) {
         return json!({"name": a.name, "ok": false, "reason": "composer"});
     }
-    match crate::lifecycle::close(&snap, cur, &json!({"mode": "graceful"})) {
+    match crate::lifecycle::close(&snap, cur, &json!({"mode": "graceful", "requireExit": early.is_some()})) {
+        Ok(v) if v["ok"] != true => json!({"name":a.name,"ok":false,"reason":"close_unconfirmed"}),
         Ok(v) => {
             let _g = LOCK.plock();
             let mut st = Store::load();
             st.asleep.insert(
                 cur.identity.clone(),
                 json!({"name": cur.name, "handle": cur.handle, "project": cur.project, "agentType": cur.agent_type, "model": cur.model, "sessionPath": cur.session_path,
-                       "idleSince": cur.state_since, "sleptAt": now_ms()}),
+                       "idleSince": cur.state_since, "sleptAt": now_ms(), "workflowDoneAt": early}),
             );
             let now = now_ms();
             let times = st.slept.entry(cur.identity.clone()).or_default();
@@ -283,7 +449,7 @@ fn put_to_sleep(sh: &crate::server::Shared, a: &Agent) -> Value {
                 LOOP_WARN.plock().push(cur.name.clone());
             }
             st.save();
-            log("sleep", &cur.name, json!({"identity": cur.identity, "idleSince": cur.state_since, "close": v}));
+            log("sleep", &cur.name, json!({"identity": cur.identity, "idleSince": cur.state_since, "workflowDoneAt": early, "close": v}));
             json!({"name": cur.name, "ok": true})
         }
         Err((code, v)) => json!({"name": cur.name, "ok": false, "code": code, "reason": v}),
@@ -479,10 +645,10 @@ mod loop_tests {
         let (busy, w) = (HashSet::new(), HashSet::new());
         let mut st = Store::default();
         st.woken.insert("/s/a".into(), now - 60_000);
-        assert_eq!(blocker(&a, now, 24 * 3_600_000, &st, &busy, &w), Some("recent"));
+        assert_eq!(blocker(&a, now, 24 * 3_600_000, Worker::Ordinary, &st, &busy, &w), Some("recent"));
         st.woken.clear();
         st.slept.insert("/s/a".into(), vec![now - 3_000_000, now - 1_800_000, now - 60_000]);
-        assert_eq!(blocker(&a, now, 24 * 3_600_000, &st, &busy, &w), Some("loop"));
+        assert_eq!(blocker(&a, now, 24 * 3_600_000, Worker::Ordinary, &st, &busy, &w), Some("loop"));
         // spread over more than an hour: no loop
         st.slept.insert("/s/a".into(), vec![now - 9_000_000, now - 5_000_000, now - 60_000]);
         assert!(!looping(&st, "/s/a", now));
@@ -538,15 +704,125 @@ mod tests {
         };
         let (st, busy, w) = (Store::default(), HashSet::new(), HashSet::new());
         let day = 24 * 3_600_000;
-        assert_eq!(blocker(&a, now, day, &st, &busy, &w), None);
-        assert_eq!(blocker(&Agent { state_since: now - 3_600_000, ..a.clone() }, now, day, &st, &busy, &w), Some("recent"));
-        assert_eq!(blocker(&Agent { state: "asking".into(), ..a.clone() }, now, day, &st, &busy, &w), Some("state"));
-        assert_eq!(blocker(&Agent { unread: true, ..a.clone() }, now, day, &st, &busy, &w), Some("unread"));
-        assert_eq!(blocker(&Agent { draft: Some(json!({"text": "x"})), ..a.clone() }, now, day, &st, &busy, &w), Some("draft"));
+        let o = Worker::Ordinary;
+        assert_eq!(blocker(&a, now, day, o, &st, &busy, &w), None);
+        assert_eq!(blocker(&Agent { state_since: now - 3_600_000, ..a.clone() }, now, day, o, &st, &busy, &w), Some("recent"));
+        assert_eq!(blocker(&Agent { state: "asking".into(), ..a.clone() }, now, day, o, &st, &busy, &w), Some("state"));
+        assert_eq!(blocker(&Agent { unread: true, ..a.clone() }, now, day, o, &st, &busy, &w), Some("unread"));
+        assert_eq!(blocker(&Agent { draft: Some(json!({"text": "x"})), ..a.clone() }, now, day, o, &st, &busy, &w), Some("draft"));
         let pinned = Store { pinned: ["id-a".to_string()].into(), ..Default::default() };
-        assert_eq!(blocker(&a, now, day, &pinned, &busy, &w), Some("pinned"));
-        assert_eq!(blocker(&a, now, day, &st, &["A".to_string()].into(), &w), Some("thread"));
-        assert_eq!(blocker(&a, now, day, &st, &busy, &["t_1".to_string()].into()), Some("watched"));
+        assert_eq!(blocker(&a, now, day, o, &pinned, &busy, &w), Some("pinned"));
+        assert_eq!(blocker(&a, now, day, o, &st, &["A".to_string()].into(), &w), Some("thread"));
+        assert_eq!(blocker(&a, now, day, o, &st, &busy, &["t_1".to_string()].into()), Some("watched"));
+        let _ = std::fs::remove_file(&file);
+    }
+
+    fn finished_worker(tag: &str, now: i64, done: i64) -> (Agent, std::path::PathBuf) {
+        let file = std::env::temp_dir().join(format!("adash-worker-{tag}-{}.jsonl", std::process::id()));
+        std::fs::write(&file, "").unwrap();
+        let a = Agent {
+            name: "W".into(),
+            identity: file.to_string_lossy().into(),
+            state: "done".into(),
+            state_since: done - 60_000,
+            last_answer_at: Some(done - 60_000),
+            last_human_at: Some(done - 3_600_000),
+            handle: Some(format!("t_{tag}")),
+            session_path: Some(file.clone()),
+            mapping_exact: true,
+            decisions: Value::Null,
+            ..Default::default()
+        };
+        assert!(now > done);
+        (a, file)
+    }
+
+    // a dedicated worker of a successful run sleeps 30 minutes after both completion and idle;
+    // a run in use or failed never auto-sleeps
+    #[test]
+    fn a_finished_worker_sleeps_thirty_minutes_after_completion() {
+        let now = now_ms();
+        let (busy, w, st, day) = (HashSet::new(), HashSet::new(), Store::default(), 24 * 3_600_000);
+        let (a, file) = finished_worker("early", now, now - 31 * 60_000);
+        let done = Worker::Done(now - 31 * 60_000);
+        assert_eq!(judge(&a, now, day, done, &st, &busy, &w), Ok(true));
+        assert_eq!(judge(&a, now, day, Worker::Ordinary, &st, &busy, &w), Err("recent"));
+        // completed 10 minutes ago after a long idle: the clock counts from the completion
+        let recent = Worker::Done(now - 10 * 60_000);
+        assert_eq!(judge(&Agent { state_since: now - 5 * 3_600_000, ..a.clone() }, now, day, recent, &st, &busy, &w), Err("recent"));
+        // in use, failed or contested: not even the ordinary day-long sleep
+        let old = Agent { state_since: now - 2 * day, ..a.clone() };
+        assert_eq!(judge(&old, now, day, Worker::Protected, &st, &busy, &w), Err("workflow"));
+        // every ordinary protection still applies
+        let pinned = Store { pinned: [a.identity.clone()].into(), ..Default::default() };
+        assert_eq!(judge(&a, now, day, done, &pinned, &busy, &w), Err("pinned"));
+        assert_eq!(judge(&Agent { unread: true, ..a.clone() }, now, day, done, &st, &busy, &w), Err("unread"));
+        assert_eq!(judge(&Agent { draft: Some(json!({"text": "x"})), ..a.clone() }, now, day, done, &st, &busy, &w), Err("draft"));
+        assert_eq!(judge(&a, now, day, done, &st, &["W".to_string()].into(), &w), Err("thread"));
+        assert_eq!(judge(&a, now, day, done, &st, &busy, &[a.handle.clone().unwrap()].into()), Err("watched"));
+        let _ = std::fs::remove_file(&file);
+    }
+
+    // An unresolved worker remains protected after the ordinary idle cutoff too.
+    #[test]
+    fn early_sleep_needs_an_exact_quiet_session() {
+        let now = now_ms();
+        let (busy, w, st, day) = (HashSet::new(), HashSet::new(), Store::default(), 24 * 3_600_000);
+        let (a, file) = finished_worker("guard", now, now - 40 * 60_000);
+        let done = Worker::Done(now - 40 * 60_000);
+        let cases: Vec<(Agent, &str)> = vec![
+            (Agent { mapping_exact: false, ..a.clone() }, "identity"),
+            (Agent { identity: "t_guard".into(), ..a.clone() }, "identity"),
+            (Agent { queued: Some(json!({"phrase": "next"})), ..a.clone() }, "queued"),
+            (Agent { needs_human: true, state: "idle".into(), ..a.clone() }, "needs_human"),
+            (Agent { auth: Some(json!({"reason": "login"})), ..a.clone() }, "needs_human"),
+            (Agent { stalled_since: Some(now - 60_000), ..a.clone() }, "error"),
+            (Agent { decisions: json!([{"id": 1, "text": "pick"}]), ..a.clone() }, "decisions"),
+            (Agent { commit_check: Some(json!({"missing": ["abc"]})), ..a.clone() }, "commit_check"),
+            (Agent { subagents: Some(json!([{"running": true}])), ..a.clone() }, "subagents"),
+        ];
+        for (x, why) in cases {
+            assert_eq!(judge(&x, now, day, done, &st, &busy, &w), Err(why));
+            let old = Agent { state_since: now - 2 * day, ..x };
+            let long_done = Worker::Done(old.state_since + 60_000);
+            assert_eq!(judge(&old, now, day, long_done, &st, &busy, &w), Err(why));
+        }
+        assert_eq!(judge(&Agent { needs_human: true, ..a.clone() }, now, day, done, &st, &busy, &w), Ok(true));
+        assert_eq!(judge(&Agent { last_answer_at: Some(now - 1000), ..a.clone() }, now, day, done, &st, &busy, &w), Err("recent"));
+        // answered decisions do not hold it
+        assert_eq!(judge(&Agent { decisions: json!([{"id": 1}]), decisions_answered: true, ..a.clone() }, now, day, done, &st, &busy, &w), Ok(true));
+        let _ = std::fs::remove_file(&file);
+    }
+
+    // a follow-up, a later job, a wake, a btw question or another assignment in the same
+    // terminal after the completion: the ordinary policy, never a shorter one
+    #[test]
+    fn a_resumed_or_reassigned_worker_keeps_the_ordinary_policy() {
+        let now = now_ms();
+        let t = now - 40 * 60_000;
+        let (a, file) = finished_worker("resume", now, t);
+        let st = Store::default();
+        assert_eq!(worker_kind(None, &a, &st, || true), Worker::Ordinary);
+        assert_eq!(worker_kind(Some(0), &a, &st, || true), Worker::Protected);
+        assert_eq!(worker_kind(Some(-5), &a, &st, || true), Worker::Protected);
+        assert_eq!(worker_kind(Some(t), &a, &st, || true), Worker::Done(t));
+        assert_eq!(worker_kind(Some(t), &a, &st, || false), Worker::Ordinary);
+        assert_eq!(worker_kind(Some(t), &Agent { last_human_at: Some(t + 1), ..a.clone() }, &st, || true), Worker::Ordinary);
+        assert_eq!(worker_kind(Some(t), &Agent { last_answer_at: Some(t + 1), ..a.clone() }, &st, || true), Worker::Done(t));
+        assert_eq!(worker_kind(Some(t), &Agent { interrupted_at: Some(t + 1), ..a.clone() }, &st, || true), Worker::Ordinary);
+        assert_eq!(worker_kind(Some(t), &Agent { state_since: t + 1, ..a.clone() }, &st, || true), Worker::Done(t));
+        let woken = Store { woken: [(a.identity.clone(), t + 1)].into(), ..Default::default() };
+        assert_eq!(worker_kind(Some(t), &a, &woken, || true), Worker::Ordinary);
+        // a btw question asked after the completion
+        let dir = crate::btw::dir(&file);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            dir.join("entry-1.json"),
+            json!({"id": "1", "question": "q", "answer": "", "status": "complete", "createdAt": t + 5, "updatedAt": t + 5}).to_string(),
+        )
+        .unwrap();
+        assert_eq!(worker_kind(Some(t), &a, &st, || true), Worker::Ordinary);
+        let _ = std::fs::remove_dir_all(file.with_extension(""));
         let _ = std::fs::remove_file(&file);
     }
 

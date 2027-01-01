@@ -402,6 +402,11 @@ fn start(db: &Store, run: &Value, i: usize, snap: &Snapshot, leases: &mut Leases
                 } else {
                     t["handle"] = json!(handle);
                     t["identity"] = json!(identity);
+                    // Only this runtime's successful fresh launch can grant ownership.
+                    // An existing session, even one named by a workflow, is borrowed.
+                    if t["profile"].is_object() && t["reuseHandle"].is_null() {
+                        t["dedicated"] = json!(true);
+                    }
                     transition(t, "running", "waiting for explicit submission");
                 }
             }
@@ -731,12 +736,14 @@ pub(super) fn control(run: &mut Value, action: &str, j: &Value) -> Res<()> {
                     return Err("a dependent already ran; start a new run".into());
                 }
                 for d in run["steps"].as_array_mut().unwrap().iter_mut().filter(|d| affected.contains(text(d, "id"))) {
+                    let mut old = json!({});
                     if d["type"] == "agent" && !d["profile"].is_null() {
-                        for k in ["handle", "identity", "reuseHandle", "reuseIdentity"] {
-                            d.as_object_mut().unwrap().remove(k);
+                        for k in ["handle", "identity", "reuseHandle", "reuseIdentity", "dedicated", "confirmed"] {
+                            if let Some(v) = d.as_object_mut().unwrap().remove(k) {
+                                old[k] = v;
+                            }
                         }
                     }
-                    let mut old = json!({});
                     for k in ["attempt", "result", "confirmed", "message", "startedAt", "deadline", "observation", "due"] {
                         if let Some(v) = d.as_object_mut().unwrap().remove(k) {
                             old[k] = v

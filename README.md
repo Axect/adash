@@ -152,6 +152,10 @@ For direct terminal chat, `adash flow protocol --harness omp|claude|codex|antigr
 
 Choose **Open session** on a workflow step to visit its verified agent. Return using the workflow bar or Esc. Resolving a pending question or finishing the step brings you back automatically unless you have an unfinished draft or are using another view.
 
+**Worker groups.** Expand a workflow row on the project board to see individual workers and timelines. A new session started by a workflow belongs to that workflow. Existing sessions stay separate. Pin a worker or promote it to keep it as a regular agent. Sleeping sessions are folded, not deleted. Use the organizer to preview older assignments by session identity and group only the ones you select. Grouping a borrowed session never gives the workflow permission to put it to sleep early.
+
+With automatic sleep enabled, dedicated workers become eligible on a sleep pass after both the successful run and the worker have been idle for 30 minutes. Drafts, unread answers, questions and unresolved work take priority. Successful groups fold into the archive after 24 hours. Archive and restore change visibility, not execution or results. You can link a failed workflow to a later recovery in the same folder without retrying it or changing its recorded outcome.
+
 Select **Plan tasks** on the board, or write a message in a local agent's chat and select **Plan** instead of **Send**. Ask for a plan in your own words, or assign tasks directly. For example, ask two agents to check a draft independently, then ask a third to summarize disagreements. Tasks in the same stage can run together. The next stage gets the previous stage's results. Add a question or approval wherever you want the work to stop for you.
 
 Requesting a plan sends the request and a roster to the selected agent. It does not schedule any of the suggested tasks. Open the dashboard's pending item to edit the plan. Both paths show you the actual recipients, prompts and folder before you start. Existing sessions must be in that folder. A profile starts a new session. For YAML or more complex dependencies, use the advanced editor.

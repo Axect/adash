@@ -3377,8 +3377,10 @@ fn handle(sh: &Shared, mut req: Request) {
         let ts_origin = sh.ts_host.as_ref().map(|h| format!("https://{h}"));
         let origin_ok = hdr("Origin")
             .is_none_or(|o| o == format!("http://127.0.0.1:{port}") || o == format!("http://localhost:{port}") || ts_origin.as_deref() == Some(o.as_str()));
-        if matches!(segs.as_slice(), ["api", "flows", _, "approve" | "reject" | "respond" | "direct"] | ["api", "flows", "start" | "suggest" | "discuss"])
-            && hdr("Origin").is_none()
+        if matches!(
+            segs.as_slice(),
+            ["api", "flows", _, "approve" | "reject" | "respond" | "direct" | "organize"] | ["api", "flows", "start" | "suggest" | "discuss"]
+        ) && hdr("Origin").is_none()
         {
             reply_json(req, 403, &json!({"error": "open the dashboard to approve or reject a workflow step"}));
             return;
@@ -3947,16 +3949,17 @@ fn api(sh: &Shared, method: &Method, segs: &[&str], body: &str, query: &str) -> 
                     attach_drafts(sh, &mut fresh);
                     fresh
                 }
-                (Method::Get, ["api", "flows", _, "chat"]) => snap(),
+                (Method::Get, ["api", "flows", _, "chat" | "organization"] | ["api", "flows", "organization"]) => snap(),
                 (
                     Method::Post,
                     ["api", "jobs", ..]
                     | ["api", "flows"]
-                    | ["api", "flows", _, "respond"]
+                    | ["api", "flows", _, "respond" | "organize"]
                     | ["api", "flows", "suggest" | "discuss" | "preview" | "context" | "optimize" | "alternatives" | "propose"],
                 ) => snap(),
                 _ => Snapshot::default(),
             };
+            let j = if matches!((method, segs), (Method::Get, ["api", "flows", "organization"])) { json!({"project":q("project")}) } else { j };
             crate::workflow::api(method, &segs[1..], &j, &state).map(|v| (200, v)).map_err(|e| {
                 let code = if e.starts_with("revision conflict") || e.starts_with("stale workflow") { 409 } else { 400 };
                 (code, e)
@@ -4076,6 +4079,9 @@ fn api(sh: &Shared, method: &Method, segs: &[&str], body: &str, query: &str) -> 
                 .or_else(|| find(&s.agents, name).map(|a| a.identity.clone()))
                 .or_else(|| crate::sleep::Store::load().find(name).map(|(id, _)| id))
                 .ok_or((404, format!("unknown agent {name}")))?;
+            if *op == "pin" {
+                crate::workflow::promote_pinned(&id).map_err(|e| (409, e))?;
+            }
             crate::sleep::pin(&id, *op == "pin");
             Ok((200, json!({"ok": true, "identity": id, "pinned": *op == "pin"})))
         }
@@ -4281,10 +4287,10 @@ fn api(sh: &Shared, method: &Method, segs: &[&str], body: &str, query: &str) -> 
             let ts = threads::load_all();
             let snap = snap();
             let mut v = state::build(&snap, &meta, &ts, &crate::tasks::view(&meta, crate::tasks::List::Behind));
-            v["workflows"] = crate::workflow::board();
             v["restoreHeld"] = json!(crate::restore::held());
             v["restartPending"] = json!(crate::outdated::WHEN_IDLE.plock().iter().cloned().collect::<Vec<_>>());
             v["sleep"] = crate::sleep::view();
+            v["workflows"] = crate::workflow::board(&snap, &v["sleep"]);
             v["notices"] = json!(NOTICES.plock().iter().map(|(at, t, en)| json!({"at": at, "text": t, "textEn": en})).collect::<Vec<_>>());
             let cutoff = now_ms() - 7 * 86_400_000;
             {

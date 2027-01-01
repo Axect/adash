@@ -45,8 +45,36 @@ static OWNER: Mutex<()> = Mutex::new(());
 static BUSY: LazyLock<Mutex<HashSet<String>>> = LazyLock::new(Default::default);
 static BOARD: Mutex<Value> = Mutex::new(Value::Null);
 
-pub(crate) fn board() -> Value {
-    BOARD.plock().clone()
+fn current_store() -> Option<&'static Store> {
+    if !ENABLED.load(std::sync::atomic::Ordering::Acquire) {
+        return None;
+    }
+    DB.as_ref().ok().map(|(store, _)| store)
+}
+
+pub(crate) fn board(snap: &Snapshot, sleep: &Value) -> Value {
+    let mut board = BOARD.plock().clone();
+    if let Some(store) = current_store().filter(|_| board.is_object()) {
+        store.add_groups(&mut board, snap, sleep);
+    }
+    board
+}
+
+pub(crate) fn worker_sleep(identity: &str) -> Option<i64> {
+    current_store()?.worker_sleep(identity)
+}
+
+pub(crate) fn worker_prompt(identity: &str, prompt: &str) -> bool {
+    current_store().is_some_and(|store| store.worker_prompt(identity, prompt))
+}
+
+pub(crate) fn promote_pinned(identity: &str) -> Res<()> {
+    let Some(store) = current_store() else { return Ok(()) };
+    let _owner = OWNER.plock();
+    if store.promote_pinned(identity)? {
+        publish(store);
+    }
+    Ok(())
 }
 
 fn publish(store: &Store) {
@@ -251,7 +279,23 @@ pub fn api(method: &Method, route: &[&str], j: &Value, snap: &Snapshot) -> Res<V
             let (group, profiles) = settings.resolve(j)?;
             Ok(json!({"group":group,"profiles":profiles}))
         }
-        (Method::Get, ["flows"]) => Ok(Value::Array(db()?.list()?)),
+        (Method::Get, ["flows"]) => {
+            let store = db()?;
+            let mut list = store.list()?;
+            store.decorate(&mut list);
+            Ok(Value::Array(list))
+        }
+        (Method::Get, ["flows", "organization"]) => db()?.organizations(None, j["project"].as_str(), snap, &crate::sleep::Store::load()),
+        (Method::Get, ["flows", id, "organization"]) => db()?.organizations(Some(id), None, snap, &crate::sleep::Store::load()),
+        (Method::Post, ["flows", id, "organize"]) => {
+            let store = db()?;
+            let _owner = OWNER.plock();
+            store.organize(id, j, snap, &crate::sleep::Store::load())?;
+            publish(store);
+            let mut run = store.get(id)?;
+            store.decorate(std::slice::from_mut(&mut run));
+            Ok(run)
+        }
         (Method::Get, ["flows", "settings"]) => Ok(json!(crate::config::suggestion()?)),
         (Method::Put, ["flows", "settings"]) => {
             let parse = |k: &str| {
@@ -277,7 +321,12 @@ pub fn api(method: &Method, route: &[&str], j: &Value, snap: &Snapshot) -> Res<V
         (Method::Post, ["flows", "start"]) => planning::prepare(j, snap, true),
         (Method::Post, ["flows"]) => create(plan(j)?, snap),
         (Method::Post, ["flows", "review"]) => create(review::prepare(j)?, snap),
-        (Method::Get, ["flows", id]) => db()?.get(id),
+        (Method::Get, ["flows", id]) => {
+            let store = db()?;
+            let mut run = store.get(id)?;
+            store.decorate(std::slice::from_mut(&mut run));
+            Ok(run)
+        }
         (Method::Get, ["flows", id, "events"]) => Ok(Value::Array(db()?.events(id)?)),
         (Method::Post, ["flows", id, act @ ("respond" | "retry")]) => apply(id, act, |r| engine::recover_step(r, act, j, snap)),
         (Method::Post, ["flows", id, act]) => apply(id, act, |r| engine::control(r, act, j)),

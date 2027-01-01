@@ -1,0 +1,40 @@
+/* Workflow worker groups on the board (worker-groups.js). Row heights match the timeline rows: run row 28 px,
+   drawer rows 24 px (like the offline row), so the left, right and timeline columns stay aligned. */
+.wgrow { height: 28px; display: flex; align-items: center; gap: 6px; padding: 0 12px 0 8px; white-space: nowrap; overflow: hidden; font-size: var(--fs-s); }
+.col-info .wgrow { padding: 0 10px; }
+.wgrow.wg-attn { box-shadow: inset 3.5px 0 0 var(--ask); }
+.wgrow.wg-arch { color: var(--muted); }
+.wg-tg, .wg-dtg, .wg-name { background: none; border: none; padding: 0; margin: 0; color: inherit; font: inherit; cursor: pointer; }
+.wg-tg { flex: none; width: 20px; height: 20px; border-radius: 4px; display: inline-flex; align-items: center; justify-content: center; color: var(--muted); }
+.wg-tg:hover, .wg-dtg:hover, .wg-name:hover { color: var(--fg); }
+.wg-tg:focus-visible, .wg-dtg:focus-visible, .wg-name:focus-visible, .wg-org:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.wg-caret { font-size: 10px; line-height: 1; }
+.wg-name { min-width: 0; flex: 0 1 auto; overflow: hidden; text-overflow: ellipsis; text-align: left; font-weight: 600; }
+.wg-nt { overflow: hidden; text-overflow: ellipsis; }
+.wg-st { height: 16px; padding: 0 6px; }
+.wg-rec { flex: none; color: var(--muted); font-size: var(--fs-xs); }
+.wg-cnt { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; color: var(--muted); font-size: var(--fs-xs); }
+.wg-need { flex: none; font-size: var(--fs-xs); font-weight: 700; color: var(--signal-ask-text); }
+.wg-bar { flex: none; width: 48px; height: 5px; border-radius: 3px; background: var(--idle); overflow: hidden; }
+.wg-bar > i { display: block; height: 100%; background: var(--accent); }
+.wg-prog { flex: none; min-width: 30px; text-align: right; font-size: var(--fs-xs); color: var(--muted); font-variant-numeric: tabular-nums; }
+/* drawers: same 24 px row as "오프라인 N개 숨김" */
+.hrow.wg-drawer { gap: 10px; padding-left: 14px; }
+.wg-dtg { color: var(--muted); font-size: var(--fs-xs); white-space: nowrap; }
+.wg-org { font-size: var(--fs-xs); }
+/* members shown under a run or inside a drawer */
+#lane-labels .lrow.wg-mem { padding-left: 30px; }
+#lane-labels .lrow.wg-mem::before { content: ""; flex: none; width: 1px; height: 100%; margin-left: -12px; margin-right: 5px; background: var(--border); }
+/* timeline: one thin combined activity line per run */
+#timeline .wg-seg { opacity: .7; }
+#timeline .wg-seg.s-error { fill: var(--cold); }
+/* phone projects tab */
+.mp-row.mp-wg { grid-template-columns: 32px minmax(0, 1fr); grid-template-rows: auto auto 8px; }
+.mp-row.mp-wg .mp-st { grid-column: 2; white-space: normal; }
+.mp-row.mp-wg.wg-attn { box-shadow: inset 3px 0 0 var(--ask); }
+.mp-row.mp-wg .wg-tg.m { grid-row: 1 / 3; width: 32px; height: 44px; }
+.mp-row.mp-wg .wg-name.m { font-weight: 600; color: var(--fg); min-height: 28px; white-space: normal; overflow-wrap: anywhere; height: auto; }
+.mp-row.mp-wg .mp-st .fl-st { height: 16px; padding: 0 6px; }
+.mp-row.mp-wgd { display: flex; align-items: center; gap: 12px; min-height: 36px; }
+.mp-row.mp-wgd .wg-dtg { min-height: 32px; }
+.mp-row.wg-mem { padding-left: 14px; border-left: 1px solid var(--border); }
