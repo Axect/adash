@@ -117,26 +117,42 @@ pub fn http(method: &str, path: &str, body: Option<&serde_json::Value>) -> Res<(
     s.write_all(req.as_bytes()).map_err(|e| e.to_string())?;
     let mut buf = Vec::new();
     s.read_to_end(&mut buf).map_err(|e| e.to_string())?;
-    let text = String::from_utf8_lossy(&buf);
-    let (head, body) = text.split_once("\r\n\r\n").ok_or("bad http response")?;
-    let code: u16 = head.split_whitespace().nth(1).and_then(|c| c.parse().ok()).ok_or("bad status")?;
-    let body = if head.to_ascii_lowercase().contains("transfer-encoding: chunked") { dechunk(body) } else { body.to_string() };
-    let json = serde_json::from_str(&body).unwrap_or(serde_json::Value::String(body));
+    parse_response(&mut buf)
+}
+
+fn parse_response(buf: &mut [u8]) -> Res<(u16, serde_json::Value)> {
+    let end = buf.windows(4).position(|w| w == b"\r\n\r\n").ok_or("bad http response")?;
+    let (head, rest) = buf.split_at_mut(end);
+    let head = std::str::from_utf8(head).map_err(|_| "bad http headers")?;
+    let code = head.split_whitespace().nth(1).and_then(|c| c.parse().ok()).ok_or("bad status")?;
+    let chunked = head
+        .lines()
+        .any(|line| line.split_once(':').is_some_and(|(k, v)| k.eq_ignore_ascii_case("transfer-encoding") && v.trim().eq_ignore_ascii_case("chunked")));
+    let body = &mut rest[4..];
+    let body = if chunked { dechunk(body)? } else { body };
+    let json = serde_json::from_slice(body).unwrap_or_else(|_| serde_json::Value::String(String::from_utf8_lossy(body).into_owned()));
     Ok((code, json))
 }
 
-fn dechunk(s: &str) -> String {
-    let mut out = String::new();
-    let mut rest = s;
-    while let Some((size, tail)) = rest.split_once("\r\n") {
-        let n = usize::from_str_radix(size.trim(), 16).unwrap_or(0);
-        if n == 0 || tail.len() < n {
-            break;
+// HTTP lengths count bytes. Strip framing in place before decoding any UTF-8:
+// a single character can straddle two chunks.
+fn dechunk(buf: &mut [u8]) -> Res<&[u8]> {
+    let (mut read, mut written) = (0, 0);
+    loop {
+        let len = buf[read..].windows(2).position(|w| w == b"\r\n").ok_or("missing chunk size")?;
+        let line = std::str::from_utf8(&buf[read..read + len]).map_err(|_| "invalid chunk header")?;
+        let n = usize::from_str_radix(line.split(';').next().unwrap_or_default().trim(), 16).map_err(|_| "invalid chunk size")?;
+        read += len + 2;
+        if n == 0 {
+            return Ok(&buf[..written]);
         }
-        out.push_str(&tail[..n]);
-        rest = tail[n..].trim_start_matches("\r\n");
+        if n > buf.len() - read || !buf[read + n..].starts_with(b"\r\n") {
+            return Err("truncated HTTP chunk".into());
+        }
+        buf.copy_within(read..read + n, written);
+        read += n + 2;
+        written += n;
     }
-    out
 }
 
 pub fn server_up() -> bool {
@@ -166,6 +182,30 @@ pub fn mtime_ms(p: &Path) -> i64 {
 #[cfg(test)]
 mod tests {
     use super::fix_surrogates;
+
+    #[test]
+    fn workflow_response_splits_a_korean_character_at_the_server_chunk_boundary() {
+        let answer = format!("{}한글", "a".repeat(8191 - r#"{"answer":""#.len()));
+        let body = format!(r#"{{"answer":"{answer}"}}"#);
+        let (first, last) = body.as_bytes().split_at(8192);
+        let mut wire = b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n2000\r\n".to_vec();
+        wire.extend_from_slice(first);
+        wire.extend_from_slice(format!("\r\n{:x}\r\n", last.len()).as_bytes());
+        wire.extend_from_slice(last);
+        wire.extend_from_slice(b"\r\n0\r\n\r\n");
+        let (code, result) = super::parse_response(&mut wire).unwrap();
+        assert_eq!(code, 200);
+        assert_eq!(result["answer"], answer);
+    }
+
+    #[test]
+    fn broken_chunks_do_not_return_a_partial_answer() {
+        for s in ["2\r\nok\r\n5\r\nno", "2\r\nok\r\n", "invalid\r\n", "ffffffffffffffff\r\n"] {
+            assert!(super::dechunk(&mut s.as_bytes().to_vec()).is_err());
+        }
+        let mut plain = b"HTTP/1.1 409 Conflict\r\nContent-Length: 5\r\n\r\nstale".to_vec();
+        assert_eq!(super::parse_response(&mut plain).unwrap(), (409, serde_json::json!("stale")));
+    }
 
     #[test]
     fn lone_surrogates_become_replacement_and_pairs_survive() {

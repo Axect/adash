@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Fix a CLI crash when a long workflow result or other dashboard response splits a multibyte character across HTTP chunks.
+
 - Start new Codex sessions without a shared background server where supported, honor the selected effort, and submit short chat messages without leaving them in the input box. Existing terminals are not restarted.
 - Recognize completed replies from Antigravity and the newer Codex conversation format when matching suggestions to the original request.
 - Show a proposal title or Codex result preview on the board and in notifications instead of raw JSON. The full response is still available in the chat.
