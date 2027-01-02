@@ -42,6 +42,70 @@ struct Member {
     attempt: String,
 }
 
+// Temporary board membership is not ownership. It includes borrowed workers
+// before dispatch and planned profile slots before they have a session.
+struct Slot {
+    identity: String,
+    handle: String,
+    name: String,
+    step: String,
+    status: String,
+    harness: String,
+    model: String,
+    effort: String,
+}
+
+impl Slot {
+    fn roster(doc: &Value) -> Vec<Self> {
+        if !is_unfinished(text(doc, "status")) || (doc["proposal"].is_object() && doc["proposal"]["approved"] != true) {
+            return vec![];
+        }
+        let mut slots: Vec<Self> = vec![];
+        let mut positions = HashMap::new();
+        let rank = |status: &str| match status {
+            "running" | "dispatching" | "blocked" | "uncertain" => 0,
+            "ready" => 1,
+            "waiting" => 2,
+            _ => 3,
+        };
+        for s in steps(doc).iter().filter(|s| matches!(text(s, "type"), "agent" | "observe")) {
+            let identity = text(s, "identity");
+            let handle = text(s, "handle");
+            let profile = &s["profile"];
+            let bound = !identity.is_empty() && !handle.is_empty() && identity != handle;
+            if !bound && (!profile.is_object() || rank(text(s, "status")) == 3) {
+                continue;
+            }
+            let field = |key| s.get(key).and_then(Value::as_str).filter(|v| !v.is_empty()).unwrap_or_else(|| text(profile, key));
+            let slot = Self {
+                identity: if bound { identity.into() } else { String::new() },
+                handle: handle.into(),
+                name: [text(s, "agentName"), text(profile, "name"), text(s, "agent"), text(s, "id")]
+                    .into_iter()
+                    .find(|x| !x.is_empty())
+                    .unwrap_or_default()
+                    .into(),
+                step: text(s, "id").into(),
+                status: text(s, "status").into(),
+                harness: field("harness").into(),
+                model: field("model").into(),
+                effort: field("effort").into(),
+            };
+            if bound {
+                let idx = *positions.entry(identity).or_insert(slots.len());
+                if idx < slots.len() {
+                    if rank(&slot.status) < rank(&slots[idx].status) {
+                        slots[idx] = slot;
+                    }
+                    continue;
+                }
+            }
+            slots.push(slot);
+        }
+        slots
+    }
+}
+
 struct Run {
     name: String,
     cwd: String,
@@ -52,6 +116,7 @@ struct Run {
     done: usize,
     total: usize,
     members: BTreeMap<String, Member>,
+    roster: Vec<Slot>,
     prefs: Prefs,
     version: i64,
 }
@@ -68,6 +133,7 @@ impl Run {
             done: steps(doc).iter().filter(|s| s["status"] == "succeeded").count(),
             total: steps(doc).len(),
             members: BTreeMap::new(),
+            roster: Slot::roster(doc),
             prefs,
             version,
         };
@@ -121,6 +187,7 @@ pub(super) struct Index {
     layout: i64,
     runs: BTreeMap<String, Run>,
     assignment: HashMap<String, String>,
+    active: Vec<String>,
     promoted: HashSet<String>,
     sleep: HashMap<String, i64>,
 }
@@ -151,10 +218,14 @@ impl Index {
 
     fn reindex(&mut self) {
         self.assignment.clear();
+        self.active.clear();
         self.promoted.clear();
         self.sleep.clear();
         let mut seen = HashSet::new();
         for (id, r) in &self.runs {
+            if !r.roster.is_empty() {
+                self.active.push(id.clone());
+            }
             self.promoted.extend(r.prefs.promoted.iter().cloned());
             for (identity, m) in &r.members {
                 // A second workflow borrowing this session invalidates early sleep.
@@ -221,9 +292,9 @@ impl Store {
         m.owned && !m.attempt.is_empty() && crate::runtime::job_marker(prompt) == format!("[adash job {}]", m.attempt)
     }
 
-    pub(in crate::workflow) fn add_groups(&self, board: &mut Value, snap: &Snapshot, sleep: &Value) {
+    pub(in crate::workflow) fn add_groups(&self, board: &mut Value, snap: &Snapshot, sleep: &Value, meta: &crate::meta::Meta) {
         let index = self.layout.plock();
-        if index.assignment.is_empty() && index.promoted.is_empty() {
+        if index.active.is_empty() && index.assignment.is_empty() && index.promoted.is_empty() {
             board["groups"] = json!([]);
             board["promoted"] = json!([]);
             return;
@@ -243,6 +314,9 @@ impl Store {
                 }
                 return;
             };
+            if !index.runs[id].roster.is_empty() {
+                return;
+            }
             let m = &index.runs[id].members[identity];
             by_run.entry(id).or_default().push(json!({"identity":identity,"name":name,"project":project,"step":m.step,"owned":m.owned}));
         };
@@ -255,7 +329,47 @@ impl Store {
                 include(identity, text(a, "name"), text(a, "project"));
             }
         }
-        let mut groups = Vec::with_capacity(by_run.len());
+        let mut groups = Vec::with_capacity(by_run.len() + index.active.len());
+        for id in &index.active {
+            let r = &index.runs[id];
+            let default_project = meta.project_for_path(&r.cwd).unwrap_or_else(|| crate::collect::project_name("", &r.cwd));
+            let mut members = Vec::with_capacity(r.roster.len());
+            for slot in &r.roster {
+                let identity = slot.identity.as_str();
+                if r.prefs.promoted.contains(identity) || sessions.ambiguous.contains(identity) {
+                    continue;
+                }
+                let live = sessions.live.get(identity).filter(|a| !identity.is_empty() && a.handle.as_deref() == Some(slot.handle.as_str()));
+                let project = live.map_or(default_project.as_str(), |a| a.project.as_str());
+                if project.is_empty() || meta.projects.get(project).is_some_and(|p| p.is_hidden(now) || p.archived) {
+                    continue;
+                }
+                let mut member = json!({"project":project,"step":slot.step,"status":slot.status,"name":live.map_or(slot.name.as_str(),|a|a.name.as_str()),
+                    "owned":r.members.get(identity).is_some_and(|m|m.owned)});
+                if live.is_some() && !pinned.contains(identity) {
+                    member["identity"] = json!(identity);
+                } else {
+                    member["reference"] = json!(if live.is_some() {
+                        "pinned"
+                    } else if identity.is_empty() {
+                        "planned"
+                    } else {
+                        "offline"
+                    });
+                    member["harness"] = json!(slot.harness);
+                    member["model"] = json!(slot.model);
+                    member["effort"] = json!(slot.effort);
+                }
+                members.push(member);
+            }
+            if !members.is_empty() {
+                let mut g = index.info(id, r, now);
+                g["active"] = json!(true);
+                g["createdAt"] = json!(r.created);
+                g["members"] = Value::Array(members);
+                groups.push(g);
+            }
+        }
         for (id, members) in by_run {
             let mut g = index.info(id, &index.runs[id], now);
             g["members"] = Value::Array(members);

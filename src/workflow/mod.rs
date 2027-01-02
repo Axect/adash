@@ -52,10 +52,10 @@ fn current_store() -> Option<&'static Store> {
     DB.as_ref().ok().map(|(store, _)| store)
 }
 
-pub(crate) fn board(snap: &Snapshot, sleep: &Value) -> Value {
+pub(crate) fn board(snap: &Snapshot, sleep: &Value, meta: &crate::meta::Meta) -> Value {
     let mut board = BOARD.plock().clone();
     if let Some(store) = current_store().filter(|_| board.is_object()) {
-        store.add_groups(&mut board, snap, sleep);
+        store.add_groups(&mut board, snap, sleep, meta);
     }
     board
 }

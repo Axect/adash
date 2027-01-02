@@ -25,6 +25,10 @@
 /* members shown under a run or inside a drawer */
 #lane-labels .lrow.wg-mem { padding-left: 30px; }
 #lane-labels .lrow.wg-mem::before { content: ""; flex: none; width: 1px; height: 100%; margin-left: -12px; margin-right: 5px; background: var(--border); }
+.wg-ref { display: flex; align-items: center; gap: 6px; width: 100%; height: 28px; padding: 0 12px 0 32px; border: 0; background: none; color: var(--muted); }
+.wg-ref span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.wg-ref small { flex: none; color: var(--accent); }
+.mp-row + .wg-ref, .mproj .wg-ref { min-height: 36px; }
 /* timeline: one thin combined activity line per run */
 #timeline .wg-seg { opacity: .7; }
 #timeline .wg-seg.s-error { fill: var(--cold); }

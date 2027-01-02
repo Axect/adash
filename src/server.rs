@@ -4290,7 +4290,7 @@ fn api(sh: &Shared, method: &Method, segs: &[&str], body: &str, query: &str) -> 
             v["restoreHeld"] = json!(crate::restore::held());
             v["restartPending"] = json!(crate::outdated::WHEN_IDLE.plock().iter().cloned().collect::<Vec<_>>());
             v["sleep"] = crate::sleep::view();
-            v["workflows"] = crate::workflow::board(&snap, &v["sleep"]);
+            v["workflows"] = crate::workflow::board(&snap, &v["sleep"], &meta);
             v["notices"] = json!(NOTICES.plock().iter().map(|(at, t, en)| json!({"at": at, "text": t, "textEn": en})).collect::<Vec<_>>());
             let cutoff = now_ms() - 7 * 86_400_000;
             {

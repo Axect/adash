@@ -3,7 +3,20 @@
 // the failed-original ↔ recovery link, and the opt-in cleanup of older runs in one project.
 // Nothing is chosen for the user: every candidate starts unchecked and only exact identities the server lists are sent.
 // Grouping only changes how the board shows sessions; it never wakes, closes or shortens the sleep of a session.
-window.adashOrganize = ({ api, esc, L2, toast, FIXTURE, badge, stLabel, tone, done, runs, isOpen, repaint, onRun, asleep }) => {
+// Board rows and dialog entries use the same action and the revision the user saw.
+window.adashFinishedRuns = new Set(["succeeded", "completed", "failed", "cancelled", "rejected", "changes_requested"]);
+window.adashArchiveButton = (run, esc, L2) => {
+  if (!window.adashFinishedRuns.has(run.status)) return "";
+  const d = run.organization || run;
+  const label = d.archived ? L2("보관 해제", "Restore") : L2("보관", "Archive");
+  const hint = d.archived ? L2("워크플로를 다시 표시합니다", "Show this workflow again")
+    : L2("워크플로만 숨깁니다. 세션과 결과는 유지됩니다", "Hide this workflow without closing sessions or deleting results");
+  return `<button type="button" class="fl-archive" data-run="${esc(run.id)}" data-op="${d.archived ? "restore" : "archive"}"
+    data-revision="${esc(run.revision)}" data-layout="${esc(d.layoutRevision ?? 0)}" title="${esc(hint)}"
+    aria-label="${esc(`${label} · ${run.name || run.id}`)}">${esc(label)}</button>`;
+};
+
+window.adashOrganize = ({ api, esc, L2, toast, FIXTURE, badge, stLabel, tone, runs, isOpen, repaint, onRun, asleep }) => {
   const enc = encodeURIComponent;
   const byRun = new Map();            // run id → { data, err }
   const sel = new Map();              // run id → Set(identity) the user ticked
@@ -141,11 +154,6 @@ window.adashOrganize = ({ api, esc, L2, toast, FIXTURE, badge, stLabel, tone, do
     const ticked = cands.filter(c => mine.has(c.identity));
     const nGroup = ticked.filter(canGroup).length, nPromote = ticked.filter(c => c.grouped).length;
     const rows = cands.map(c => candRow(run.id, c)).join("");
-    const terminal = done.has(run.status);
-    const acts = FIXTURE ? "" : [
-      terminal ? (d.archived ? btn("restore", L2("보관 해제", "Restore"), `data-run="${esc(run.id)}"`) : btn("archive", L2("보관", "Archive"), `data-run="${esc(run.id)}" title="${esc(L2("목록에서만 숨깁니다. 결과와 기록은 그대로입니다", "Hides it from the list only; results and history stay"))}"`))
-        : `<span class="small muted">${esc(L2("끝난 실행만 보관할 수 있습니다", "Only finished runs can be archived"))}</span>`,
-    ].join("");
     const ch = run.status === "failed" && !d.recoveryId && !FIXTURE ? choices(run) : [];
     const link = run.status === "failed" && !d.recoveryId && !FIXTURE ? `<div class="fl-row org-linkform">
         <span class="small">${esc(L2("복구 실행 연결", "Link a recovery run"))}</span>
@@ -153,7 +161,7 @@ window.adashOrganize = ({ api, esc, L2, toast, FIXTURE, badge, stLabel, tone, do
           ${btn("link", L2("연결", "Link"), `data-run="${esc(run.id)}"`)}`
         : `<span class="small muted">${esc(L2("같은 폴더에서 나중에 시작한 실행이 없습니다", "No newer run in the same folder"))}</span>`}</div>` : "";
     return `<section class="fl-org">${head}${summary(run, d)}
-      <div class="fl-row">${acts}</div>${link}
+      ${link}
       <details data-k="org-c" ${isOpen("org-c") ? "open" : ""}><summary>${esc(L2(`세션 ${cands.length}`, `Sessions ${cands.length}`))}</summary>
         ${rows ? `<ul class="org-cl">${rows}</ul>` : `<p class="muted small">${esc(L2("이 실행과 연결된 세션이 없습니다", "No sessions relate to this run"))}</p>`}
         ${FIXTURE || !rows ? "" : `<div class="fl-row">${btn("group", L2(`고른 ${nGroup}개 묶기`, `Group ${nGroup} selected`), `data-run="${esc(run.id)}" ${nGroup ? "" : "disabled"}`)}
@@ -206,8 +214,7 @@ window.adashOrganize = ({ api, esc, L2, toast, FIXTURE, badge, stLabel, tone, do
   function source(id, scope) {
     return scope === "project" ? P.list?.find(r => r.id === id) : byRun.get(id)?.data;
   }
-  async function post(id, action, scope, extra = {}) {
-    const d = source(id, scope);
+  async function post(id, action, scope, extra = {}, d = source(id, scope)) {
     if (!d || busy) return;
     busy++; repaint();
     try {
@@ -247,7 +254,6 @@ window.adashOrganize = ({ api, esc, L2, toast, FIXTURE, badge, stLabel, tone, do
         : L2(`${list.length}개 세션을 '${run}' 그룹에서 뺄까요?\n${names}\n다시 묶으면 되돌릴 수 있습니다.`, `Promote ${list.length} sessions out of '${run}'?\n${names}\nGrouping them again undoes this.`))) return;
       return post(id, op, scope, { identities: list.map(c => c.identity) });
     }
-    if (op === "archive" || op === "restore") return post(id, op, scope);
     if (op === "unlink") {
       if (!confirm(L2("복구 연결을 해제할까요? 두 실행의 결과는 바뀌지 않습니다.", "Unlink the recovery? Neither run's results change."))) return;
       return post(id, op, scope);
@@ -258,6 +264,20 @@ window.adashOrganize = ({ api, esc, L2, toast, FIXTURE, badge, stLabel, tone, do
       return post(id, op, scope, { recoveryId: v });
     }
   }
+  // The board lives outside the dialog. Do not mount/reload a closed dialog just
+  // to archive a row: the workflow version event refreshes every open board.
+  if (!FIXTURE) document.addEventListener("click", async e => {
+    const b = e.target.closest?.(":is(#lane-labels .wgrow, #mobile .mp-wg, #flows-dlg .fl-entry, #flows-dlg .fl-acts) button.fl-archive");
+    if (!b || b.disabled || busy) return;
+    const { run, op, revision, layout } = b.dataset;
+    b.disabled = true;
+    try {
+      await post(run, op, "archive", {}, { revision: Number(revision), layoutRevision: Number(layout) });
+    } finally {
+      b.disabled = false;
+    }
+  });
+
   // Ticks change only this module's selection; buttons and the other runs' boxes follow on the next repaint.
   function change(t) {
     const id = t.dataset.oc, identity = t.dataset.identity;

@@ -24,11 +24,61 @@ fn snap() -> Snapshot {
 }
 fn grouped(db: &Store, snap: &Snapshot, sleep: &Value) -> Value {
     let mut b = db.board().unwrap();
-    db.add_groups(&mut b, snap, sleep);
+    db.add_groups(&mut b, snap, sleep, &Default::default());
     b
 }
 fn change(action: &str, version: i64) -> Value {
     json!({"action":action,"revision":1,"layoutRevision":version,"identities":["borrowed"]})
+}
+
+#[test]
+fn active_rosters_include_waiting_and_planned_workers_without_changing_ownership() {
+    let db = Store::memory().unwrap();
+    let mut run = json!({"id":"first","cwd":"/work/Demo","status":"approval","steps":[
+        {"id":"gate","type":"question","status":"approval"},
+        {"id":"write","type":"agent","status":"waiting","identity":"borrowed","handle":"t_borrowed","prompt":"private"},
+        {"id":"read","type":"agent","status":"waiting","profile":{"name":"Peer","harness":"omp","model":"m","effort":"high"}},
+        {"id":"edit","type":"agent","status":"waiting","identity":"borrowed","handle":"t_borrowed"}
+    ]});
+    db.create(&run).unwrap();
+    let s = snap();
+    let board = grouped(&db, &s, &Value::Null);
+    let g = &board["groups"][0];
+    assert_eq!(g["active"], true);
+    assert_eq!(g["members"].as_array().unwrap().len(), 2);
+    assert_eq!(g["members"][0]["identity"], "borrowed");
+    assert_eq!(g["members"][0]["owned"], false);
+    assert_eq!(g["members"][1]["reference"], "planned");
+    assert_eq!(g["members"][1]["project"], "Demo");
+    assert!(!board.to_string().contains("private"));
+    assert_eq!(db.worker_sleep("borrowed"), Some(0));
+    let pinned = grouped(&db, &s, &json!({"pinned":["borrowed"]}));
+    assert_eq!(pinned["groups"][0]["members"][0]["reference"], "pinned");
+    let mut moved = s.clone();
+    moved.agents[1].handle = Some("different".into());
+    let missing = grouped(&db, &moved, &Value::Null);
+    assert_eq!(missing["groups"][0]["members"][0]["reference"], "offline");
+    assert!(missing["groups"][0]["members"][0]["identity"].is_null());
+    run["id"] = json!("second");
+    run["status"] = json!("running");
+    run["steps"][3]["status"] = json!("running");
+    db.create(&run).unwrap();
+    let both = grouped(&db, &s, &Value::Null);
+    assert_eq!(both["groups"].as_array().unwrap().len(), 2);
+    assert_eq!(both["groups"][1]["members"][0]["step"], "edit");
+    for id in ["first", "second"] {
+        db.update(id, "finish", |r| {
+            r["status"] = json!("succeeded");
+            Ok(())
+        })
+        .unwrap();
+    }
+    assert_eq!(grouped(&db, &s, &Value::Null)["groups"], json!([]));
+    assert_eq!(db.worker_sleep("borrowed"), None);
+    run["id"] = json!("unapproved");
+    run["proposal"] = json!({"approved":false});
+    db.create(&run).unwrap();
+    assert_eq!(grouped(&db, &s, &Value::Null)["groups"], json!([]));
 }
 
 #[test]

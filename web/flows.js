@@ -60,7 +60,8 @@ window.adashFlows = ({ api, esc, L2, toast, FIXTURE, review, quick, agents: live
   const JOIN_MODES = ["all", "all_settled", "any_success", "first_success"];
   const BUILDER_FIELDS = { agent: ["agent", "profile", "prompt", "timeout"], approval: ["prompt"], question: ["prompt"], wait: ["seconds"], notify: ["message"], join: ["mode"] };
   const BUILDER_TYPES = Object.keys(BUILDER_FIELDS);
-  const RUN_DONE = new Set(["succeeded", "failed", "cancelled", "rejected", "changes_requested"]);
+  const RUN_DONE = window.adashFinishedRuns;
+  const archiveButton = r => FIXTURE ? "" : window.adashArchiveButton(r, esc, L2);
   const NEEDS_ME = new Set(["approval", "uncertain", "blocked", "changes_requested"]);
   const RETRYABLE = new Set(["failed", "blocked", "uncertain"]);
   const ID_RE = /^[A-Za-z0-9_-]{1,80}$/;
@@ -108,9 +109,13 @@ window.adashFlows = ({ api, esc, L2, toast, FIXTURE, review, quick, agents: live
   let dlg = null;
   const asleepOf = id => !!id && (sleepers?.() || []).some(x => x.identity === id);
   const org = window.adashOrganize({
-    api, esc, L2, toast, FIXTURE, badge, stLabel, tone, done: RUN_DONE,
-    runs: () => S.runs, isOpen: k => S.open.has(k), repaint: () => render(), asleep: asleepOf,
-    onRun(res) { if (res?.id && res.id === S.id && Array.isArray(res.steps)) S.run = res; reload(); },
+    api, esc, L2, toast, FIXTURE, badge, stLabel, tone,
+    runs: () => S.runs, isOpen: k => S.open.has(k), repaint: () => { if (dlg?.open) render(); }, asleep: asleepOf,
+    onRun(res) {
+      if (!dlg?.open) return;
+      if (res?.id && res.id === S.id && Array.isArray(res.steps)) S.run = res;
+      reload();
+    },
   });
   const projects = () => [...new Set([...liveAgents(), ...(sleepers?.() || [])].map(a => a.project).filter(Boolean))].sort();
   const answerKey = (run, step) => `${run}/${step}`;
@@ -238,13 +243,13 @@ window.adashFlows = ({ api, esc, L2, toast, FIXTURE, review, quick, agents: live
       && (!q || [r.name, r.id, r.cwd, r.review?.file].some((x) => String(x || "").toLowerCase().includes(q)));
     const rows = S.runs.filter(keep).map((r) => {
       const p = progress(r), n = needy(r);
-      return `<button type="button" role="listitem" class="fl-item ${r.id === S.id && S.view === "detail" ? "on" : ""}" data-a="pick" data-id="${esc(r.id)}">
+      return `<div role="listitem" class="fl-entry"><button type="button" class="fl-item ${r.id === S.id && S.view === "detail" ? "on" : ""}" data-a="pick" data-id="${esc(r.id)}">
         <span class="fl-i-top"><b class="fl-nm" data-no-i18n>${esc(r.name || r.id)}</b>${badge(r.status)}</span>
         ${r.organization ? `<span class="fl-i-org">${org.listTags(r)}</span>` : ""}
         <span class="fl-i-sub small muted">${esc(L2(`${p.done}/${p.all} 단계`, `${p.done}/${p.all} steps`))} · ${esc(ago(r.updatedAt))}${n ? ` · <span class="fl-need">${esc(L2(`확인 ${n}`, `${n} need you`))}</span>` : ""}</span>
         ${r.review ? `<span class="fl-i-rv small"><span>${esc(L2("검토", "Review"))}</span> <span data-no-i18n>${esc(base(r.review.file))}</span> · ${esc(L2(`${r.review.round ?? 1}차`, `round ${r.review.round ?? 1}`))}</span>` : ""}
         <span class="fl-bar" aria-hidden="true"><i style="width:${p.pct}%"></i></span>
-      </button>`;
+      </button>${archiveButton(r)}</div>`;
     }).join("");
     const empty = S.listErr ? `<p class="fl-err small">${esc(L2("불러오기 실패", "Load failed"))}: ${esc(S.listErr)}</p>`
       : `<p class="muted small fl-empty">${esc(S.runs.length ? L2("조건에 맞는 워크플로가 없습니다", "No workflow matches") : L2("아직 워크플로가 없습니다", "No workflows yet"))}</p>`;
@@ -341,6 +346,7 @@ window.adashFlows = ({ api, esc, L2, toast, FIXTURE, review, quick, agents: live
     const b = (a, label, tip, cls = "") => `<button type="button" class="${cls}" data-a="act" data-act="${a}" title="${esc(tip)}" ${S.busy ? "disabled" : ""}>${esc(label)}</button>`;
     const out = [];
     if (FIXTURE) return "";
+    out.push(archiveButton(r));
     if (canNext(r)) out.push(b("next", L2("다음 검토 차례", "Next review round"), L2("수정한 파일로 같은 검토 그룹에 다음 차례 검토를 요청합니다", "Ask the same review group for another round on the edited file"), "primary"));
     if (!RUN_DONE.has(r.status) && !["paused", "changes_requested"].includes(r.status)) out.push(b("pause", L2("일시 정지", "Pause"), L2("새 단계를 보내지 않습니다. 이미 실행 중인 단계는 계속됩니다", "No new steps are sent; running steps continue")));
     if (r.status === "paused") out.push(b("resume", L2("다시 시작", "Resume"), L2("준비된 단계부터 이어 갑니다", "Continue from the ready steps"), "primary"));

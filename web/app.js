@@ -1147,16 +1147,21 @@
     // 숨김" row even if I talked to them in the window; they show only when expanded, after the live members.
     // The 라이브만 / 대기만 filters drop them outright (`show` above).
     const quietOffline = (a) => filter === "all" && !a.live && a.kind !== "asleep" && !a.remote;
-    // Never folded into a run or the sleeping drawer: anything that needs me, is pinned, selected or being woken.
+    // Active runs summarize unread replies, but never hide questions, drafts or errors.
     const wgPinned = new Set(state.sleep?.pinned || []);
     const wgDraftHeld = new Set((state.threads || []).filter((t) => t.status === "held_possible_draft").map((t) => t.to));
     const wgPlan = WG.plan({
       groups: DEMO.mask ? [] : state.workflows?.groups || [],
       promoted: new Set(state.workflows?.promoted || []),
-      protect: (a) => a.name === selName || bulk.has(a.name) || a.kind === "asking" || a.kind === "error" || !!a.unread || !!a.held
+      includePlanned: filter === "all",
+      protect: (a, active) => a.name === selName || bulk.has(a.name) || a.kind === "asking" || a.kind === "error" || ((!active || filter === "waiting") && a.unread) || !!a.held
         || !!a.s?.draft || !!a.s?.queued || a.s?.state === "waiting" || (!a.s?.decisionsAnswered && decisionsOf(a.s).length > 0) || heldRelays(a.name).length > 0 || wgDraftHeld.has(a.name)
         || ["approval", "trust", "auth"].includes(a.s?.state) || (!!a.identity && wgPinned.has(a.identity)) || isPinned(a.s) || !!a.asleep?.waking,
     });
+    // A profile-only run may be at its first gate, before any terminal exists.
+    if (filter === "all") for (const name of wgPlan.projects) {
+      if (inScope(name) && !pinfo.has(name)) pinfo.set(name, {name, score: 3, waitMinWindow: 0});
+    }
     const groups = [];
     for (const [name, p] of pinfo) {
       const inGroup = show.filter((a) => a.project === name);
@@ -1173,7 +1178,7 @@
       const askFirst = (x, y) => (["asking", "error"].includes(y.kind)) - (["asking", "error"].includes(x.kind)) || (x.kind === "asking" ? y.waitedMin - x.waitedMin : 0);
       const order = (x, y) => askFirst(x, y) || (sortMode === "missed" ? byMissed : byRecent)(x, y);
       members.sort(order);
-      for (const f of wf.flows) { f.members.sort(order); if (f.shown !== f.members) f.shown.sort(order); }
+      for (const f of wf.flows) if (!f.g.active) { f.members.sort(order); if (f.shown !== f.members) f.shown.sort(order); }
       if (expandedOffline.has(name)) members.push(...hidden.slice().sort(byRecent));
       const items = wgPlan.items(name, members, wf.flows);
       const sp = state.projects?.find((x) => x.name === name) || {};
@@ -1218,6 +1223,10 @@
   // Triage order over 내 차례: open questions, unread answers about to lose their cache, other unread, then 기타 대기.
   const triageOrder = () => {
     const r = agentRows().map((x) => x.a);
+    // Keep folded replies reachable via My turn and keyboard navigation.
+    for (const row of model.rows) if (row.type === "w" && !row.f.open && row.f.unread) {
+      for (const a of row.f.members) if (a.turn && !row.f.shown.includes(a)) r.push(a);
+    }
     return [...r.filter((a) => a.turn === "asking"), ...r.filter((a) => a.turn === "error"), ...r.filter((a) => a.turn === "unread" && soonCold(a.s)), ...r.filter((a) => a.turn === "unread" && !soonCold(a.s)), ...r.filter((a) => a.turn === "other")].map((a) => a.name);
   };
   const waitingOrder = triageOrder;
@@ -2027,7 +2036,7 @@
     const f = state.priorityFormula || "(impact + 2*leverage) / cost";
     const L = [], R = [];
     for (const r of rows) {
-      if (r.type === "w" || r.type === "z" || r.type === "x") { L.push(WG.labelHtml(r)); R.push(WG.infoHtml(r)); continue; }
+      if (r.type === "w" || r.type === "ref" || r.type === "z" || r.type === "x") { L.push(WG.labelHtml(r)); R.push(WG.infoHtml(r)); continue; }
       if (r.type === "h") {
         const open = expandedOffline.has(r.g.name);
         L.push(`<div class="hrow" data-toggle-offline="${esc(r.g.name)}" title="종료된 에이전트 (같은 이름의 이전 세션 포함) · 펼치면 표시">${open ? "오프라인 접기" : `오프라인 ${r.g.hidden.length}개 숨김`}</div>`);

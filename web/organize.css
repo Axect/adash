@@ -22,6 +22,17 @@
 .org-run { margin: 10px 0; padding: 8px 10px; border: 1px solid var(--border); border-radius: 8px; }
 .org-run .fl-dh button.linkish { color: var(--accent); height: auto; padding: 0; border: 0; background: none; }
 .fl-i-org { display: flex; flex-wrap: wrap; gap: 3px; }
+.fl-entry { display: flex; align-items: center; gap: 4px; }
+.fl-entry .fl-item { flex: 1; min-width: 0; }
+.fl-archive { flex: none; font-size: var(--fs-xs); white-space: nowrap; padding: 0 6px; height: 24px; }
+.fl-entry .fl-archive { height: 32px; }
+.wgrow .fl-archive { margin-left: auto; height: 22px; }
+.mp-row.mp-wg:has(.fl-archive) { grid-template-columns: 32px minmax(0, 1fr) auto; }
+.mp-wg .fl-archive { grid-area: 1 / 3 / 3 / 4; height: 40px; }
+@media (max-width: 767px) {
+  dialog.flows-dlg { max-width: 100%; }
+  .fl-entry .fl-archive, .fl-acts .fl-archive { height: 40px; }
+}
 .fl-org .org-linkform select { min-width: 0; max-width: 100%; }
 .org-c, .org-run, .org-link { overflow-wrap: anywhere; }
 .org-run .fl-dh button.linkish, .org-link button.linkish { min-width: 0; max-width: 100%; white-space: normal; height: auto; text-align: left; }
