@@ -1224,8 +1224,12 @@
   const triageOrder = () => {
     const r = agentRows().map((x) => x.a);
     // Keep folded replies reachable via My turn and keyboard navigation.
-    for (const row of model.rows) if (row.type === "w" && !row.f.open && row.f.unread) {
-      for (const a of row.f.members) if (a.turn && !row.f.shown.includes(a)) r.push(a);
+    for (const row of model.rows) {
+      if (row.type === "w" && !row.f.open && row.f.unread) {
+        for (const a of row.f.members) if (a.turn && !row.f.shown.includes(a)) r.push(a);
+      } else if (row.type === "x" && !row.open) {
+        for (const f of row.flows) if (f.unread) for (const a of f.members) if (a.turn) r.push(a);
+      }
     }
     return [...r.filter((a) => a.turn === "asking"), ...r.filter((a) => a.turn === "error"), ...r.filter((a) => a.turn === "unread" && soonCold(a.s)), ...r.filter((a) => a.turn === "unread" && !soonCold(a.s)), ...r.filter((a) => a.turn === "other")].map((a) => a.name);
   };

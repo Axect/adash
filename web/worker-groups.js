@@ -67,7 +67,8 @@ window.adashWorkerGroups = ({ esc, L2, ago, render, openRun, organize }) => {
         else { entry.members.push(a); taken.add(a); }
       }
       const flows = [...byRun.values()].map(({ g, members, refs }) => {
-        const k = key(g.id, project), isOpen = open.has(k), guard = members.filter(a => protect(a, g.active));
+        const k = key(g.id, project), isOpen = open.has(k);
+        const guard = members.filter(a => protect(a, g.active || owner.get(a.identity).m.retained));
         const unread = members.filter(a => a.unread).length;
         const attention = (!g.archived && !!g.needsAttention) || guard.length > 0;
         const total = members.length + refs.length;
@@ -100,7 +101,7 @@ window.adashWorkerGroups = ({ esc, L2, ago, render, openRun, organize }) => {
       const arch = flows.filter((f) => f.archived);
       if (arch.length) {
         const k = `x|${project}`, on = drawers.has(k);
-        out.push({ type: "x", key: k, project, n: arch.length, open: on });
+        out.push({ type: "x", key: k, project, n: arch.length, open: on, flows: arch });
         if (on) arch.forEach(runRows);
       }
       return out;

@@ -40,6 +40,7 @@ struct Member {
     step: String,
     owned: bool,
     attempt: String,
+    retained_handle: Option<String>,
 }
 
 // Temporary board membership is not ownership. It includes borrowed workers
@@ -137,6 +138,11 @@ impl Run {
             prefs,
             version,
         };
+        // Keep the team together between runs, including reviewers still waiting
+        // at cancellation. A proposal or an abandoned pre-dispatch gate has no team.
+        let retain = !is_unfinished(&r.status)
+            && (!doc["proposal"].is_object() || doc["proposal"]["approved"] == true)
+            && steps(doc).iter().any(|s| s["type"] == "agent" && !text(s, "attempt").is_empty());
         // Previous rounds and retired attempts can own distinct terminals. Never
         // associate one with a replacement by name, model, or a stale pane handle.
         for round in doc["review"]["history"].as_array().into_iter().flatten().chain(std::iter::once(doc)) {
@@ -160,6 +166,7 @@ impl Run {
                         step: text(s, "id").into(),
                         owned,
                         attempt: text(attempt, "attempt").into(),
+                        retained_handle: None,
                     };
                     if let Some(prev) = r.members.get(identity) {
                         member.owned |= prev.owned;
@@ -168,6 +175,16 @@ impl Run {
                         }
                     }
                     r.members.insert(identity.into(), member);
+                }
+            }
+        }
+        if retain {
+            for s in steps(doc).iter().filter(|s| s["type"] == "agent") {
+                if let Some(m) = r.members.get_mut(text(s, "identity")) {
+                    let handle = text(s, "handle");
+                    if !handle.is_empty() && handle != text(s, "identity") {
+                        m.retained_handle = Some(handle.into());
+                    }
                 }
             }
         }
@@ -187,6 +204,9 @@ pub(super) struct Index {
     layout: i64,
     runs: BTreeMap<String, Run>,
     assignment: HashMap<String, String>,
+    // Display fallback only. Never used by worker_sleep or worker_prompt.
+    retained: HashMap<String, String>,
+    in_use: HashSet<String>,
     active: Vec<String>,
     promoted: HashSet<String>,
     sleep: HashMap<String, i64>,
@@ -218,6 +238,8 @@ impl Index {
 
     fn reindex(&mut self) {
         self.assignment.clear();
+        self.retained.clear();
+        self.in_use.clear();
         self.active.clear();
         self.promoted.clear();
         self.sleep.clear();
@@ -225,6 +247,7 @@ impl Index {
         for (id, r) in &self.runs {
             if !r.roster.is_empty() {
                 self.active.push(id.clone());
+                self.in_use.extend(r.roster.iter().filter(|s| !s.identity.is_empty()).map(|s| s.identity.clone()));
             }
             self.promoted.extend(r.prefs.promoted.iter().cloned());
             for (identity, m) in &r.members {
@@ -237,6 +260,9 @@ impl Index {
                 if grouped {
                     self.assignment.insert(identity.clone(), id.clone());
                 }
+                if m.retained_handle.is_some() && self.retained.get(identity).is_none_or(|old| self.runs[old].created <= r.created) {
+                    self.retained.insert(identity.clone(), id.clone());
+                }
                 if is_unfinished(&r.status) || (grouped && m.owned && r.status != "succeeded") {
                     self.sleep.insert(identity.clone(), 0);
                 } else if grouped && m.owned && !shared {
@@ -244,6 +270,25 @@ impl Index {
                 }
             }
         }
+    }
+
+    fn retained_run(&self, a: &crate::collect::Agent) -> Option<&String> {
+        let id = self.retained.get(&a.identity)?;
+        let r = &self.runs[id];
+        if !a.mapping_exact
+            || a.hidden
+            || self.in_use.contains(&a.identity)
+            || self.promoted.contains(&a.identity)
+            || a.handle != r.members[&a.identity].retained_handle
+        {
+            return None;
+        }
+        // A normal conversation after completion takes the row back. Job prompts
+        // can arrive late when a worker was already busy at cancellation.
+        if a.last_human_at.is_some_and(|at| at > r.updated) && crate::runtime::job_marker(&a.prompt).is_empty() {
+            return None;
+        }
+        Some(id)
     }
 
     fn info(&self, id: &str, r: &Run, now: i64) -> Value {
@@ -294,7 +339,7 @@ impl Store {
 
     pub(in crate::workflow) fn add_groups(&self, board: &mut Value, snap: &Snapshot, sleep: &Value, meta: &crate::meta::Meta) {
         let index = self.layout.plock();
-        if index.active.is_empty() && index.assignment.is_empty() && index.promoted.is_empty() {
+        if index.active.is_empty() && index.assignment.is_empty() && index.retained.is_empty() && index.promoted.is_empty() {
             board["groups"] = json!([]);
             board["promoted"] = json!([]);
             return;
@@ -308,7 +353,8 @@ impl Store {
             if pinned.contains(identity) || sessions.ambiguous.contains(identity) {
                 return;
             }
-            let Some(id) = index.assignment.get(identity) else {
+            let assigned = index.assignment.get(identity);
+            let Some(id) = assigned.or_else(|| index.retained_run(sessions.live.get(identity)?)) else {
                 if index.promoted.contains(identity) {
                     promoted.push(json!(identity));
                 }
@@ -318,7 +364,10 @@ impl Store {
                 return;
             }
             let m = &index.runs[id].members[identity];
-            by_run.entry(id).or_default().push(json!({"identity":identity,"name":name,"project":project,"step":m.step,"owned":m.owned}));
+            by_run
+                .entry(id)
+                .or_default()
+                .push(json!({"identity":identity,"name":name,"project":project,"step":m.step,"owned":m.owned,"retained":assigned.is_none()}));
         };
         for a in &snap.agents {
             include(&a.identity, &a.name, &a.project);
@@ -407,11 +456,14 @@ impl Store {
                 if project.is_some_and(|p| !p.is_empty() && p != label) {
                     continue;
                 }
-                let assigned = index.assignment.get(identity);
+                let manual = index.assignment.get(identity);
+                let available = sessions.available(identity, sleep);
+                let assigned = manual.or_else(|| if available && !sleep.pinned.contains(identity) { index.retained_run(a?) } else { None });
                 let name = a.map(|x| x.name.as_str()).or_else(|| z.map(|x| text(x, "name"))).unwrap_or(&m.name);
                 candidates.push(json!({"identity":identity,"name":name,"step":m.step,"project":label,"harness":m.harness,"model":m.model,
-                    "owned":m.owned,"grouped":assigned==Some(key),"promoted":r.prefs.promoted.contains(identity),"pinned":sleep.pinned.contains(identity),
-                    "otherRun":assigned.filter(|v|*v!=key),"available":sessions.available(identity,sleep)}));
+                    "owned":m.owned,"grouped":assigned==Some(key),"retained":manual.is_none() && assigned==Some(key),
+                    "promoted":r.prefs.promoted.contains(identity),"pinned":sleep.pinned.contains(identity),
+                    "otherRun":manual.filter(|v|*v!=key),"available":available}));
             }
             if id.is_none() && candidates.is_empty() {
                 continue;
@@ -455,7 +507,7 @@ impl Store {
                             prefs.grouped.insert(k.into());
                             prefs.promoted.remove(k);
                         } else {
-                            if !index.assignment.contains_key(k) {
+                            if !index.assignment.contains_key(k) && sessions.live.get(k).and_then(|a| index.retained_run(a)).map(String::as_str) != Some(id) {
                                 return Err("session is not grouped".into());
                             }
                             prefs.grouped.remove(k);

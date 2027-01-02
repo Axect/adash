@@ -82,6 +82,63 @@ fn active_rosters_include_waiting_and_planned_workers_without_changing_ownership
 }
 
 #[test]
+fn cancelled_team_stays_foldable_until_reassignment_or_manual_reuse() {
+    let db = Store::memory().unwrap();
+    let mut snap = Snapshot::default();
+    let mut team = vec![];
+    for i in 0..8 {
+        let a = live(&format!("worker{i}"));
+        let mut step = json!({"id":a.identity,"type":"agent","identity":a.identity,"handle":a.handle,"status":"cancelled"});
+        if i < 6 {
+            step["attempt"] = json!(format!("job{i}"));
+        }
+        team.push(step);
+        snap.agents.push(a);
+    }
+    let mut doc = json!({"id":"z","status":"cancelled","steps":team});
+    db.create(&doc).unwrap();
+    let end = db.get("z").unwrap()["updatedAt"].as_i64().unwrap();
+    snap.agents[0].last_human_at = Some(end + 1);
+    snap.agents[0].prompt = "[adash job job0] late dispatch".into();
+    let check = |s: &Snapshot, id: &str, count| {
+        let board = grouped(&db, s, &Value::Null);
+        let groups = board["groups"].as_array().unwrap();
+        assert_eq!(groups.len(), 1);
+        assert_eq!(groups[0]["id"], id);
+        let members = groups[0]["members"].as_array().unwrap();
+        assert_eq!(members.len(), count);
+        assert!(members.iter().all(|m| m["owned"] == false));
+    };
+    check(&snap, "z", 8);
+    assert_eq!(db.worker_sleep("worker0"), None);
+    assert!(!db.worker_prompt("worker0", &snap.agents[0].prompt));
+    let st = Sleep::default();
+    db.organize("z", &change("archive", 0), &snap, &st).unwrap();
+    assert_eq!(grouped(&db, &snap, &Value::Null)["groups"][0]["archived"], true);
+    let mut replacement = snap.clone();
+    replacement.agents[0].prompt = "a separate task".into();
+    replacement.agents[1].handle = Some("new-pane".into());
+    check(&replacement, "z", 6);
+    doc["id"] = json!("a");
+    doc["status"] = json!("running");
+    doc["steps"][0]["status"] = json!("running");
+    db.create(&doc).unwrap();
+    check(&snap, "a", 8);
+    db.update("a", "finish", |r| {
+        r["status"] = json!("succeeded");
+        r["createdAt"] = json!(end + 2);
+        Ok(())
+    })
+    .unwrap();
+    check(&snap, "a", 8);
+    let mut promote = change("promote", 0);
+    promote["identities"] = json!(["worker0"]);
+    promote["revision"] = json!(2);
+    db.organize("a", &promote, &snap, &st).unwrap();
+    check(&snap, "a", 7);
+}
+
+#[test]
 fn exact_identity_only_and_no_shortened_sleep_for_borrowed_or_promoted_agents() {
     let db = Store::memory().unwrap();
     db.create(&sample("w1", "succeeded")).unwrap();

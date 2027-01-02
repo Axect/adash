@@ -99,7 +99,7 @@ window.adashOrganize = ({ api, esc, L2, toast, FIXTURE, badge, stLabel, tone, ru
   }
   function counts(cands) {
     const g = cands.filter(c => c.grouped);
-    return { grouped: g.length, owned: g.filter(c => c.owned).length, manual: g.filter(c => !c.owned).length, pinned: cands.filter(c => c.pinned).length, eligible: cands.filter(canGroup).length };
+    return { grouped: g.length, owned: g.filter(c => c.owned).length, borrowed: g.filter(c => !c.owned).length, pinned: cands.filter(c => c.pinned).length, eligible: cands.filter(canGroup).length };
   }
   function recovery(run, d) {
     const out = [];
@@ -140,7 +140,7 @@ window.adashOrganize = ({ api, esc, L2, toast, FIXTURE, badge, stLabel, tone, ru
     const parts = [
       L2(`${fin}/${all.length} 단계 완료`, `${fin}/${all.length} steps done`),
       L2(`결과 ${res}`, `${res} results`),
-      L2(`그룹 ${c.grouped} (전용 ${c.owned} · 수동 ${c.manual})`, `group ${c.grouped} (dedicated ${c.owned} · manual ${c.manual})`),
+      L2(`그룹 ${c.grouped} (전용 ${c.owned} · 기존 ${c.borrowed})`, `group ${c.grouped} (dedicated ${c.owned} · existing ${c.borrowed})`),
     ];
     if (c.pinned) parts.push(L2(`고정 보호 ${c.pinned}`, `${c.pinned} pinned, protected`));
     if (d?.archived) parts.push(d.manualArchive == null ? L2("보관됨(자동)", "archived (automatic)") : L2("보관됨", "archived"));

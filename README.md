@@ -154,7 +154,7 @@ Choose **Open session** on a workflow step to visit its verified agent. Return u
 
 **Worker groups.** The project board groups agents as soon as a workflow starts, including existing sessions and planned workers. Expand the row to see individual timelines. A session shared by concurrent runs has one interactive row and a reference in the other runs. Unread replies remain in **My turn**. Questions, errors and drafts stay visible even when folded.
 
-A new session launched by a workflow belongs to it. Borrowed sessions return to their previous location when the run finishes. Pin a worker or promote it to keep it as a regular agent. Sleeping sessions are folded, not deleted. Use the organizer to preview older assignments by session identity and group only the ones you select. Grouping a borrowed session never gives the workflow permission to put it to sleep early.
+A new session launched by a workflow belongs to it. Once a job has been dispatched, existing sessions stay together after completion or cancellation, including reviewers that were still waiting. A new run takes priority. Starting a separate conversation after the run returns that session to the regular list. Pin or promote a worker to keep it separate. The organizer lets you choose a permanent grouping instead. None of these display changes grants permission to put borrowed sessions to sleep early.
 
 Use **Archive** on a finished workflow's board row, list entry or detail header. Expand **Archived workflows** on the board or choose **Workflows → Archived** and **Restore** to bring it back. Neither action closes sessions or changes results. Workers that still need your attention remain visible.
 
